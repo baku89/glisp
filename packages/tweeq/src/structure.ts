@@ -9,6 +9,7 @@
 
 import {
 	abstract,
+	withoutMeta,
 	isTypedHostFn,
 	type AST,
 	CallAST,
@@ -1514,25 +1515,28 @@ function viewOfRecord(ast: RecordAST, env: Env, expected: TypeValue | null = nul
 	const inside = enterNode(ast, env)
 	// What each field is wanted as, where it is wanted as a record that says, as a place's `at` is a point.
 	const shape = expected === null ? null : unwrapLazy(expected).shape
-	const fieldType = (name: string): TypeValue | null => (shape?.kind === 'record' ? (shape.fields.get(name) ?? null) : null)
+	const record = shape?.kind === 'record' ? shape : null
+	const fieldType = (name: string): TypeValue | null => record?.fields.get(name) ?? null
 	// Where each field goes among them, as the type says them, written or not: what it does not say goes after.
-	const keys = shape?.kind === 'record' ? [...shape.fields.keys()] : []
-	const orderOf = (name: string): number | undefined => (keys.includes(name) ? keys.indexOf(name) : undefined)
+	const order = new Map([...(record?.fields.keys() ?? [])].map((name, i) => [name, i] as const))
+	/** What a field written by name is called: what is spread in is called nothing. */
+	const nameOfEntry = (entry: (typeof ast.fields)[number]): string | null =>
+		Array.isArray(entry) ? (entry as readonly [string, AST])[0] : null
 	const slots: Slot[] = []
 	ast.fields.forEach((entry, i) => {
-		const isSpread = !Array.isArray(entry)
-		const child = (isSpread ? (entry as { expr: AST }).expr : (entry as readonly [string, AST])[1])
-		if (isSpread) return
-		const name = (entry as readonly [string, AST])[0]
+		const name = nameOfEntry(entry)
+		if (name === null) return
+		const type = fieldType(name)
+		const at = order.get(name)
 		slots.push({
 			key: `field:${name}`,
 			label: name,
 			parameter: name,
-			...(orderOf(name) === undefined ? {} : { order: orderOf(name)! }),
-			ast: child,
+			...(at === undefined ? {} : { order: at }),
+			ast: (entry as readonly [string, AST])[1],
 			env: inside,
-			expected: fieldType(name),
-			numberOptions: numberOptionsOf(fieldType(name)?.meta),
+			expected: type,
+			numberOptions: numberOptionsOf(type?.meta),
 			replace: next => {
 				const fields = ast.fields.slice()
 				fields[i] = [name, next] as const
@@ -1542,47 +1546,47 @@ function viewOfRecord(ast: RecordAST, env: Env, expected: TypeValue | null = nul
 				new RecordAST(ast.fields.filter((_, j) => j !== i), ast.optional),
 		})
 	})
+	// What the type says the fields left out start as, by the rest of what is written: asked once, if at all.
+	let starts: Readonly<Record<string, unknown>> | undefined
+	const startOf = (name: string): unknown =>
+		(starts ??= (expected as { [FIELD_STARTS]?: FieldStarts } | null)?.[FIELD_STARTS]?.(evaluate(ast, env).value) ?? {})[name]
 	// What may be left out and is, is there to be said, as an argument not given is.
-	const said = new Set(ast.fields.flatMap(entry => (Array.isArray(entry) ? [(entry as readonly [string, AST])[0]] : [])))
-	const missing: MissingArgument[] =
-		shape?.kind !== 'record'
-			? []
-			: [...shape.fields.keys()]
-					.filter(name => shape.optional.has(name) && !said.has(name))
-					.map(name => {
-						const type = fieldType(name)
-						// What the type says it starts as, by the rest of what is written, or else what its own type does.
-						const starts = (expected as { [FIELD_STARTS]?: FieldStarts } | null)?.[FIELD_STARTS]
-						const said = starts?.(evaluate(ast, env).value)[name]
-						const start = said === undefined ? defaultFor(type, inside) : toAst(said, inside)
-						// Where the type says it, after those it says before it, as it was before it was cleared.
-						const give = (child: AST): RecordAST => {
-							const before = (entry: (typeof ast.fields)[number]): boolean => {
-								const order = Array.isArray(entry) ? orderOf((entry as readonly [string, AST])[0]) : undefined
-								return order !== undefined && order < orderOf(name)!
-							}
-							const at = ast.fields.reduce((last, entry, i) => (before(entry) ? i + 1 : last), 0)
-							return new RecordAST([...ast.fields.slice(0, at), [name, child] as const, ...ast.fields.slice(at)], ast.optional)
-						}
-						return {
-							name,
-							parameter: name,
-							expected: type,
-							slot: {
-								absent: true,
-								key: `field:${name}`,
-								label: name,
-								parameter: name,
-								order: orderOf(name)!,
-								ast: start,
-								env: inside,
-								expected: type,
-								replace: give,
-							},
-							add: () => give(start),
-							give,
-						}
-					})
+	const written = new Set(ast.fields.map(nameOfEntry))
+	const missing: MissingArgument[] = [...order]
+		.filter(([name]) => record!.optional.has(name) && !written.has(name))
+		.map(([name, at]) => {
+			const type = fieldType(name)
+			// What the type says it starts as, or else what its own type does.
+			const said = startOf(name)
+			const start = said === undefined ? defaultFor(type, inside) : toAst(said, inside)
+			// Where the type says it, after those it says before it, as it was before it was cleared.
+			const give = (child: AST): RecordAST => {
+				const after = ast.fields.reduce((last, entry, i) => {
+					const said = nameOfEntry(entry)
+					const before = said === null ? undefined : order.get(said)
+					return before !== undefined && before < at ? i + 1 : last
+				}, 0)
+				return new RecordAST([...ast.fields.slice(0, after), [name, child] as const, ...ast.fields.slice(after)], ast.optional)
+			}
+			return {
+				name,
+				parameter: name,
+				expected: type,
+				slot: {
+					absent: true,
+					key: `field:${name}`,
+					label: name,
+					parameter: name,
+					order: at,
+					ast: start,
+					env: inside,
+					expected: type,
+					replace: give,
+				},
+				add: () => give(start),
+				give,
+			}
+		})
 	return { ...LEAF, slots, missing }
 }
 
@@ -2637,8 +2641,20 @@ export const REWRITE_ICONS: Readonly<Record<Rewrite['way'], string>> = {
  * its center is also one through three places on it. Not its next rung down, which evaluating a
  * step is. None for what is not a call.
  */
-export function rewritesOf(ast: AST, env: Env): Rewrite[] {
-	const bare = ast.kind === 'meta' ? ast.expr : ast
+export function rewritesOf(ast: AST, env: Env): readonly Rewrite[] {
+	if (env === null) return findRewrites(ast, env)
+	let byEnv = rewrites.get(ast)
+	if (byEnv === undefined) rewrites.set(ast, (byEnv = new WeakMap()))
+	let found = byEnv.get(env)
+	if (found === undefined) byEnv.set(env, (found = findRewrites(ast, env)))
+	return found
+}
+
+/** Worked out once for a node where it is, as a menu, an inspector and a canvas all ask, and a program is only ever replaced. */
+const rewrites = new WeakMap<AST, WeakMap<object, readonly Rewrite[]>>()
+
+function findRewrites(ast: AST, env: Env): Rewrite[] {
+	const bare = withoutMeta(ast)
 	if (bare.kind !== 'call') return []
 	const own = print(bare.head)
 	const seen = new Set([print(bare)])

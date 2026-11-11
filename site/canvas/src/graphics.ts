@@ -36,6 +36,7 @@ import {
 	seedType,
 	withExpansion,
 	withAbstraction,
+	withoutMeta,
 	withInverse,
 	withMembers,
 	withDefaultFrom,
@@ -92,7 +93,7 @@ import { offset, offsetStroke } from 'pave/path/offset'
 import { nearest } from 'pave/path/queries'
 import { fromD, toD } from 'pave/path/svg'
 
-import { type Glyphs, layout, layoutIn, type Room } from '@qnu/typography'
+import { type Font, type Glyphs, layout, layoutIn, type Room } from '@qnu/typography'
 import { toPath } from '@qnu/typography/pave'
 
 import { DEFAULT_FONT, fontNamed } from './fonts'
@@ -441,9 +442,9 @@ export class PathValue {
 	 */
 	[SAME_AS](other: unknown): boolean {
 		if (!(other instanceof PathValue)) return false
-		const ours = (this.path as unknown as { curves: readonly (Curve & { closed: boolean })[] }).curves
-		const theirs = (other.path as unknown as { curves: readonly (Curve & { closed: boolean })[] }).curves
-		const corners = (curve: Curve & { closed: boolean }): readonly Vec[] | null =>
+		const ours = curvesOf(this.path)
+		const theirs = curvesOf(other.path)
+		const corners = (curve: Curve): readonly Vec[] | null =>
 			curve.closed && curve.vertices.every(({ command }) => command === 'L') ? curve.vertices.map(({ point }) => point as unknown as Vec) : null
 		return (
 			ours.length === theirs.length &&
@@ -633,7 +634,7 @@ const makeEllipse = withOptional(
 /** Where an ellipse is, by its foci: pave says, and it goes on from there as an ellipse. */
 const ellipseOfFoci = (focus1: Vec, focus2: Vec, through: Vec) => {
 	const path = ellipseFromFoci(focus1, focus2, through)
-	const { args } = (path as unknown as { curves: readonly Curve[] }).curves[0]!.vertices[0]!
+	const { args } = curvesOf(path)[0]!.vertices[0]!
 	const [radius, angle] = args as unknown as [Vec, number]
 	return { path, radius, angle, center: [(focus1[0] + focus2[0]) / 2, (focus1[1] + focus2[1]) / 2] as Vec }
 }
@@ -1788,7 +1789,7 @@ const makeKaleidoscope = withInitial(
 )
 /** The corners of a shape that is all straight sides, for a tile to be. */
 const cornersOfTile = (path: Path): Vec[] | null => {
-	const [curve, ...others] = (path as unknown as { curves: readonly Curve[] }).curves
+	const [curve, ...others] = curvesOf(path)
 	if (curve === undefined || others.length > 0 || !curve.closed) return null
 	return curve.vertices.every(({ command }) => command === 'L')
 		? curve.vertices.map(({ point }) => point as unknown as Vec)
@@ -1949,6 +1950,35 @@ const makeQr = withOptional(
 	),
 	['level', 'anchors']
 )
+/** What is added before one character: where it is in the text, and how much, in thousandths of an em. */
+export type Kern = readonly [index: number, amount: number]
+
+/** Kerning as it is written, with nothing said twice and nothing said to be nothing, in the order of the text. */
+export const kerningWritten = (kerning: ReadonlyMap<number, number>): Kern[] =>
+	[...kerning].filter(([, amount]) => amount !== 0).sort(([a], [b]) => a - b)
+
+const kerningOf = (written: unknown): Map<number, number> =>
+	new Map(((written ?? []) as Kern[]).filter(pair => Array.isArray(pair) && pair.length >= 2).map(([index, amount]) => [index, amount]))
+
+/** What text says and what it is set in, which is all of it but where it goes. */
+interface Setting {
+	readonly text: string
+	readonly size: number
+	readonly font: string
+	readonly letterSpacing: number
+	/** What is added before single characters, by where each is in the text. */
+	readonly kerning: ReadonlyMap<number, number>
+}
+
+/** How text is set, from what is given for it after where it goes, as `text` and `textBox` both take it. */
+const settingOf = ([text, size, font, letterSpacing, kerning]: readonly unknown[]): Setting => ({
+	text: String(text ?? ''),
+	size: size as number,
+	font: font as string,
+	letterSpacing: (letterSpacing as number | undefined) ?? 0,
+	kerning: kerningOf(kerning),
+})
+
 /**
  * Text as it is set: a path, as its outlines, which whatever takes a path reads it as, and
  * still the text it was set from, with its glyphs, for what goes by the character.
@@ -1959,37 +1989,27 @@ export class TextValue extends PathValue {
 		/** The glyphs of the line, from its origin, or null if there was no font to set it in. */
 		readonly glyphs: Glyphs | null,
 		readonly origin: Vec,
-		readonly text: string,
-		readonly size: number,
-		readonly font: string,
-		readonly letterSpacing: number,
-		/** What is added before single characters: where each is in the text, and how much, in thousandths of an em. */
-		readonly kerning: readonly Kern[] = []
+		readonly setting: Setting
 	) {
 		super(path)
 	}
 
+	/** What it says. */
+	get text(): string {
+		return this.setting.text
+	}
+
+	/** What is written of it after where it goes. */
+	protected written(): AST[] {
+		const { text, size, font, letterSpacing, kerning } = this.setting
+		const kerned = kerningWritten(kerning)
+		return [lit(text), lit(size), lit(font), lit(letterSpacing), ...(kerned.length === 0 ? [] : [toAst(kerned, null)])]
+	}
+
 	override [AS_SOURCE](): AST {
-		return callOf('text', [
-			toAst(this.origin, null),
-			lit(this.text),
-			lit(this.size),
-			lit(this.font),
-			lit(this.letterSpacing),
-			...(this.kerning.length === 0 ? [] : [toAst(this.kerning, null)]),
-		])
+		return callOf('text', [toAst(this.origin, null), ...this.written()])
 	}
 }
-
-/** What is added before one character: where it is in the text, and how much, in thousandths of an em. */
-export type Kern = readonly [index: number, amount: number]
-
-/** Kerning as it is written, with nothing said twice and nothing said to be nothing, in the order of the text. */
-export const kerningWritten = (kerning: ReadonlyMap<number, number>): Kern[] =>
-	[...kerning].filter(([, amount]) => amount !== 0).sort(([a], [b]) => a - b)
-
-const kerningOf = (written: unknown): Map<number, number> =>
-	new Map(((written ?? []) as Kern[]).filter(pair => Array.isArray(pair) && pair.length >= 2).map(([index, amount]) => [index, amount]))
 
 export const isText = (value: unknown): value is TextValue => value instanceof TextValue
 
@@ -2014,49 +2034,67 @@ const fontType = withTypeMeta(
 	])
 )
 
-/** The outlines of text as set, moved to where it is set from. */
-const outlinesOf = (glyphs: Glyphs, [x, y]: Vec): Path => {
-	const outlines = toPath(glyphs)
-	return outlines.curves.length === 0 ? empty : transform(outlines as unknown as Path, [1, 0, 0, 1, x, y])
+/** The outlines of text as set, moved to where it is set from: nothing, for none. */
+const outlinesOf = (glyphs: Glyphs | null, [x, y]: Vec): Path => {
+	if (glyphs === null) return empty
+	return setOnce(outlinesSet, glyphs, `${x},${y}`, () => {
+		const outlines = toPath(glyphs)
+		return outlines.curves.length === 0 ? empty : transform(outlines as unknown as Path, [1, 0, 0, 1, x, y])
+	})
 }
+const outlinesSet = new WeakMap<Glyphs, Map<string, Path>>()
 
-/** The line of `text` as it is set, or null while there is no font to set it in. */
-function lineOf(
-	text: string,
-	size: number,
-	name: string,
-	letterSpacing: number,
-	kerning: ReadonlyMap<number, number> = new Map()
-): Glyphs | null {
-	// A font that is yet to come, or not to be had, leaves the one that comes with the app,
-	// and without that either there is nothing to set it in yet.
-	const font = fontNamed(name) ?? fontNamed(DEFAULT_FONT)
-	return font === undefined ? null : layout(text, { font, fontSize: size, letterSpacing, kerning })
+/**
+ * The font text is set in: the one named, or, while that is yet to come or not to be had, the one
+ * that comes with the app. Undefined while there is nothing to set it in yet.
+ */
+const fontFor = (name: string): Font | undefined => fontNamed(name) ?? fontNamed(DEFAULT_FONT)
+
+/**
+ * What was set of late, by what it was set on and how. Setting text is shaping it, which takes
+ * long, and the same text is set again whenever it is taken hold of, pointed at or measured.
+ */
+const SET_KEPT = 256
+function setOnce<On extends object, Set>(kept: WeakMap<On, Map<string, Set>>, on: On, how: string, set: () => Set): Set {
+	let byHow = kept.get(on)
+	if (byHow === undefined) kept.set(on, (byHow = new Map()))
+	if (byHow.has(how)) return byHow.get(how)!
+	if (byHow.size >= SET_KEPT) byHow.clear()
+	const made = set()
+	byHow.set(how, made)
+	return made
+}
+const howSet = ({ text, size, letterSpacing, kerning }: Setting): string => JSON.stringify([text, size, letterSpacing, kerningWritten(kerning)])
+const typeStyleOf = (font: Font, { size, letterSpacing, kerning }: Setting) => ({ font, fontSize: size, letterSpacing, kerning })
+
+const linesSet = new WeakMap<Font, Map<string, Glyphs>>()
+
+/** The line of text as it is set, or null while there is no font to set it in. */
+function lineOf(setting: Setting): Glyphs | null {
+	const font = fontFor(setting.font)
+	return font === undefined ? null : setOnce(linesSet, font, howSet(setting), () => layout(setting.text, typeStyleOf(font, setting)))
 }
 
 /** What is added before single characters of text: where each is in it, and how much, in thousandths of an em. */
 const kerningType = withDefault(makeTupleType([], makeTupleType([number, number])), [])
 
+/** What text takes after where it goes, and which of that need not be said. */
+const settingTypes = (size: number) => [withDefault(stringType, 'Text'), withDefault(sideType, size), fontType, numberOf(0), kerningType]
+const SETTING_NAMES = ['text', 'size', 'font', 'letterSpacing', 'kerning']
+const SETTING_OPTIONAL = ['font', 'letterSpacing', 'kerning']
+
 const makeText = withOptional(
 	makeTypedFn(
-		[point, withDefault(stringType, 'Text'), withDefault(sideType, 48), fontType, numberOf(0), kerningType],
+		[point, ...settingTypes(48)],
 		pathType,
-		(origin, text, size, name, letterSpacing, kerning) => {
-			const kerned = kerningOf(kerning)
-			const written = [origin as Vec, String(text ?? ''), size as number, name as string, letterSpacing as number, kerningWritten(kerned)] as const
-			const glyphs = lineOf(written[1], written[2], written[3], written[4], kerned)
-			if (glyphs === null) return new TextValue(empty, null, ...written)
-			const [x, y] = origin as Vec
-			const outlines = toPath(glyphs)
-			return new TextValue(
-				outlines.curves.length === 0 ? empty : transform(outlines as unknown as Path, [1, 0, 0, 1, x, y]),
-				glyphs,
-				...written
-			)
+		(origin, ...rest) => {
+			const setting = settingOf(rest)
+			const glyphs = lineOf(setting)
+			return new TextValue(outlinesOf(glyphs, origin as Vec), glyphs, origin as Vec, setting)
 		},
-		['origin', 'text', 'size', 'font', 'letterSpacing', 'kerning']
+		['origin', ...SETTING_NAMES]
 	),
-	['font', 'letterSpacing', 'kerning']
+	SETTING_OPTIONAL
 )
 /** Text set in a box, which is the inside of a path: its lines break to stay in it. */
 export class TextBoxValue extends TextValue {
@@ -2065,24 +2103,13 @@ export class TextBoxValue extends TextValue {
 		glyphs: Glyphs | null,
 		readonly outline: unknown,
 		origin: Vec,
-		text: string,
-		size: number,
-		font: string,
-		letterSpacing: number,
-		kerning: readonly Kern[] = []
+		setting: Setting
 	) {
-		super(path, glyphs, origin, text, size, font, letterSpacing, kerning)
+		super(path, glyphs, origin, setting)
 	}
 
 	override [AS_SOURCE](): AST {
-		return callOf('textBox', [
-			toAst(this.outline, null),
-			lit(this.text),
-			lit(this.size),
-			lit(this.font),
-			lit(this.letterSpacing),
-			...(this.kerning.length === 0 ? [] : [toAst(this.kerning, null)]),
-		])
+		return callOf('textBox', [toAst(this.outline, null), ...this.written()])
 	}
 }
 
@@ -2123,52 +2150,45 @@ function roomIn(loops: readonly (readonly Vec[])[], top: number, bottom: number)
 	return widest === undefined ? null : { x: widest[0], width: widest[1] - widest[0] }
 }
 
+/** Text as set in a box: its lines, from the top of what is around the outline. */
+interface BoxSet {
+	readonly glyphs: Glyphs
+	readonly top: number
+}
+const boxesSet = new WeakMap<Path, Map<string, BoxSet | null>>()
+/** A number for each font there is, to tell them apart in what a box was set by. */
+const fontNumbers = new WeakMap<Font, number>()
+let fontCount = 0
+const numberOfFont = (font: Font): number => fontNumbers.get(font) ?? (fontNumbers.set(font, ++fontCount), fontCount)
+
 /** The text of a box as it is set, from the top of what is around the outline, or null while there is no font. */
-function boxLinesOf(
-	outline: Path,
-	text: string,
-	size: number,
-	name: string,
-	letterSpacing: number,
-	kerning: ReadonlyMap<number, number> = new Map()
-): { glyphs: Glyphs; top: number } | null {
-	const font = fontNamed(name) ?? fontNamed(DEFAULT_FONT)
-	if (font === undefined || !(size > 0)) return null
-	const [[, top], [, bottom]] = bounds(outline)
-	if (!Number.isFinite(top)) return null
-	const loops = (flatten(outline, BOX_TOLERANCE) as unknown as { curves: { vertices: { point: Vec }[]; closed: boolean }[] }).curves
-		.filter(({ closed, vertices }) => closed && vertices.length > 2)
-		.map(({ vertices }) => vertices.map(({ point }) => point))
-	const glyphs = layoutIn(
-		text,
-		{ font, fontSize: size, letterSpacing, kerning },
-		(from, to) => roomIn(loops, top + from, top + to),
-		bottom - top
-	)
-	return { glyphs, top }
+function boxLinesOf(outline: Path, setting: Setting): BoxSet | null {
+	const font = fontFor(setting.font)
+	if (font === undefined || !(setting.size > 0)) return null
+	return setOnce(boxesSet, outline, `${numberOfFont(font)}:${howSet(setting)}`, () => {
+		const [[, top], [, bottom]] = bounds(outline)
+		if (!Number.isFinite(top)) return null
+		const loops = curvesOf(flatten(outline, BOX_TOLERANCE))
+			.filter(({ closed, vertices }) => closed && vertices.length > 2)
+			.map(({ vertices }) => vertices.map(({ point }) => point as unknown as Vec))
+		const glyphs = layoutIn(setting.text, typeStyleOf(font, setting), (from, to) => roomIn(loops, top + from, top + to), bottom - top)
+		return { glyphs, top }
+	})
 }
 
 const makeTextBox = withOptional(
 	makeTypedFn(
-		[pathType, withDefault(stringType, 'Text'), withDefault(sideType, 24), fontType, numberOf(0), kerningType],
+		[pathType, ...settingTypes(24)],
 		pathType,
-		(outline, text, size, name, letterSpacing, kerning) => {
-			const kerned = kerningOf(kerning)
-			const written = [String(text ?? ''), size as number, name as string, letterSpacing as number, kerningWritten(kerned)] as const
-			const set = boxLinesOf(pathOf(outline), written[0], written[1], written[2], written[3], kerned)
-			if (set === null) return new TextBoxValue(empty, null, outline, [0, 0], ...written)
-			const outlines = toPath(set.glyphs)
-			return new TextBoxValue(
-				outlines.curves.length === 0 ? empty : transform(outlines as unknown as Path, [1, 0, 0, 1, 0, set.top]),
-				set.glyphs,
-				outline,
-				[0, set.top],
-				...written
-			)
+		(outline, ...rest) => {
+			const setting = settingOf(rest)
+			const set = boxLinesOf(pathOf(outline), setting)
+			const origin: Vec = [0, set?.top ?? 0]
+			return new TextBoxValue(outlinesOf(set?.glyphs ?? null, origin), set?.glyphs ?? null, outline, origin, setting)
 		},
-		['outline', 'text', 'size', 'font', 'letterSpacing', 'kerning']
+		['outline', ...SETTING_NAMES]
 	),
-	['font', 'letterSpacing', 'kerning']
+	SETTING_OPTIONAL
 )
 const makePixelate = withInitial(
 	withOptional(
@@ -2699,13 +2719,18 @@ withAbstraction(makePolygon, (points, { value }) => {
 	return [callOf('rect', [points[topLeft]!, toAst([right - left, bottom - top], null)])]
 })
 
+/** What says both of two numbers that are the same: what is written twice for them, if it is, or else the number. */
+const oneForBoth = (written: AST, value: number): AST => {
+	const bare = withoutMeta(written)
+	const twice = bare.kind === 'vec' && bare.elements.length === 2 && print(bare.elements[0]!) === print(bare.elements[1]!)
+	return twice ? bare.elements[0]! : lit(value)
+}
+
 /** As wide as it is high: what says how wide, if it says both as one, or else the number. */
 withAbstraction(makeRect, ([origin, size], { value }) => {
 	const extent = size === undefined ? null : pointOf(value(size))
 	if (origin === undefined || size === undefined || extent === null || extent[0] !== extent[1]) return []
-	const written = size.kind === 'meta' ? size.expr : size
-	const both = written.kind === 'vec' && written.elements.length === 2 && print(written.elements[0]!) === print(written.elements[1]!)
-	return [callOf('square', [origin, both ? written.elements[0]! : lit(extent[0])])]
+	return [callOf('square', [origin, oneForBoth(size, extent[0])])]
 })
 
 /** As far each way, and so as it is however it is turned. */
@@ -2713,9 +2738,7 @@ withAbstraction(makeEllipse, ([center, radius, angle], { value }) => {
 	const radii = radius === undefined ? null : pointOf(value(radius))
 	if (center === undefined || radius === undefined || radii === null || radii[0] !== radii[1]) return []
 	if (angle !== undefined && value(angle) !== 0) return []
-	const written = radius.kind === 'meta' ? radius.expr : radius
-	const both = written.kind === 'vec' && written.elements.length === 2 && print(written.elements[0]!) === print(written.elements[1]!)
-	return [callOf('circle', [center, both ? written.elements[0]! : lit(radii[0])])]
+	return [callOf('circle', [center, oneForBoth(radius, radii[0])])]
 })
 
 /** Through three places on it, a quarter apart, by the two ends of a diameter across it, or touching a line. */
@@ -2741,7 +2764,7 @@ withAbstraction(makeCircle, ([center, radius], { value }) => {
 withAbstraction(makeD, ([data], { value }) => {
 	const d = data === undefined ? null : value(data)
 	if (typeof d !== 'string') return []
-	const { curves } = fromD(d) as unknown as { curves: readonly (Curve & { closed: boolean })[] }
+	const curves = curvesOf(fromD(d))
 	if (curves.length === 0 || curves.some(({ vertices }) => vertices.length < 2)) return []
 	const runs = curves.map(upOfCurve)
 	const whole = (calls: readonly (AST | null)[]): AST | null =>
@@ -2750,7 +2773,7 @@ withAbstraction(makeD, ([data], { value }) => {
 })
 
 /** A run of a path as anchors, and as a polyline or a polygon if it is only straight lines: null for what it cannot be. */
-function upOfCurve({ vertices, closed }: Curve & { closed: boolean }): { anchors: AST | null; straight: AST | null } {
+function upOfCurve({ vertices, closed }: Curve): { anchors: AST | null; straight: AST | null } {
 	// The first says how the path comes back to it, which only a closed one does.
 	if (vertices.slice(closed ? 0 : 1).some(({ command }) => command !== 'L' && command !== 'C')) return { anchors: null, straight: null }
 	const into = (i: number) => (vertices[i]!.command === 'C' ? (vertices[i]!.args as unknown as [Vec, Vec]) : null)
@@ -3298,6 +3321,10 @@ interface Curve {
 	readonly vertices: readonly Vertex[]
 	readonly closed: boolean
 }
+/** The curves of a path, as its places and how each is come to. */
+function curvesOf(path: Path): readonly Curve[] {
+	return (path as unknown as { curves: readonly Curve[] }).curves
+}
 
 /** `path`, with its vertex at `v` of its curve at `c` made something else. */
 const withVertices = (
@@ -3305,7 +3332,7 @@ const withVertices = (
 	c: number,
 	change: (vertices: readonly Vertex[]) => readonly Vertex[]
 ): Path => {
-	const curves = (path as unknown as { curves: readonly Curve[] }).curves
+	const curves = curvesOf(path)
 	return {
 		curves: curves.map((curve, i) =>
 			i === c ? { ...curve, vertices: change(curve.vertices) } : curve
@@ -3353,7 +3380,7 @@ function curvesLeftOf(vertices: readonly Vertex[], closed: boolean, c: number, g
  * and segments, which leave what they were between apart. Null if that would leave nothing of it.
  */
 export function withoutVertices(path: Path, gone: readonly string[]): Path | null {
-	const curves = (path as unknown as { curves: readonly Curve[] }).curves
+	const curves = curvesOf(path)
 	const next = curves.flatMap((curve, c) =>
 		curvesLeftOf(curve.vertices, curve.closed, c, gone).flatMap(({ at, closed }) => {
 			const vertices = at.map(v => curve.vertices[v]!)
@@ -3390,7 +3417,7 @@ export function withoutVertices(path: Path, gone: readonly string[]): Path | nul
 
 /** `path`, with what is called in `moving` going where `map` says: a segment is the two points it is between, and a point takes what controls it along. */
 function withPartsMapped(path: Path, moving: readonly string[], map: (at: Vec) => Vec): Path {
-	const curves = (path as unknown as { curves: readonly Curve[] }).curves
+	const curves = curvesOf(path)
 	return {
 		curves: curves.map(({ vertices, closed }, c) => {
 			const count = vertices.length
@@ -3441,7 +3468,7 @@ function alongCurve(from: Vec, control1: Vec, control2: Vec, end: Vec, to: Vec):
  * are all there is to say about it. A vertex takes its controls along.
  */
 function gripOfD(path: Path): Grip {
-	const curves = (path as unknown as { curves: readonly Curve[] }).curves
+	const curves = curvesOf(path)
 	const handles: Handle[] = []
 	const guides: Path[] = []
 	const whole = (value: Path): Change[] => [change(0, toD(value))]
@@ -4787,7 +4814,7 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 			const length = outward(args[2])
 			const startCurvature = finite(args[3])
 			const endCurvature = finite(args[4])
-			const { curves } = clothoidOf(args) as unknown as { curves: readonly Curve[] }
+			const curves = curvesOf(clothoidOf(args))
 			const end = curves[0]!.vertices.at(-1)!.point
 			const facing = add(s, toward(angle, GIZMO_SIZE))
 			// The curvature changes evenly, so it turns by what the middle of it does, all along.
@@ -5101,47 +5128,39 @@ makers.set(makeBlend, ([a, b, ratio], inner) => {
 
 // A QR code is taken hold of as the square it fills.
 makers.set(makeQr, makers.get(makeSquare)!)
+/** Text as a canvas types into it: what it says is its second argument, and its outlines are what it comes to be. */
+const typedGrip = (setting: Setting, origin: Vec, glyphs: Glyphs | null): TextGrip => ({
+	value: setting.text,
+	origin,
+	size: setting.size,
+	glyphs,
+	kerning: setting.kerning,
+	set: next => [change(1, next)],
+	expand: () => [{ route: [], value: new PathValue(outlinesOf(glyphs, origin)) }],
+})
+
 // A box of text is taken by its outline, which is shown, as the text is all that is drawn of it.
-makers.set(makeTextBox, ([outline, text, size, name, spacing, kerning], inner) => {
-	const shape = inner(0) ?? NO_GRIP
-	const value = String(text ?? '')
-	const kerned = kerningOf(kerning)
-	const set = boxLinesOf(pathOf(outline), value, size as number, name as string, (spacing as number) ?? 0, kerned)
+makers.set(makeTextBox, ([outline, ...rest], inner) => {
+	const setting = settingOf(rest)
+	const set = boxLinesOf(pathOf(outline), setting)
 	return {
-		...shape,
+		...(inner(0) ?? NO_GRIP),
 		sources: [pathOf(outline)],
-		text: {
-			value,
-			origin: [0, set?.top ?? 0],
-			size: size as number,
-			glyphs: set?.glyphs ?? null,
-			kerning: kerned,
-			set: next => [change(1, next)],
-			expand: () => [{ route: [], value: new PathValue(set ? outlinesOf(set.glyphs, [0, set.top]) : empty) }],
-		},
+		text: typedGrip(setting, [0, set?.top ?? 0], set?.glyphs ?? null),
 	}
 })
 
 // Text is taken by where it starts, on its baseline. Its size is pulled up from there, as far as
 // its capitals reach, and what is between its characters from the end of the line.
-makers.set(makeText, ([origin, text, size, name, spacing, kerning]) => {
+makers.set(makeText, ([origin, ...rest]) => {
 	const at = origin as Vec
-	const fontSize = size as number
-	const letterSpacing = (spacing as number) ?? 0
+	const setting = settingOf(rest)
+	const { size: fontSize, letterSpacing } = setting
 	const move = (delta: Vec): Change[] => [change(0, add(at, delta))]
 	const taken: Handle = { kind: 'translate', name: 'origin', place: 0, at, to: to => [change(0, to)] }
-	const kerned = kerningOf(kerning)
-	const set = lineOf(String(text ?? ''), fontSize, name as string, letterSpacing, kerned)
+	const set = lineOf(setting)
 	const font = set?.glyphs[0]?.font
-	const typed: TextGrip = {
-		value: String(text ?? ''),
-		origin: at,
-		size: fontSize,
-		glyphs: set,
-		kerning: kerned,
-		set: next => [change(1, next)],
-		expand: () => [{ route: [], value: new PathValue(set ? outlinesOf(set, at) : empty) }],
-	}
+	const typed = typedGrip(setting, at, set)
 	if (!set || !font || fontSize <= 0) {
 		return { marks: pointMarks([0], at), handles: [taken], guides: [], move, text: typed }
 	}

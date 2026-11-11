@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type AST, buildPrelude, type Env, LetAST, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
+import { type AST, buildPrelude, LetAST, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
 import { hasOffer, type Offer, offersOf } from './offers'
 import {
 	AstEditor,
@@ -71,7 +71,7 @@ import {
 	withAxesToggled,
 	withGraphPaperToggled,
 } from './rows'
-import { solidOf, canIsolate, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded } from './scene'
+import { solidOf, canIsolate, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded, nearestCallOf } from './scene'
 import {
 	actionTypesOver,
 	copyableType,
@@ -754,18 +754,6 @@ function selectFromCode(rows: readonly string[]): void {
 	const [only] = rows
 	if (rows.length === 1 && only !== nodes[0]) void nextTick(() => $editor.value?.reveal(only!))
 }
-/** The nearest of `row` and what it is in that is a call, or the row it is in, if none is. */
-function nearestCallOf(root: AST, env: Env, row: string): string {
-	const keys = row.split('/')
-	for (let upTo = keys.length; upTo > 1; upTo--) {
-		const path = keys.slice(0, upTo).join('/')
-		const node = reach(root, env, path)?.chain.at(-1)?.ast
-		const bare = node?.kind === 'meta' ? node.expr : node
-		if (bare?.kind === 'call') return path
-	}
-	return keys[0]!
-}
-
 function selectOnCanvas(rows: readonly string[]): void {
 	selected.value = rows
 	const [first] = rows

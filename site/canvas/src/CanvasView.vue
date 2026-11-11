@@ -50,6 +50,8 @@ import {
 	TEXT_SIZE,
 	typedAs,
 	kerningAfterTyping,
+	typedBetween,
+	withGripsOfParts,
 	withTextTyped,
 	gripOfRows,
 	alignedByReference,
@@ -735,32 +737,12 @@ const partsChosen = computed((): PartsOfRow[] => {
 
 /** What a tool that draws needs of a path's points is what it finds to go on from, so it has them all. */
 const grippedAtAll = computed(() => {
-	const all = withPickedGrips(gripOfRows(props.document.root.value, props.document.env.value, taken.value))
+	const { root, env } = props.document
+	// What is picked out of what is taken, as a shape's origin that is a point offset from another, is taken by its own handles.
+	const parts = props.selected.filter(row => !taken.value.includes(row))
+	const all = withGripsOfParts(gripOfRows(root.value, env.value, taken.value), root.value, env.value, parts)
 	return props.drawing ? gripWithoutSegments(all) : gripOfPointsOrNot(all, props.byPoints === true)
 })
-/**
- * `held`, with the handles of what is picked out of it that has handles of its own, as a point
- * offset from another, as a shape's origin: those are taken hold of in place of its own there.
- */
-function withPickedGrips<G extends { grip: Grip & { readonly transform: Mat }; rowOf: readonly string[] }>(held: G | null): G | null {
-	if (held === null) return held
-	const { root, env } = props.document
-	const parts = props.selected.filter(row => !taken.value.includes(row))
-	const grips = parts.flatMap(part => {
-		const node = reach(root.value, env.value, part)?.chain.at(-1)?.ast
-		const bare = node?.kind === 'meta' ? node.expr : node
-		if (bare?.kind !== 'call') return []
-		const own = gripAt(root.value, env.value, part)
-		return own === null || own.transform.join() !== held.grip.transform.join() ? [] : [{ own, part }]
-	})
-	const extra = grips.flatMap(({ own, part }) => own.handles.map(handle => ({ handle, row: part })))
-	if (extra.length === 0) return held
-	const near = (a?: Vec, b?: Vec) => a !== undefined && b !== undefined && Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6
-	const kept = held.grip.handles.map((handle, i) => ({ handle, row: held.rowOf[i]! })).filter(({ handle }) => !extra.some(other => near(other.handle.at, handle.at)))
-	const handles = [...kept, ...extra]
-	const guides = [...held.grip.guides, ...grips.flatMap(({ own }) => own.guides)]
-	return { ...held, grip: { ...held.grip, handles: handles.map(({ handle }) => handle), guides }, rowOf: handles.map(({ row }) => row) }
-}
 const gripped = computed((): (NonNullable<typeof grippedAtAll.value> & { readonly around?: readonly [Vec, Vec] | null; readonly angle?: number }) | null => {
 	// A guide's handles are there to take hold of whatever is selected, among points as well.
 	const guided = (held: Parameters<typeof withGuideHandles>[0]) =>
@@ -818,20 +800,28 @@ const pathOnScreen = (path: Path, mat: mat2d = onScreen.value): Path2D =>
 	toPath2D(transform(path, mat))
 
 /**
- * The other ways the one thing selected can be written, each coming to the same, offered beside it
- * on the canvas, for it to be seen that there are: not while it is being pulled about.
+ * The other ways the one thing selected can be written, each coming to the same. Finding them is
+ * working each of them out, so it is done as the program or what is selected changes, and not
+ * as the view moves.
  */
-const rewriteOffer = computed(() => {
+const rewritesOfSelected = computed(() => {
 	const [row] = props.selected
-	if (row === undefined || props.selected.length > 1 || props.drawing || draggedHandle.value !== null) return null
+	if (row === undefined || props.selected.length > 1) return null
 	const { root, env } = props.document
-	const inside = paintedRow(root.value, env.value, row)
-	const chain = reach(root.value, env.value, inside)?.chain
+	const chain = reach(root.value, env.value, paintedRow(root.value, env.value, row))?.chain
 	const slot = chain?.at(-1)
-	const around = boundsOfRows(scene.value, [row])
-	if (!chain || !slot || around === null) return null
+	if (!chain || !slot) return null
 	const rewrites = rewritesOf(slot.ast, slot.env)
-	if (rewrites.length === 0) return null
+	return rewrites.length === 0 ? null : { row, chain, slot, rewrites }
+})
+
+/** They are offered beside it on the canvas, for it to be seen that there are: not while it is being pulled about. */
+const rewriteOffer = computed(() => {
+	if (props.drawing || draggedHandle.value !== null) return null
+	const found = rewritesOfSelected.value
+	const around = found && boundsOfRows(scene.value, [found.row])
+	if (!found || !around) return null
+	const { chain, slot, rewrites } = found
 	const [[, top], [right]] = around
 	const [x, y] = toScreen([right, top], view.value)
 	// On the page, over what floats over the canvas, as an inspector does, for it to be seen there.
@@ -2104,20 +2094,30 @@ function takeKeys(value: string): void {
 }
 
 /**
+ * The text there is to be found by its lines, what is on top first. Each row is asked how it is
+ * taken hold of, which is too much to ask of all of them every time the pointer moves: so once
+ * for a program, when it is first pointed at.
+ */
+const textsInScene = computed(() => {
+	const { root, env } = props.document
+	return [...new Set([...scene.value].reverse().map(shape => shape.row))].flatMap(row => {
+		const found = gripAt(root.value, env.value, row)
+		const glyphs = found?.text?.glyphs
+		return found && glyphs ? [{ row, origin: found.text!.origin, glyphs, transform: found.transform }] : []
+	})
+})
+
+/**
  * The row of the text that has a line under a place on screen. A line is all of how far it goes
  * and how tall the font is, not only where its letters are drawn, as text is pressed between
  * its letters as often as on them.
  */
 function textRowAt(x: number, y: number): string | null {
-	const { root, env } = props.document
-	for (const row of new Set([...scene.value].reverse().map(shape => shape.row))) {
-		const found = gripAt(root.value, env.value, row)
-		const text = found?.text
-		if (!text?.glyphs) continue
-		const [across, down] = fromScreen(x, y, gripView(found!.transform))
-		const [dx, dy] = [across - text.origin[0], down - text.origin[1]]
-		const { ascent, descent } = text.glyphs
-		const onLine = text.glyphs.lines.some(
+	for (const { row, origin, glyphs, transform } of textsInScene.value) {
+		const [across, down] = fromScreen(x, y, gripView(transform))
+		const [dx, dy] = [across - origin[0], down - origin[1]]
+		const { ascent, descent } = glyphs
+		const onLine = glyphs.lines.some(
 			line => dx >= line.x && dx <= line.x + line.width && dy >= line.y - ascent && dy <= line.y + descent
 		)
 		if (onLine) return row
@@ -2170,12 +2170,8 @@ function onTyped(): void {
 		}
 	} else if (textTyped.value) {
 		const { value: before, kerning } = textTyped.value
-		// What has changed is what is between what the two have in common at either end.
-		let at = 0
-		while (at < before.length && at < value.length && before[at] === value[at]) at++
-		let same = 0
-		while (same < before.length - at && same < value.length - at && before.at(-1 - same) === value.at(-1 - same)) same++
-		const kept = kerning.size === 0 ? undefined : kerningAfterTyping(kerning, at, before.length - at - same, value.length - at - same)
+		const { at, removed, inserted } = typedBetween(before, value)
+		const kept = kerning.size === 0 ? undefined : kerningAfterTyping(kerning, at, removed, inserted)
 		commit(withTextTyped(root.value, props.document.env.value, now.row, value, kept))
 	}
 	onCaretMoved()

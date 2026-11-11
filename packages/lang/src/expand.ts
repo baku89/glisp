@@ -190,10 +190,7 @@ function settledWithin(call: CallAST, env: Env): CallAST {
 				return node
 		}
 	}
-	const inCall = enterNode(call, env)
-	const args = call.args.map(arg => settled(arg, inCall))
-	const kwargs = mapValues(call.kwargs, value => settled(value, inCall))
-	return args.every((arg, i) => arg === call.args[i]) && kwargs === call.kwargs ? call : new CallAST(call.head, args, kwargs)
+	return settled(call, env) as CallAST
 }
 
 /** Whether two values are the same: written the same, or so by what one of them says of the other. */

@@ -4,12 +4,10 @@
  * which is a matter of how it is written, and turning that round keeps both where they are.
  */
 
-import { type AST, CallAST, type Env, isCoerce, LetAST, lit, MetaAST, parse, print, SymAST, VecAST } from '@glisp/lang'
+import { type AST, CallAST, type Env, isCoerce, LetAST, lit, MetaAST, parse, print, SymAST, VecAST, withoutMeta as bare } from '@glisp/lang'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
 
-import { sceneOf, valueOfRow } from './scene'
-
-const bare = (ast: AST): AST => (ast.kind === 'meta' ? ast.expr : ast)
+import { isWrittenPlace, sceneOf, valueOfRow } from './scene'
 
 /** `ast` as the other way round: of two numbers written, each the other way, and of anything else, times -1. */
 function negated(ast: AST): AST {
@@ -59,10 +57,8 @@ function relationAt(root: AST, env: Env, row: string) {
 	const written = slotAt(root, env, source)
 	// What it is worked out from is a place written out, which is what it comes to be instead.
 	const before = written && bare(written.ast)
-	const isWritten = (ast: AST | undefined): boolean =>
-		ast instanceof VecAST && ast.elements.length === 2 && ast.elements.every(element => bare(element).kind === 'lit')
 	const cast = before && isCoerce(before) ? before : null
-	if (!written || !before || !(isWritten(before) || (cast !== null && isWritten(bare(cast.args[0]!))))) return null
+	if (!written || !before || !(isWrittenPlace(before) || (cast !== null && isWrittenPlace(bare(cast.args[0]!))))) return null
 	const flipped = flip(rest)
 	return flipped === null ? null : { call, source, flipped, cast }
 }

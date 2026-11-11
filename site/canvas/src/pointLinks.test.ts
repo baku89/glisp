@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { type Vec, withGraphics } from './graphics'
 import { parse } from './program.testing'
-import { alignedByReference, alignedPartsByReference, alignmentsNear, changed, gripOfPointsOrNot, gripOfRows, type PartsOfRow, withBoxHandles, withBoxOfParts, cornersInOrder, drawnFrom, drawnOnto, gripAt, nearestSnap, pulledOnto, sceneOf, snappableIn, snapPointsOf, valueOfRow } from './scene'
+import { alignedByReference, alignedPartsByReference, alignmentsNear, changed, nearestCallOf, withGripsOfParts, gripOfPointsOrNot, gripOfRows, type PartsOfRow, withBoxHandles, withBoxOfParts, cornersInOrder, drawnFrom, drawnOnto, gripAt, nearestSnap, pulledOnto, sceneOf, snappableIn, snapPointsOf, valueOfRow } from './scene'
 import { withSlotCommand } from '@glisp/tweeq/rowsClipboard'
 
 const env: Env = withGraphics(buildPrelude())
@@ -199,5 +199,45 @@ describe('points chosen with the tool that goes by them, in a box squashed flat'
 		const { root, next } = squashed('{main = [d = (path.d "M10 0 L40 50 L25 80")]}', chosen)
 		expect(print(next)).toBe('{main = [d = (path.d "M 10,0 L 10,50 L 10,80")]}')
 		expect(alignedPartsByReference(next, root, env, chosen)).toBeNull()
+	})
+})
+
+describe('what is picked out of what is taken hold of', () => {
+	const root = parse(`{main = [
+  corner = [10 20]
+  box = (path.rect (vec2.offset ../../corner [5 5]) [30 40])
+]}`)
+	const held = gripOfRows(root, env, ['binding:box'])!
+
+	it('is taken by its own handles, where it is a call that has them, in place of what was there', () => {
+		const picked = withGripsOfParts(held, root, env, ['binding:box/arg0'])!
+		const rowed = picked.grip.handles.map((handle, i) => ({ handle, row: picked.rowOf[i]! }))
+		expect(rowed.filter(({ row }) => row === 'binding:box/arg0').map(({ handle }) => handle.name)).toContain('offset')
+		// What the box had where the offset point is gives way to it.
+		const there = rowed.filter(({ handle }) => handle.at?.[0] === 15 && handle.at[1] === 25)
+		expect(new Set(there.map(({ row }) => row))).toEqual(new Set(['binding:box/arg0']))
+		expect(picked.rowOf).toHaveLength(picked.grip.handles.length)
+	})
+
+	it('is as it was for what is written out, which has no handles of its own', () => {
+		expect(withGripsOfParts(held, root, env, ['binding:box/arg1'])).toBe(held)
+		expect(withGripsOfParts(held, root, env, [])).toBe(held)
+	})
+})
+
+describe('what the cursor is in, in the code', () => {
+	const root = parse(`{main = [
+  corner = [10 20]
+  box = (path.rect (vec2.offset ../../corner [5 5]) [30 40])
+]}`)
+
+	it('is the nearest call it is in', () => {
+		expect(nearestCallOf(root, env, 'binding:box/arg0/arg1/0')).toBe('binding:box/arg0')
+		expect(nearestCallOf(root, env, 'binding:box/arg1/0')).toBe('binding:box')
+		expect(nearestCallOf(root, env, 'binding:box')).toBe('binding:box')
+	})
+
+	it('is the row it is in, where it is in no call', () => {
+		expect(nearestCallOf(root, env, 'binding:corner/0')).toBe('binding:corner')
 	})
 })

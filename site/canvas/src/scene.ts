@@ -1913,6 +1913,18 @@ export function withTextTyped(
 }
 
 /**
+ * What typing made of `before`, to come to `after`: `removed` characters gone from `at`, and
+ * `inserted` put there, which is what is between what the two have in common at either end.
+ */
+export function typedBetween(before: string, after: string): { at: number; removed: number; inserted: number } {
+	let at = 0
+	while (at < before.length && at < after.length && before[at] === after[at]) at++
+	let same = 0
+	while (same < before.length - at && same < after.length - at && before.at(-1 - same) === after.at(-1 - same)) same++
+	return { at, removed: before.length - at - same, inserted: after.length - at - same }
+}
+
+/**
  * Kerning as it is once text has been typed into: `removed` characters gone from `at`, and
  * `inserted` put there. What is added before a character goes where the character does, and
  * with it if it is taken away. What was before the first of what is put in stays before it.
@@ -2771,6 +2783,46 @@ export const isDirectlyIn = (row: string, sketch: string | null): boolean =>
 /** What is only there to see by and to refer to, whose handles are all there is to see of it. */
 export const isGuide = (draw: string): boolean =>
 	draw === 'point' || draw === 'line' || draw === 'ray' || draw === 'frame'
+
+/**
+ * `held`, with the handles of each of `parts`, picked out of it, that has handles of its own, as a
+ * point offset from another has, where it is a shape's origin: those are taken hold of in place of
+ * what `held` has there. Only a call in the same coordinates can be with it.
+ */
+export function withGripsOfParts<G extends { grip: Grip & { readonly transform: Mat }; rowOf: readonly string[] }>(
+	held: G | null,
+	root: AST,
+	env: Env,
+	parts: readonly string[]
+): G | null {
+	if (held === null || parts.length === 0) return held
+	const grips = parts.flatMap(part => {
+		const node = reach(root, env, part)?.chain.at(-1)?.ast
+		if (node === undefined || bare(node).kind !== 'call') return []
+		const own = gripAt(root, env, part)
+		return own === null || own.transform.join() !== held.grip.transform.join() ? [] : [{ own, part }]
+	})
+	const extra = grips.flatMap(({ own, part }) => own.handles.map(handle => ({ handle, row: part })))
+	if (extra.length === 0) return held
+	const near = (a?: Vec, b?: Vec) => a !== undefined && b !== undefined && Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6
+	const kept = held.grip.handles
+		.map((handle, i) => ({ handle, row: held.rowOf[i]! }))
+		.filter(({ handle }) => !extra.some(other => near(other.handle.at, handle.at)))
+	const handles = [...kept, ...extra]
+	const guides = [...held.grip.guides, ...grips.flatMap(({ own }) => own.guides)]
+	return { ...held, grip: { ...held.grip, handles: handles.map(({ handle }) => handle), guides }, rowOf: handles.map(({ row }) => row) }
+}
+
+/** The nearest of `row` and what it is in that is a call, or the row it is in, if none is. */
+export function nearestCallOf(root: AST, env: Env, row: string): string {
+	const keys = row.split('/')
+	for (let upTo = keys.length; upTo > 1; upTo--) {
+		const path = keys.slice(0, upTo).join('/')
+		const node = reach(root, env, path)?.chain.at(-1)?.ast
+		if (node !== undefined && bare(node).kind === 'call') return path
+	}
+	return keys[0]!
+}
 
 /**
  * `gripped`, with the handles of the guides among `shapes` after its own, as they can be taken
@@ -4007,6 +4059,10 @@ function partsSaid(node: AST, value: unknown): AST[] {
 	return node === written ? [node] : [node, written]
 }
 
+/** Whether `ast` is a place written out: two numbers, as they are. */
+export const isWrittenPlace = (ast: AST): ast is VecAST =>
+	ast.kind === 'vec' && ast.elements.length === 2 && ast.elements.every(element => bare(element).kind === 'lit')
+
 /**
  * `root`, with the place at `route` of the row at `row` moved to `value` by moving as far all that it
  * is worked out from that is written there as a place: what is made of places goes as they do, as
@@ -4029,12 +4085,10 @@ function translatedTo(
 	if (!node || !isPoint(now)) return null
 	const [dx, dy] = [value[0] - now[0], value[1] - now[1]]
 	const replaced = new Map<AST, AST>()
-	const isWrittenPlace = (ast: AST): boolean =>
-		ast.kind === 'vec' && ast.elements.length === 2 && ast.elements.every(element => bare(element).kind === 'lit')
 	const visit = (ast: AST, isPlace: boolean): void => {
 		const it = bare(ast)
 		if (isPlace && isWrittenPlace(it)) {
-			const [x, y] = (it as VecAST).elements.map(element => (bare(element) as LitAST).value as number) as [number, number]
+			const [x, y] = it.elements.map(element => (bare(element) as LitAST).value as number) as [number, number]
 			replaced.set(it, new VecAST([new LitAST(roundedTo(x + dx, FINEST)), new LitAST(roundedTo(y + dy, FINEST))]))
 			return
 		}

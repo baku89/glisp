@@ -28,6 +28,7 @@ import {
 	type TypeValue,
 	unwrapLazy,
 	VecAST,
+	withoutMeta,
 } from '@glisp/lang'
 import { callOf, type Filter, filtersFor, functionsIn, functionsOfProgram, wrappedAt } from '@glisp/tweeq/filters'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
@@ -400,6 +401,14 @@ function withCallOnto(root: LetAST, env: Env, into: string, call: AST, given: Re
 const isVec = (value: unknown): value is Vec => Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number')
 const written = (n: number): string => String(Math.round(n * 100) / 100)
 
+/** The line through `p` and `q`, as it is written. */
+const lineThrough = (p: readonly [number, number], q: readonly [number, number]): AST =>
+	parse(`(line.fromPoints [${written(p[0])} ${written(p[1])}] [${written(q[0])} ${written(q[1])}])`)
+
+/** `call`, with `arg` for its argument at `at`. */
+const withArgument = (call: CallAST, at: number, arg: AST): CallAST =>
+	new CallAST(call.head, call.args.map((each, i) => (i === at ? arg : each)), call.kwargs)
+
 /**
  * `call`, going into `into`, with what it is not given said so that it comes to where `into`
  * already is: what is across a line from one point to another is so across the line halfway
@@ -409,14 +418,13 @@ function keepingWhereItIs(name: string, call: AST, root: AST, env: Env, given: R
 	if (!(call instanceof CallAST) || !given.has(0) || given.has(1)) return call
 	const [from, to] = [valueAt(root, env, given.get(0)!), valueAt(root, env, into)]
 	if (!isVec(from) || !isVec(to)) return call
-	const withSecond = (arg: AST) => new CallAST(call.head, call.args.map((each, i) => (i === 1 ? arg : each)), call.kwargs)
 	// What is offset from one point to another is as far from it as the other is now.
-	if (name === 'vec2.offset') return withSecond(parse(`[${written(to[0] - from[0])} ${written(to[1] - from[1])}]`))
+	if (name === 'vec2.offset') return withArgument(call, 1, parse(`[${written(to[0] - from[0])} ${written(to[1] - from[1])}]`))
 	if (name !== 'vec2.reflect' || (from[0] === to[0] && from[1] === to[1])) return call
 	const [mx, my] = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2]
 	// Square to the way across, as long as that is, half of it each way from halfway.
 	const [px, py] = [-(to[1] - from[1]) / 2, (to[0] - from[0]) / 2]
-	return withSecond(parse(`(line.fromPoints [${written(mx - px)} ${written(my - py)}] [${written(mx + px)} ${written(my + py)}])`))
+	return withArgument(call, 1, lineThrough([mx - px, my - py], [mx + px, my + py]))
 }
 
 /**
@@ -461,14 +469,13 @@ const APART = 100
 function keptAsImage(root: AST, env: Env, path: string, name: string, was: unknown): AST {
 	if (name !== 'vec2.reflect' || !isVec(was)) return root
 	const node = reach(root, env, path)?.chain.at(-1)?.ast
-	const call = node?.kind === 'meta' ? node.expr : node
+	const call = node && withoutMeta(node)
 	if (!(call instanceof CallAST) || call.args.length < 2) return root
 	const [x, y] = was
 	const from = parse(`[${written(x - APART)} ${written(y)}]`)
 	const middle = x - APART / 2
-	const line = parse(`(line.fromPoints [${written(middle)} ${written(y - APART / 2)}] [${written(middle)} ${written(y + APART / 2)}])`)
-	const args = call.args.map((arg, i) => (i === 0 ? from : i === 1 ? line : arg))
-	return inPlace(root, env, path, new CallAST(call.head, args, call.kwargs)) ?? root
+	const line = lineThrough([middle, y - APART / 2], [middle, y + APART / 2])
+	return inPlace(root, env, path, withArgument(withArgument(call, 0, from), 1, line)) ?? root
 }
 
 /** A call of a function the program has, starting where it says it is, or else as it would. */
@@ -605,9 +612,7 @@ export function withAdded(
 	const four = filter !== undefined && into === null ? placeAndLineOf(root, env, filter.fn, selected) : null
 	if (four !== null) {
 		const [p, q] = four.through.map(path => valueAt(root, env, path) as Vec) as [Vec, Vec]
-		const line = parse(`(line.fromPoints [${written(p[0])} ${written(p[1])}] [${written(q[0])} ${written(q[1])}])`)
-		const made = callOf(filter!, [], env) as CallAST
-		const call = new CallAST(made.head, made.args.map((arg, i) => (i === 1 ? line : arg)), made.kwargs)
+		const call = withArgument(callOf(filter!, [], env) as CallAST, 1, lineThrough(p, q))
 		let next: AST | null = withCallInto(root, env, four.into, call, new Map([[0, four.input]]))
 		for (const [i, of] of four.through.entries()) next = next && referredTo(next, env, `${four.into}/arg1/arg${i}`, of)
 		return next instanceof LetAST && errorsOf(next, env) <= errorsOf(root, env) ? { ast: next, row: four.into, into: true } : null

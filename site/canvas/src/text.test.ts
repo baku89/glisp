@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { DEFAULT_FONT, forgetFont, provideFont } from './fonts'
 import { isText, type TextValue, withGraphics } from './graphics'
-import { changed, gripAt, kerningAfterTyping, markOfShape, sceneOf, typedAs, withTextExpanded, withTextTyped } from './scene'
+import { changed, gripAt, kerningAfterTyping, markOfShape, sceneOf, typedAs, typedBetween, withTextExpanded, withTextTyped } from './scene'
 
 const env = withGraphics(buildPrelude())
 const NOTO = readFileSync(
@@ -287,6 +287,15 @@ describe('kerning', () => {
 		expect([...kerningAfterTyping(kerning, 2, 2, 0)]).toEqual([[1, 10], [3, 50]])
 		// Put in right where something is added before: that stays before the first of what is put in.
 		expect([...kerningAfterTyping(kerning, 3, 0, 1)]).toEqual([[1, 10], [3, 30], [6, 50]])
+	})
+
+	it('is told where typing changed the text by what is the same at either end of it', () => {
+		expect(typedBetween('文字', '文の字')).toEqual({ at: 1, removed: 0, inserted: 1 })
+		expect(typedBetween('abcd', 'ad')).toEqual({ at: 1, removed: 2, inserted: 0 })
+		expect(typedBetween('abc', 'axyc')).toEqual({ at: 1, removed: 1, inserted: 2 })
+		// One of a run of the same character put in is put in at the end of the run.
+		expect(typedBetween('aa', 'aaa')).toEqual({ at: 2, removed: 0, inserted: 1 })
+		expect(typedBetween('same', 'same')).toEqual({ at: 4, removed: 0, inserted: 0 })
 	})
 
 	it('goes back to being written with its kerning', () => {
