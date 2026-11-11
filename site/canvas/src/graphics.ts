@@ -97,7 +97,7 @@ import { offset, offsetStroke } from 'pave/path/offset'
 import { nearest } from 'pave/path/queries'
 import { fromD, toD } from 'pave/path/svg'
 
-import { type Font, type Glyphs, layout, layoutIn, type Room } from '@qnu/typography'
+import { caretAt, type Font, type Glyphs, layout, layoutIn, moved, type Room, type TextAlign, type Variation, varied } from '@qnu/typography'
 import { toPath } from '@qnu/typography/pave'
 
 import { DEFAULT_FONT, fontNamed } from './fonts'
@@ -613,8 +613,8 @@ export const pathType = said(
 )
 
 /** A call to a member of `path`, as a next rung is written. */
-const callOf = (member: string, args: readonly AST[]): AST =>
-	new CallAST(parse(`path.${member}`), [...args])
+const callOf = (member: string, args: readonly AST[], named?: ReadonlyMap<string, AST>): AST =>
+	new CallAST(parse(`path.${member}`), [...args], named === undefined ? undefined : new Map(named))
 
 /** Too long to read in a row, and rarely written by hand. */
 const pathData = withTypeMeta(
@@ -2008,15 +2008,38 @@ interface Setting {
 	readonly letterSpacing: number
 	/** What is added before single characters, by where each is in the text. */
 	readonly kerning: ReadonlyMap<number, number>
+	/** Where along the axes of a variable font it is set, by tag: `{wght: 700}`. */
+	readonly variation: Variation
+	/** Which side its lines are set from. */
+	readonly align: TextAlign
+	/** What of it is level with where it is set from: of its box, for text in one. */
+	readonly verticalAlign: VerticalAlign
 }
 
+const TEXT_ALIGNS = ['left', 'center', 'right'] as const
+const VERTICAL_ALIGNS = ['baseline', 'top', 'capHeight', 'xHeight', 'middle', 'bottom'] as const
+type VerticalAlign = (typeof VERTICAL_ALIGNS)[number]
+
+/** Where along axes is said, of what was written: each axis that is given a number, in the order of its tags. */
+const variationOf = (written: unknown): Variation =>
+	written === null || typeof written !== 'object' || Array.isArray(written)
+		? {}
+		: Object.fromEntries(
+				Object.entries(written)
+					.filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]))
+					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			)
+
 /** How text is set, from what is given for it after where it goes, as `text` and `textBox` both take it. */
-const settingOf = ([text, size, font, letterSpacing, kerning]: readonly unknown[]): Setting => ({
+const settingOf = ([text, size, font, letterSpacing, kerning, variation, align, verticalAlign]: readonly unknown[]): Setting => ({
 	text: String(text ?? ''),
 	size: size as number,
 	font: font as string,
 	letterSpacing: (letterSpacing as number | undefined) ?? 0,
 	kerning: kerningOf(kerning),
+	variation: variationOf(variation),
+	align: TEXT_ALIGNS.includes(align as TextAlign) ? (align as TextAlign) : 'left',
+	verticalAlign: VERTICAL_ALIGNS.includes(verticalAlign as VerticalAlign) ? (verticalAlign as VerticalAlign) : 'baseline',
 })
 
 /**
@@ -2034,6 +2057,9 @@ export class TextValue extends PathValue {
 		super(path)
 	}
 
+	/** What of it is level with where it is set from, if nothing is said. */
+	protected readonly verticalAlignUnsaid: VerticalAlign = 'baseline'
+
 	/** What it says. */
 	get text(): string {
 		return this.setting.text
@@ -2046,8 +2072,18 @@ export class TextValue extends PathValue {
 		return [lit(text), lit(size), lit(font), lit(letterSpacing), ...(kerned.length === 0 ? [] : [toAst(kerned, null)])]
 	}
 
+	/** What is written of it by name, as what is seldom said is: nothing of what is as it is unsaid. */
+	protected named(): Map<string, AST> | undefined {
+		const { variation, align, verticalAlign } = this.setting
+		const named = new Map<string, AST>()
+		if (Object.keys(variation).length > 0) named.set('variation', toAst(variation, null))
+		if (align !== 'left') named.set('align', lit(align))
+		if (verticalAlign !== this.verticalAlignUnsaid) named.set('verticalAlign', lit(verticalAlign))
+		return named.size > 0 ? named : undefined
+	}
+
 	override [AS_SOURCE](): AST {
-		return callOf('text', [toAst(this.origin, null), ...this.written()])
+		return callOf('text', [toAst(this.origin, null), ...this.written()], this.named())
 	}
 }
 
@@ -2088,7 +2124,11 @@ const outlinesSet = new WeakMap<Glyphs, Map<string, Path>>()
  * The font text is set in: the one named, or, while that is yet to come or not to be had, the one
  * that comes with the app. Undefined while there is nothing to set it in yet.
  */
-const fontFor = (name: string): Font | undefined => fontNamed(name) ?? fontNamed(DEFAULT_FONT)
+const fontFor = ({ font: name, variation }: Setting): Font | undefined => {
+	const font = fontNamed(name)
+	// What the font named has no axis for says nothing, as it does of the font that stands in for it.
+	return font === undefined ? fontNamed(DEFAULT_FONT) : varied(font, { ...font.variation, ...variation })
+}
 
 /**
  * What was set of late, by what it was set on and how. Setting text is shaping it, which takes
@@ -2104,28 +2144,118 @@ function setOnce<On extends object, Set>(kept: WeakMap<On, Map<string, Set>>, on
 	byHow.set(how, made)
 	return made
 }
-const howSet = ({ text, size, letterSpacing, kerning }: Setting): string => JSON.stringify([text, size, letterSpacing, kerningWritten(kerning)])
-const typeStyleOf = (font: Font, { size, letterSpacing, kerning }: Setting) => ({ font, fontSize: size, letterSpacing, kerning })
+const howSet = ({ text, size, letterSpacing, kerning, align, verticalAlign }: Setting): string =>
+	JSON.stringify([text, size, letterSpacing, kerningWritten(kerning), align, verticalAlign])
+const typeStyleOf = (font: Font, { size, letterSpacing, kerning, align }: Setting) => ({ font, fontSize: size, letterSpacing, kerning, textAlign: align })
+
+/**
+ * How far down a line of text is set from where it is said to be, for what of it is level with
+ * that: its baseline, the top or the bottom of all its lines or the middle of them, or as high
+ * as its capitals or its small letters reach on the first.
+ */
+function downFor({ verticalAlign }: Setting, font: Font, set: Glyphs): number {
+	const scale = set.ascent / font.ascender
+	const below = (set.lines.length - 1) * set.lineHeight + set.descent
+	switch (verticalAlign) {
+		case 'top':
+			return set.ascent
+		case 'capHeight':
+			return font.capHeight * scale
+		case 'xHeight':
+			return font.xHeight * scale
+		case 'middle':
+			return (set.ascent - below) / 2
+		case 'bottom':
+			return -below
+		default:
+			return 0
+	}
+}
+
+/**
+ * How far down the lines of a box are moved from its top, in a box `height` tall: to its middle
+ * or its bottom, or for the capitals or the small letters of the first line to reach its top.
+ */
+function downInBox({ verticalAlign }: Setting, font: Font, set: Glyphs, height: number): number {
+	const scale = set.ascent / font.ascender
+	const tall = (set.lines.length - 1) * set.lineHeight + set.ascent + set.descent
+	switch (verticalAlign) {
+		case 'capHeight':
+			return (font.capHeight - font.ascender) * scale
+		case 'xHeight':
+			return (font.xHeight - font.ascender) * scale
+		case 'middle':
+			return (height - tall) / 2
+		case 'bottom':
+			return height - tall
+		default:
+			return 0
+	}
+}
 
 const linesSet = new WeakMap<Font, Map<string, Glyphs>>()
 
 /** The line of text as it is set, or null while there is no font to set it in. */
 function lineOf(setting: Setting): Glyphs | null {
-	const font = fontFor(setting.font)
-	return font === undefined ? null : setOnce(linesSet, font, howSet(setting), () => layout(setting.text, typeStyleOf(font, setting)))
+	const font = fontFor(setting)
+	return font === undefined
+		? null
+		: setOnce(linesSet, font, howSet(setting), () => {
+				const set = layout(setting.text, typeStyleOf(font, setting))
+				return moved(set, 0, downFor(setting, font, set))
+			})
 }
 
 /** What is added before single characters of text: where each is in it, and how much, in thousandths of an em. */
 const kerningType = withDefault(makeTupleType([], makeTupleType([number, number])), [])
 
+/**
+ * Where along the axes of a variable font text is set, by the tag of each: `{wght: 700 slnt: -10}`.
+ * An axis that is not said is where the font has it, and one the font has not got says nothing.
+ */
+const variationType = withDefault(makeRecordType(new Map()), {})
+
+/** Which side the lines of text are set from. */
+const textAlignType = withDefault(
+	enumOf({
+		left: 'ph:text-align-left',
+		center: 'ph:text-align-center',
+		right: 'ph:text-align-right',
+	}),
+	'left'
+)
+/**
+ * What of text is level with where it is set from: its baseline, the top, the middle or the
+ * bottom of its lines, or as high as its capitals or its small letters reach. In a box, it is
+ * the top, the middle or the bottom of the box that the lines are at, or the top of the box
+ * that the capitals or the small letters of the first line reach.
+ */
+const verticalAlignType = enumOf({
+	baseline: 'ph:text-a-underline',
+	top: 'ph:align-top-simple',
+	capHeight: 'ph:text-t',
+	xHeight: 'ph:x',
+	middle: 'ph:align-center-vertical-simple',
+	bottom: 'ph:align-bottom-simple',
+})
+
 /** What text takes after where it goes, and which of that need not be said. */
-const settingTypes = (size: number) => [withDefault(stringType, 'Text'), withDefault(sideType, size), fontType, numberOf(0), kerningType]
-const SETTING_NAMES = ['text', 'size', 'font', 'letterSpacing', 'kerning']
-const SETTING_OPTIONAL = ['font', 'letterSpacing', 'kerning']
+const settingTypes = (size: number, verticalAlign: VerticalAlign) => [
+	withDefault(stringType, 'Text'),
+	withDefault(sideType, size),
+	fontType,
+	numberOf(0),
+	kerningType,
+	variationType,
+	textAlignType,
+	withDefault(verticalAlignType, verticalAlign),
+]
+const SETTING_NAMES = ['text', 'size', 'font', 'letterSpacing', 'kerning', 'variation', 'align', 'verticalAlign']
+const SETTING_OPTIONAL = ['font', 'letterSpacing', 'kerning', 'variation', 'align', 'verticalAlign']
 
 const makeText = withOptional(
 	makeTypedFn(
-		[point, ...settingTypes(48)],
+		[point, ...settingTypes(48, 'baseline')],
 		pathType,
 		(origin, ...rest) => {
 			const setting = settingOf(rest)
@@ -2148,8 +2278,10 @@ export class TextBoxValue extends TextValue {
 		super(path, glyphs, origin, setting)
 	}
 
+	protected override readonly verticalAlignUnsaid: VerticalAlign = 'top'
+
 	override [AS_SOURCE](): AST {
-		return callOf('textBox', [toAst(this.outline, null), ...this.written()])
+		return callOf('textBox', [toAst(this.outline, null), ...this.written()], this.named())
 	}
 }
 
@@ -2203,7 +2335,7 @@ const numberOfFont = (font: Font): number => fontNumbers.get(font) ?? (fontNumbe
 
 /** The text of a box as it is set, from the top of what is around the outline, or null while there is no font. */
 function boxLinesOf(outline: Path, setting: Setting): BoxSet | null {
-	const font = fontFor(setting.font)
+	const font = fontFor(setting)
 	if (font === undefined || !(setting.size > 0)) return null
 	return setOnce(boxesSet, outline, `${numberOfFont(font)}:${howSet(setting)}`, () => {
 		const [[, top], [, bottom]] = bounds(outline)
@@ -2211,14 +2343,14 @@ function boxLinesOf(outline: Path, setting: Setting): BoxSet | null {
 		const loops = curvesOf(flatten(outline, BOX_TOLERANCE))
 			.filter(({ closed, vertices }) => closed && vertices.length > 2)
 			.map(({ vertices }) => vertices.map(({ point }) => point as unknown as Vec))
-		const glyphs = layoutIn(setting.text, typeStyleOf(font, setting), (from, to) => roomIn(loops, top + from, top + to), bottom - top)
-		return { glyphs, top }
+		const set = layoutIn(setting.text, typeStyleOf(font, setting), (from, to) => roomIn(loops, top + from, top + to), bottom - top)
+		return { glyphs: moved(set, 0, downInBox(setting, font, set, bottom - top)), top }
 	})
 }
 
 const makeTextBox = withOptional(
 	makeTypedFn(
-		[pathType, ...settingTypes(24)],
+		[pathType, ...settingTypes(24, 'top')],
 		pathType,
 		(outline, ...rest) => {
 			const setting = settingOf(rest)
@@ -5191,50 +5323,67 @@ makers.set(makeText, ([origin, ...rest]) => {
 	}
 
 	const scale = fontSize / font.unitsPerEm
-	const end: Vec = [at[0] + set.width, at[1]]
+	// The first line is what it is taken by: where it starts and ends, on its baseline, which is
+	// not where the text is set from unless it is set from the left of its baseline.
+	const first = set.lines[0]!
+	// Spaces that end a line hang past where a line set from anywhere but its left ends.
+	const hangs = setting.align === 'left' ? 0 : /\s*$/.exec(setting.text.slice(first.from, first.to))![0].length
+	const lineEnd = hangs === 0 ? first.x + first.width : caretAt(set, first.to - hangs)[0]
+	const start: Vec = [at[0] + first.x, at[1] + first.y]
+	const end: Vec = [at[0] + lineEnd, start[1]]
 	const level = (name: string, up: number) => ({
-		from: [at[0], at[1] - up] as Vec,
-		to: [end[0], at[1] - up] as Vec,
+		from: [start[0], start[1] - up] as Vec,
+		to: [end[0], start[1] - up] as Vec,
 		name,
 	})
 	const capHeight = font.capHeight * scale
-	const top: Vec = [at[0], at[1] - capHeight]
+	const top: Vec = [start[0], start[1] - capHeight]
+	// How far the top of the capitals is above where the text is set from, for each unit of its
+	// size, as the baseline moves with the size when it is set from anything else. If they stay
+	// where they are whatever the size, the size is pulled by the baseline.
+	const capRise = (at[1] - top[1]) / fontSize
+	const pulled = Math.abs(capRise) > 1e-6 ? { at: top, rise: capRise } : { at: start, rise: (at[1] - start[1]) / fontSize }
+	// How much of what is added between characters the end of the line moves by.
+	const share = setting.align === 'center' ? 0.5 : setting.align === 'right' ? 0 : 1
+	const spaced = share === 0 ? start : end
 	// As many as there are places for it to go: after each character, which a ligature is one of.
 	const gaps = new Set(set.glyphs.map(({ index }) => index)).size
 
 	return {
 		marks: [
 			...pointMarks([0], at, 'below'),
-			{ route: [2], at: top, side: 'left' },
-			...(letterSpacing === 0 ? [] : [{ route: [4], at: end, side: 'right' as const }]),
+			{ route: [2], at: pulled.at, side: 'left' },
+			...(letterSpacing === 0 ? [] : [{ route: [4], at: spaced, side: share === 0 ? ('left' as const) : ('right' as const) }]),
 		],
 		handles: [
 			taken,
 			{
 				kind: 'arrow',
 				name: 'size',
-				at: top,
-				angle: -90,
+				at: pulled.at,
+				angle: pulled.rise > 0 ? -90 : 90,
 				// The capitals reach to where it is pulled, whatever size that makes of it.
-				to: to => [change(2, Math.max(0, ((at[1] - to[1]) * fontSize) / capHeight))],
+				to: to => (Math.abs(pulled.rise) > 1e-6 ? [change(2, Math.max(0, (at[1] - to[1]) / pulled.rise))] : []),
 			},
 			{
 				kind: 'arrow',
 				name: 'letter spacing',
-				at: end,
-				angle: 0,
+				at: spaced,
+				angle: share === 0 ? 180 : 0,
 				fine: true,
-				to: to => (gaps === 0 ? [] : [change(4, letterSpacing + (to[0] - end[0]) / gaps)]),
+				// A line that ends where it is set from goes on to the left for what is added.
+				to: to => (gaps === 0 ? [] : [change(4, letterSpacing + (share === 0 ? spaced[0] - to[0] : (to[0] - spaced[0]) / share) / gaps)]),
 			},
 		],
 		// The baseline, and how far the line goes along it.
-		guides: [line(at, end)],
+		guides: [line(start, end)],
 		move,
 		text: typed,
 		snaps: {
 			points: [
 				{ at, name: 'origin' },
-				{ at: end, name: 'end' },
+				...(start[0] === at[0] && start[1] === at[1] ? [] : [{ at: start, name: 'start' }]),
+				...(end[0] === at[0] && end[1] === at[1] ? [] : [{ at: end, name: 'end' }]),
 			],
 			lines: [
 				{ ...level('baseline', 0), endless: true },

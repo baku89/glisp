@@ -310,3 +310,94 @@ describe('kerning', () => {
 		expect(text!.glyphs!.glyphs.map(g => g.position[0])).toEqual([0, 55])
 	})
 })
+
+describe('a variable font', () => {
+	const GEIST = readFileSync(new URL('../../../dev_modules/typography/test/fonts/Geist-Variable.subset.ttf', import.meta.url))
+	beforeEach(() => {
+		provideFont(DEFAULT_FONT, NOTO)
+		provideFont('Geist', GEIST)
+	})
+	const widthOf = (source: string) => value(source).glyphs?.width ?? 0
+
+	it('is set where along its axes the text says', () => {
+		const regular = widthOf('(path.text [0 0] "Hello" 100 "Geist")')
+		expect(widthOf('(path.text [0 0] "Hello" 100 "Geist" variation: {wght: 900})')).toBeGreaterThan(regular)
+		expect(widthOf('(path.text [0 0] "Hello" 100 "Geist" variation: {wght: 100})')).toBeLessThan(regular)
+		expect(widthOf('(path.text [0 0] "Hello" 100 "Geist" variation: {wght: 400})')).toBe(regular)
+	})
+
+	it('says nothing by an axis the font has not got, or of a font that does not vary', () => {
+		expect(widthOf('(path.text [0 0] "Hello" 100 "Geist" variation: {wdth: 50})')).toBe(widthOf('(path.text [0 0] "Hello" 100 "Geist")'))
+		expect(widthOf('(path.text [0 0] "Hello" 100 variation: {wght: 900})')).toBe(widthOf('(path.text [0 0] "Hello" 100)'))
+	})
+
+	it('goes back to being written with where it varies, by name', () => {
+		const text = value('(path.text [0 0] "Hi" 50 "Geist" variation: {wght: 700})')
+		expect(print(toAst(text, null))).toBe('(path.text [0 0] "Hi" 50 "Geist" 0 variation: {wght: 700})')
+	})
+
+	it('varies in a box as well', () => {
+		const box = (variation: string) =>
+			value(`(path.textBox (path.rect [0 0] [400 200]) "Hello" 50 "Geist"${variation})`).glyphs?.lines[0]?.width ?? 0
+		expect(box(' variation: {wght: 900}')).toBeGreaterThan(box(''))
+	})
+})
+
+describe('how text is aligned', () => {
+	beforeEach(() => provideFont(DEFAULT_FONT, NOTO))
+	const boundsOf = (source: string) => bounds(value(source).path)
+
+	it('is set on to both sides of where it is set from, or ends there', () => {
+		const [[left], [right]] = boundsOf('(path.text [100 0] "abc" 50)')
+		const [[centerLeft], [centerRight]] = boundsOf('(path.text [100 0] "abc" 50 align: "center")')
+		const [[, ], [endRight]] = boundsOf('(path.text [100 0] "abc" 50 align: "right")')
+		expect(left).toBeGreaterThanOrEqual(100)
+		expect(Math.abs((centerLeft + centerRight) / 2 - 100)).toBeLessThan(3)
+		expect(endRight).toBeLessThanOrEqual(100)
+		expect(endRight).toBeGreaterThan(100 - (right - left) / 2)
+	})
+
+	it('has what is said of it level with where it is set from', () => {
+		const [[, top], [, bottom]] = boundsOf('(path.text [0 100] "HxH" 50)')
+		expect(bottom).toBeCloseTo(100, 0)
+		// The capitals reach up to where it is set from, and the small letters do.
+		expect(boundsOf('(path.text [0 100] "HxH" 50 verticalAlign: "capHeight")')[0][1]).toBeCloseTo(100, 0)
+		expect(boundsOf('(path.text [0 100] "xxx" 50 verticalAlign: "xHeight")')[0][1]).toBeCloseTo(100, 0)
+		// All of it is below the top, above the bottom, and around the middle.
+		expect(boundsOf('(path.text [0 100] "HxH" 50 verticalAlign: "top")')[0][1]).toBeGreaterThan(100)
+		expect(boundsOf('(path.text [0 100] "Hg\nHg" 50 verticalAlign: "bottom")')[1][1]).toBeLessThanOrEqual(100)
+		const [[, middleTop], [, middleBottom]] = boundsOf('(path.text [0 100] "Hg\nHg" 50 verticalAlign: "middle")')
+		expect(middleTop).toBeLessThan(100)
+		expect(middleBottom).toBeGreaterThan(100)
+		expect(top).toBeLessThan(100)
+	})
+
+	it('is at the side, and the top, middle or bottom, of its box', () => {
+		const box = (named: string) => boundsOf(`(path.textBox (path.rect [0 0] [400 200]) "Hg" 40${named})`)
+		const [[left, top], [right, bottom]] = box('')
+		expect(box(' align: "right"')[1][0]).toBeGreaterThan(400 - (right - left) - 10)
+		expect(box(' align: "center"')[0][0]).toBeCloseTo((400 - (right - left)) / 2, -1)
+		expect(box(' verticalAlign: "bottom"')[1][1]).toBeGreaterThan(200 - (bottom - top) - 20)
+		expect(box(' verticalAlign: "bottom"')[1][1]).toBeLessThanOrEqual(200)
+		const [[, middleTop], [, middleBottom]] = box(' verticalAlign: "middle"')
+		expect(Math.abs((middleTop + middleBottom) / 2 - 100)).toBeLessThan(15)
+		// The capitals of the first line reach the top of the box.
+		expect(boundsOf('(path.textBox (path.rect [0 0] [400 200]) "H" 40 verticalAlign: "capHeight")')[0][1]).toBeCloseTo(0, 0)
+	})
+
+	it('goes back to being written with how it is aligned, by name, and with nothing of what is unsaid', () => {
+		const text = value('(path.text [0 0] "Hi" 50 align: "center" verticalAlign: "top")')
+		expect(print(toAst(text, null))).toBe(`(path.text [0 0] "Hi" 50 "${DEFAULT_FONT}" 0 align: "center" verticalAlign: "top")`)
+		expect(print(toAst(value('(path.text [0 0] "Hi" 50 align: "left")'), null))).toBe(`(path.text [0 0] "Hi" 50 "${DEFAULT_FONT}" 0)`)
+	})
+
+	it('is taken by its first line, where that is', () => {
+		const root = parse('{main = [t = (path.text [100 100] "abc" 50 align: "right" verticalAlign: "top")]}') as LetAST
+		const grip = gripAt(root, env, 'binding:t')!
+		const [guide] = grip.guides!
+		const [[left, top], [right]] = bounds(guide as never)
+		expect(right).toBeCloseTo(100)
+		expect(left).toBeLessThan(100)
+		expect(top).toBeGreaterThan(100)
+	})
+})

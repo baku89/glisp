@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type AST, buildPrelude, LetAST, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
+import { type AST, buildPrelude, LetAST, makeType, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
 import { hasOffer, type Offer, offersOf } from './offers'
 import {
 	AstEditor,
@@ -71,7 +71,8 @@ import {
 	withAxesToggled,
 	withGraphPaperToggled,
 } from './rows'
-import { solidOf, canIsolate, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded, nearestCallOf } from './scene'
+import { solidOf, canIsolate, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded, nearestCallOf, isArtboardRow } from './scene'
+import { boardOf, withLayerOnto } from './artboards'
 import {
 	actionTypesOver,
 	copyableType,
@@ -600,6 +601,53 @@ const keptRow = ref<string | null>(null)
 const isolation = ref<readonly string[]>([])
 const isolated = computed(() => isolation.value.at(-1) ?? null)
 /**
+ * The artboard that is being worked on, which the canvas shows as such. It stays the one it is
+ * with nothing selected, until something on another is selected or drawn, or it is gone.
+ */
+const activeBoard = ref<string | null>(null)
+watch(selected, ([row]) => {
+	if (row === undefined) return
+	const root = document.root.value
+	const env = document.env.value
+	const board = isArtboardRow(root, env, row) ? row : (boardOf(root, env, row)?.row ?? null)
+	// What is selected off every artboard leaves the one that was worked on as it is.
+	if (board !== null) activeBoard.value = board
+})
+watch(
+	() => document.root.value,
+	root => {
+		const board = activeBoard.value
+		if (board !== null && !isArtboardRow(root, document.env.value, board)) activeBoard.value = null
+	}
+)
+/**
+ * Puts what is selected onto the artboard at `board`, or off of any for null, wherever it is:
+ * it stays where it is on the canvas, and is cut off by the edge of what it is put onto.
+ */
+function putOnto(board: string | null, of: readonly string[] = selected.value, stays = true): void {
+	const env = document.env.value
+	let next: AST = document.root.value
+	const rows: string[] = []
+	// What is at the back goes first, so that what is in front stays so.
+	for (const row of [...of].reverse()) {
+		const put = withLayerOnto(next, env, row, board, stays)
+		if (put !== null) next = put.ast
+		rows.unshift(put?.row ?? row)
+	}
+	if (next !== document.root.value && next instanceof LetAST) document.setRoot(next)
+	selectOnCanvas(rows)
+}
+
+/**
+ * What was just pasted goes onto the artboard that is being worked on, if there is one, with
+ * its numbers as they were written: what was copied off an artboard is as far from the corner
+ * of this one as it was from the corner of that.
+ */
+function takePasted(rows: readonly string[]): void {
+	if (activeBoard.value === null) selectOnCanvas(rows)
+	else putOnto(activeBoard.value, rows, false)
+}
+/**
  * The shape that a part of it picked in the inspector is in, which the inspector stays about,
  * while that part is what is selected on the canvas, with its handles.
  */
@@ -800,6 +848,8 @@ function renameRow(row: string, name: string): void {
 	isolation.value = isolation.value.map(through =>
 		isWithin(through, row) ? `${rowCalled(row, name)}${through.slice(row.length)}` : through
 	)
+	const board = activeBoard.value
+	if (board !== null && isWithin(board, row)) activeBoard.value = `${rowCalled(row, name)}${board.slice(row.length)}`
 	document.setRoot(next)
 	if (about.value.includes(row)) {
 		const called = rowCalled(row, name)
@@ -1027,6 +1077,9 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 	if (stepRows(rowsToStep(), command)) event.preventDefault()
 })
 
+/** An artboard, for what is put onto one to be asked which. */
+const artboardRowType = makeType('artboard', isArtboard, null)
+
 /** What takes all that is selected, whatever it is. */
 const rowsParam = { name: 'rows', type: rowType, many: true }
 
@@ -1251,8 +1304,12 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 					if (!added) return
 					tool.value = 'select'
 					// What went into one of what is selected leaves that as it is selected.
-					if (added.into) setProgram(added.ast)
-					else setProgram(withPaintAdded(added.ast, env, added.row, toolAttributes.value.paint), [added.row])
+					if (added.into) return setProgram(added.ast)
+					const painted = withPaintAdded(added.ast, env, added.row, toolAttributes.value.paint)
+					// It goes onto the artboard that is being worked on, where it was put on the canvas.
+					const put = activeBoard.value === null ? null : withLayerOnto(painted, env, added.row, activeBoard.value)
+					if (put?.ast instanceof LetAST) setProgram(put.ast, [put.row])
+					else setProgram(painted, [added.row])
 				},
 			})),
 	]
@@ -1423,6 +1480,26 @@ actions.register([
 			{ id: 'object_swap_paint', label: 'Swap Fill and Stroke', icon: 'mdi:swap-horizontal', bind: 'shift+x', perform: swapPaints },
 			{ id: 'object_expand_text', label: 'Expand Text to Outlines', icon: 'ph:text-outdent', bind: 'command+e', params: [rowsParam], perform: onRows(() => expandText()) },
 			{ id: 'object_flip_relation', label: 'Flip Relation', icon: 'ph:arrows-left-right', params: [rowsParam], perform: onRows(() => flipRelation()) },
+			{
+				id: 'object_onto_artboard',
+				label: 'Put onto Active Artboard',
+				icon: ARTBOARD_ICON,
+				params: [rowsParam],
+				perform: onRows(() => {
+					if (activeBoard.value !== null) putOnto(activeBoard.value)
+				}),
+			},
+			{
+				id: 'object_move_to_artboard',
+				label: 'Move to Artboard...',
+				icon: ARTBOARD_ICON,
+				// Which artboard is asked for, by pointing at one, and what is selected goes straight onto it.
+				params: [{ name: 'artboard', type: artboardRowType, asked: true }],
+				perform(picked: Selected) {
+					putOnto(picked.row)
+				},
+			},
+			{ id: 'object_off_artboard', label: 'Take off Artboard', icon: 'mdi:tray-arrow-up', params: [rowsParam], perform: onRows(() => putOnto(null)) },
 			{ id: 'object_group', label: 'Group', icon: 'mdi:group', bind: 'command+g', params: [rowsParam], perform: onRows(() => group()) },
 			{ id: 'object_ungroup', label: 'Ungroup', icon: 'mdi:ungroup', bind: 'command+shift+g', params: [{ name: 'groups', type: ungroupableType, many: true }], perform: onRows(ungroup) },
 		],
@@ -1759,6 +1836,7 @@ function selectInTree(row: string | null): void {
 					:addingAt="quickAddAt !== null && quickFillAt === null ? quickAddPlace : null"
 					v-model:keptRow="keptRow"
 					v-model:isolation="isolation"
+					v-model:activeBoard="activeBoard"
 					@select="selectOnCanvas"
 					@menu="openCanvasMenu"
 					@attribute="(name, value) => toolDocument.setRoot(withAttribute(toolDocument.root.value, name, value))"
@@ -1824,7 +1902,7 @@ function selectInTree(row: string | null): void {
 							:pasteAs="bindingsOfSvg"
 							@select="selectInTree"
 							@code="showCode"
-							@pasted="selectOnCanvas"
+							@pasted="takePasted"
 							@kept="sayKept"
 						/>
 					</div>

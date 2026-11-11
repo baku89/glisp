@@ -64,8 +64,15 @@ function bring(name: string): void {
 			else fonts.set(name, readFont(bytes, local ? { name: local.postscriptName } : {}))
 		})
 		.catch(() => {
-			// Its file could not be read, so it is not to be had, and what names it stops waiting.
-			missing.add(name)
+			// The browser hands over nothing of what is installed while the page is not to be seen,
+			// so that is asked for again once it is. Otherwise its file could not be read, so it is
+			// not to be had, and what names it stops waiting.
+			if (local !== undefined && hidden()) {
+				asked.delete(name)
+				onceVisible(() => {
+					for (const listener of listeners) listener()
+				})
+			} else missing.add(name)
 		})
 		.finally(() => {
 			for (const listener of listeners) listener()
@@ -145,13 +152,32 @@ async function listed(api: LocalFonts): Promise<number | null> {
 	return found.length
 }
 
-/** Lists them without asking, if whoever is using this has said before that it may. */
+/**
+ * Lists them without asking, if whoever is using this has said before that it may. The browser
+ * tells of none while the page is not to be seen, as one loaded in a tab behind another is not,
+ * so then they are listed once it is.
+ */
 export async function listInstalledFontsIfAllowed(): Promise<number | null> {
 	if (!canListInstalledFonts()) return null
 	try {
 		const { state } = await navigator.permissions.query({ name: 'local-fonts' as PermissionName })
-		return state === 'granted' ? listInstalledFonts() : null
+		if (state !== 'granted') return null
+		const count = await listInstalledFonts()
+		if (count === null && hidden()) onceVisible(() => void listInstalledFontsIfAllowed())
+		return count
 	} catch {
 		return null
 	}
+}
+
+const hidden = (): boolean => typeof document !== 'undefined' && document.visibilityState !== 'visible'
+
+/** Calls `then` the next time the page is to be seen. */
+function onceVisible(then: () => void): void {
+	const seen = (): void => {
+		if (hidden()) return
+		document.removeEventListener('visibilitychange', seen)
+		then()
+	}
+	document.addEventListener('visibilitychange', seen)
 }

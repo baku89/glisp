@@ -94,6 +94,26 @@ describe('a layer onto an artboard and off of it', () => {
 		expect(at(moved.ast, 'binding:a')).toEqual(at(root, 'binding:desk/arg1/binding:a'))
 	})
 
+	it('goes on with its numbers as they are written, if it is not to stay where it is', () => {
+		const moved = withLayerOnto(parse(ON), env, 'binding:b', 'binding:desk', false)!
+		expect(moved.row).toBe('binding:desk/arg1/binding:b')
+		expect(print(moved.ast)).toContain('b = (path.rect [150 100] [5 5])')
+	})
+
+	it('goes on from wherever it is, though that is off the artboard, and straight from one onto another', () => {
+		const root = parse(`{main = [
+  desk = (artboard (rect [100 50] [300 200]) [a = (path.rect [10 10] [20 20])])
+  wall = (artboard (rect [500 50] [300 200]) [])
+  far = (path.rect [-900 -900] [5 5])
+]}`)
+		const far = withLayerOnto(root, env, 'binding:far', 'binding:desk')!
+		expect(far.row).toBe('binding:desk/arg1/binding:far')
+		expect(at(far.ast, far.row)).toEqual(at(root, 'binding:far'))
+		const across = withLayerOnto(root, env, 'binding:desk/arg1/binding:a', 'binding:wall')!
+		expect(across.row).toBe('binding:wall/arg1/binding:a')
+		expect(print(across.ast)).toContain('a = (path.rect [-390 10] [20 20])')
+	})
+
 	it('goes where it is let go', () => {
 		const root = parse(ON)
 		expect(withLayerWhere(root, env, 'binding:b', [160, 110]).row).toBe('binding:desk/arg1/binding:b')

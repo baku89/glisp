@@ -165,12 +165,15 @@ const holderOf = (row: string): string => row.split('/').slice(0, -1).join('/')
  * off of any onto the canvas, for `null`, where it was on the canvas still: its numbers are what
  * change, by how far apart the corners are that they are measured from. Its row there is
  * `row` of the result. Null if it cannot go there, or is there already.
+ * @param stays Whether it stays where it is on the canvas. If not, its numbers are left as they
+ * are, to be measured from the corner of where it goes, as what was copied off one artboard is on another.
  */
 export function withLayerOnto(
 	root: AST,
 	env: Env,
 	row: string,
-	board: string | null
+	board: string | null,
+	stays = true
 ): { readonly ast: AST; readonly row: string } | null {
 	const from = boardOf(root, env, row)
 	if ((from?.row ?? null) === board) return null
@@ -182,6 +185,7 @@ export function withLayerOnto(
 		board === null ? moveToCanvas(root, env, row, from!.row) : moveBinding(root, env, row, layersRowOf(board), 'inside')
 	if (moved === null) return null
 	const next = board === null ? key : `${layersRowOf(board)}/${key}`
+	if (!stays) return { ast: moved, row: next }
 	const [ax, ay] = originOf(root, env, from?.row ?? null)
 	const [bx, by] = originOf(moved, env, board)
 	const delta: Vec = [ax - bx, ay - by]

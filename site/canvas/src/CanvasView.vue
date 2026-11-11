@@ -145,7 +145,7 @@ import {
 	cornersInOrder,
 	penKind,
 } from './scene'
-import { artboardDrawn, boardAt, canvasLayersOf, nameForArtboard, presetNamed, sizeOf, withArtboardAdded, withLayersTakenIn, withLayerWhere, withLayerOnto } from './artboards'
+import { artboardDrawn, boardAt, boardOf, canvasLayersOf, nameForArtboard, presetNamed, sizeOf, withArtboardAdded, withLayersTakenIn, withLayerWhere, withLayerOnto } from './artboards'
 import { BRUSHES, type Brush, type BrushContext, brushed, type BrushName, type Guides, isBrush } from './brushes'
 import { fitFurther, NOTHING_SETTLED, pathOfFit, type PencilFit, samplesOf, type Steady, steadied } from './pencilFit'
 import { paintOfLine, sidesAfterKey, withPaintDrawn } from './toolAttributes'
@@ -243,6 +243,11 @@ const draggedHandle = ref<number | null>(null)
 const keptRow = defineModel<string | null>('keptRow', { default: null })
 /** The row gone into, outside of which everything is faint and out of reach. */
 const isolation = defineModel<readonly string[]>('isolation', { default: () => [] })
+/**
+ * The artboard that is being worked on, which is shown as such, and stays so until another is:
+ * the one that something was last drawn onto, or that what was last selected is on, or is.
+ */
+const activeBoard = defineModel<string | null>('activeBoard', { default: null })
 const isolated = computed(() => isolation.value.at(-1) ?? null)
 const taken = computed(() => rowsAbout(props.selected, keptRow.value))
 /**
@@ -1521,9 +1526,11 @@ function draw(): void {
 			// An artboard has a faint edge, a pixel wide at any zoom, so that it is seen against
 			// the canvas however it is filled. It is outside the clip, so that nothing on it covers it.
 			if (shape.draw === 'artboard' && !isMarked(shape)) {
+				// The one that is being worked on has it in the color of what is selected, and less faint.
+				const active = shape.row === activeBoard.value
 				context.save()
-				context.globalAlpha *= ARTBOARD_EDGE_ALPHA
-				context.strokeStyle = ink
+				context.globalAlpha *= active ? ARTBOARD_ACTIVE_EDGE_ALPHA : ARTBOARD_EDGE_ALPHA
+				context.strokeStyle = active ? accent : ink
 				context.lineWidth = 1
 				context.stroke(onScreenPath)
 				context.restore()
@@ -1543,8 +1550,8 @@ function draw(): void {
 		const name = nameOfRow(shape.row)
 		const width = context.measureText(name).width
 		context.globalAlpha = isOutside(shape.row, isolation.value) ? OUTSIDE_ALPHA : 1
-		// Lit while something is being drawn onto it, so that where it will go is seen before it has.
-		const lit = isMarked(shape) || shape.row === drawingOnto.value
+		// Lit while it is the one being worked on, or drawn onto, so that where what is drawn will go is seen before it has.
+		const lit = isMarked(shape) || shape.row === activeBoard.value || shape.row === drawingOnto.value
 		context.fillStyle = lit ? accent : ink
 		if (!lit) context.globalAlpha *= ARTBOARD_LABEL_ALPHA
 		context.fillText(name, x, y - ARTBOARD_LABEL_GAP)
@@ -1839,6 +1846,7 @@ watchEffect(() => {
 		readout.value,
 		props.addingAt,
 		drawingOnto.value,
+		activeBoard.value,
 	]
 	// Once a frame, however many things changed in it.
 	if (drawing === null) {
@@ -1933,8 +1941,9 @@ const typingMarks = computed(() => {
 			? []
 			: line.lines
 					.filter(({ from, to }) => first <= to && last >= from)
-					.map(({ from, to, y, width }) =>
-						boxOf(first > from ? place(first)[0] : 0, last <= to ? place(last)[0] : width + size * 0.25, y)
+					// A line starts where it is set from the side it is, which is not always where the text is.
+					.map(({ from, to, x: start, y, width }) =>
+						boxOf(first > from ? place(first)[0] : start, last <= to ? place(last)[0] : start + width + size * 0.25, y)
 					)
 	// What is added before the character the caret is before, to be pulled from under the caret: or
 	// before each of those selected but the first, all of which are pulled as one.
@@ -2350,6 +2359,8 @@ const ARTBOARD_LABEL_HEIGHT = 14
 const ARTBOARD_LABEL_ALPHA = 0.6
 /** How faint the hairline around an artboard is, which tells it from a canvas of the same color. */
 const ARTBOARD_EDGE_ALPHA = 0.15
+/** How faint it is around the artboard that is being worked on. */
+const ARTBOARD_ACTIVE_EDGE_ALPHA = 0.6
 
 /** Where the name of each artboard was last drawn, on screen. */
 let artboardLabels: { row: string; x: number; y: number; width: number; height: number }[] = []
@@ -3494,10 +3505,11 @@ function finishArtboard({ base, name, at, moved }: { base: LetAST; name: string;
 	emit('select', [row])
 }
 
-/** Says, while drawing, which artboard what is begun at `at` will go onto. */
+/** Says, while drawing, which artboard what is begun at `at` will go onto, which is then the one worked on. */
 function beginOnto(at: Vec): void {
 	const { root, env } = props.document
 	drawingOnto.value = boardAt(root.value, env.value, at)?.row ?? null
+	if (drawingOnto.value !== null) activeBoard.value = drawingOnto.value
 }
 
 /** What was just drawn at `row`, on the artboard `at` is on, staying where it is. Its row then. */
@@ -4215,7 +4227,7 @@ useEventListener(window, 'pointerup', event => {
 			@dblclick="onDoubleClick"
 			@contextmenu.prevent="onContextMenu"
 			@pointermove="onPointerMove"
-			@pointerleave="(hovered = null), (hoveredHandle = null), (peeked = null), (penLine = null), (snapMark = null), (brushPointer = null)"
+			@pointerleave="(hovered = null), (hoveredHandle = null), (peeked = null), (penLine = null), (snapMark = null), (brushPointer = null), (pointerOnCanvas = null)"
 			@auxclick.prevent
 		/>
 		<Dimensions
