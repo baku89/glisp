@@ -52,23 +52,23 @@ describe('the shapes from pave', () => {
 		'(path.superellipse [0 0] [0 0] 2)',
 		'(path.superellipse [0 0] [10 10] 0)',
 		'(path.superellipse [0 0] [10 10] -2)',
-		'(path.superellipse [0 0] [10 10] (/ 1 0))',
+		'(path.superellipse [0 0] [10 10] (** 10 400))',
 		'(path.fan [0 0] 0 10 0 0)',
 		'(path.fan [0 0] -1 -1 0 720)',
 		'(path.spiral [0 0] 0 0 3)',
 		'(path.spiral [0 0] 5 5 0)',
-		'(path.spiral [0 0] -5 10 (/ 1 0))',
+		'(path.spiral [0 0] -5 10 (** 10 400))',
 		'(path.clothoid [0 0] 0 0 0 0)',
 		'(path.clothoid [0 0] 0 -5 0 1)',
-		'(path.clothoid [0 0] 0 (/ 1 0) 0 1)',
+		'(path.clothoid [0 0] 0 (** 10 400) 0 1)',
 	])('%s comes to a path, whatever it is asked for', src => {
 		expect(failures(src)).toEqual([])
 		expect(gripAt(parse(`{c = ${src}}`), env, ROW)).not.toBeNull()
 	})
 
 	it.each([
-		['(path.star [0 0] 10 5 (/ 1 0))', '(path.star [0 0] 10 5 5)'],
-		['(path.grid [0 0] [10 10] 2 (/ 1 0))', '(path.grid [0 0] [10 10] 2 4)'],
+		['(path.star [0 0] 10 5 (** 10 400))', '(path.star [0 0] 10 5 5)'],
+		['(path.grid [0 0] [10 10] 2 (** 10 400))', '(path.grid [0 0] [10 10] 2 4)'],
 	])('%s has as many as it starts with, as no whole number is near that, and says so', (src, same) => {
 		expect(failures(src)).toHaveLength(1)
 		const written = (source: string) => print(toAst(evaluate(parse(source), env).value, env))

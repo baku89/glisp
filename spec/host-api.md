@@ -268,6 +268,17 @@ new IO('description', () => {
 })
 ```
 
+### What it has no result for
+
+A host function that has nothing to give for what it was given, as there is nothing for dividing by 0, says so with `failing(message)`. The call comes to `()`, with the message as a diagnostic at the call, so what takes it falls back to its own default. What the function returns is not used. Called from outside of evaluation, `failing` does nothing.
+
+```ts
+const divide = makeTypedFn([numberType, numberType], numberType, (a, b) => {
+	if (b === 0) failing('cannot divide by 0')
+	return a / b
+})
+```
+
 ### What the host has yet to bring
 
 Evaluation does not wait. What comes from outside a program, such as a font, or a result read back from a GPU, is the host's to bring, and until it has, a host function does without: it says so with `awaiting(key)`, and goes on to return what it can.

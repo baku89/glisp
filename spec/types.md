@@ -327,7 +327,7 @@ A value written as a type can have metadata of its own, which goes with it: `(| 
 `()` (the unit literal) plays a dual role:
 
 - As an explicit value, it is the unique inhabitant of `unit`.
-- As an implicit signal, it represents "value cannot be determined" — the canonical missing-value sentinel produced by any evaluator failure (unresolvable name, path failure, out-of-bounds access, cycle, etc.).
+- As an implicit signal, it represents "value cannot be determined" — the canonical missing-value sentinel produced by any evaluator failure (unresolvable name, path failure, out-of-bounds access, cycle, dividing by 0, etc.).
 
 `()` is polymorphic: it is accepted at any typed slot. When `()` arrives at a slot whose declared type is `T`, it is coerced to `T`'s `default` metadata value.
 

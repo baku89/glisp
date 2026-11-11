@@ -35,6 +35,7 @@ import {
 	makeType,
 	makeTypedFn,
 	makeTypeVar,
+	failing,
 	numberType,
 	intType,
 	natType,
@@ -565,14 +566,15 @@ export function buildPrelude(): Env {
 			host(withInverse(variadicNumLeftFold((a, b) => a - b, 0, numberType), invertSubtract))
 		),
 		'/': bind(
-			'Divides the first of `xs` by the rest. With just one, it gives 1 over it.',
-			host(withInverse(variadicNumLeftFold((a, b) => a / b, 1, numberOneType), invertDivide))
+			'Divides the first of `xs` by the rest. With just one, it gives 1 over it. There is nothing to give for dividing by 0.',
+			host(withInverse(variadicNumLeftFold((a, b) => (b === 0 && failing('cannot divide by 0'), a / b), 1, numberOneType), invertDivide))
 		),
 		mod: bind(
-			'What is left after dividing `a` by `b`.',
-			host(fn2(numberType, numberType, numberType, (a, b) =>
-				(a as number) % (b as number)
-			))
+			'What is left after dividing `a` by `b`. There is nothing left of dividing by 0.',
+			host(fn2(numberType, numberType, numberType, (a, b) => {
+				if (b === 0) failing('cannot divide by 0')
+				return (a as number) % (b as number)
+			}))
 		),
 		'**': bind(
 			'`base` raised to the power of `exp`.',

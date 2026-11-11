@@ -114,20 +114,42 @@ let activeJSCallSink: Diagnostic[] | null = null
 
 function withJSCallSink<T>(
 	fn: () => T
-): { value: T; diagnostics: Diagnostic[]; awaited: string[] } {
+): { value: T; diagnostics: Diagnostic[]; awaited: string[]; failed: string[] } {
 	const prev = activeJSCallSink
 	const prevAwaited = activeAwaited
+	const prevFailed = activeFailed
 	const sink: Diagnostic[] = []
 	const awaited: string[] = []
+	const failed: string[] = []
 	activeJSCallSink = sink
 	activeAwaited = awaited
+	activeFailed = failed
 	try {
 		const value = fn()
-		return { value, diagnostics: sink, awaited }
+		return { value, diagnostics: sink, awaited, failed }
 	} finally {
 		activeJSCallSink = prev
 		activeAwaited = prevAwaited
+		activeFailed = prevFailed
 	}
+}
+
+/** Why the host call in progress has nothing to give, if it said. */
+let activeFailed: string[] | null = null
+
+/**
+ * For a host function to say that there is no result for what it was given, as there is none
+ * for dividing by 0. The call comes to `()` with `message` as a diagnostic at the call, so that
+ * what takes it falls back to its own default, and whatever the function returns is not used.
+ * Called from outside of evaluation, it does nothing, and the function returns as it does.
+ */
+export function failing(message: string): void {
+	activeFailed?.push(message)
+}
+
+/** The diagnostics for why a host call has nothing to give, at the call. */
+function failedAt(messages: readonly string[], ast: AST, env: Env): Diagnostic[] {
+	return [...new Set(messages)].map(message => diag(ast, env, message))
 }
 
 /** What a host function did without during the call in progress, by key. */
@@ -1458,11 +1480,12 @@ function callTypedHostFn(
 	}
 
 	try {
-		const { value, diagnostics: bubbled, awaited } = withJSCallSink(() =>
+		const { value, diagnostics: bubbled, awaited, failed } = withJSCallSink(() =>
 			fn(...argValues)
 		)
 		for (const d of bubbled) diagnostics.push(d)
 		for (const d of awaitedAt(awaited, site, env)) diagnostics.push(d)
+		if (failed.length > 0) return { value: UNIT, diagnostics: [...diagnostics, ...failedAt(failed, site, env)] }
 		return { value: fn.written?.(value, positional) ?? value, diagnostics }
 	} catch (e) {
 		if (mustUnwind(e)) throw e
@@ -2100,11 +2123,12 @@ function evalCall(ast: CallAST, env: Env): EvalResult {
 			)
 		}
 		try {
-			const { value, diagnostics: bubbled, awaited } = withJSCallSink(() =>
+			const { value, diagnostics: bubbled, awaited, failed } = withJSCallSink(() =>
 				(headValue as (...args: unknown[]) => unknown)(...argValues)
 			)
 			for (const d of bubbled) diagnostics.push(d)
 			for (const d of awaitedAt(awaited, ast, inside)) diagnostics.push(d)
+			if (failed.length > 0) return { value: UNIT, diagnostics: [...diagnostics, ...failedAt(failed, ast, inside)] }
 			return { value, diagnostics }
 		} catch (e) {
 			if (mustUnwind(e)) throw e

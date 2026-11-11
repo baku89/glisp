@@ -23,7 +23,8 @@ describe('a type with a value nearest to what does not fit', () => {
 
 	it('falls back to the default for what is not of the type it narrows, or has nothing near it', () => {
 		expect(run('^int "a"')).toEqual({ value: '0', said: 1 })
-		expect(run('^int (/ 1 0)')).toEqual({ value: '0', said: 1 })
+		// No whole number is near what is past all of them.
+		expect(run('^int (** 10 400)')).toEqual({ value: '0', said: 1 })
 	})
 
 	it('brings a value into what it narrows first, and then into itself', () => {
@@ -53,5 +54,28 @@ describe('a type with a value nearest to what does not fit', () => {
 		expect(nearestIn(sides, 6.5)).toEqual({ value: 7 })
 		expect(nearestIn(sides, 'a')).toBeNull()
 		expect(nearestIn(intType, 4)).toEqual({ value: 4 })
+	})
+})
+
+describe('dividing by 0', () => {
+	const failed = (src: string) => evaluate(parse(src), env).diagnostics.map(({ message }) => message)
+
+	it('comes to nothing, and says so where it is divided', () => {
+		expect(run('(/ 1 0)')).toEqual({ value: '()', said: 1 })
+		expect(run('(/ 0)')).toEqual({ value: '()', said: 1 })
+		expect(run('(/ 12 3 0 2)')).toEqual({ value: '()', said: 1 })
+		expect(run('(mod 5 0)')).toEqual({ value: '()', said: 1 })
+		expect(failed('(/ 1 0)')).toEqual(['cannot divide by 0'])
+	})
+
+	it('is as it was for anything else', () => {
+		expect(run('(/ 12 3 2)')).toEqual({ value: '2', said: 0 })
+		expect(run('(/ 0 5)')).toEqual({ value: '0', said: 0 })
+		expect(run('(mod 5 3)')).toEqual({ value: '2', said: 0 })
+	})
+
+	it('has what takes it fall back to its own default, with nothing more to say', () => {
+		expect(run('((=> [n: (: number default: 7)]: _ n) (/ 1 0))')).toEqual({ value: '7', said: 1 })
+		expect(run('(+ 1 (/ 1 0))')).toEqual({ value: '1', said: 1 })
 	})
 })
