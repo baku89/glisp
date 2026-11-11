@@ -79,7 +79,6 @@ import {
 import { dubins } from 'pave/path/dubins'
 import { clothoid, spiral } from 'pave/path/spirals'
 import { superellipse } from 'pave/path/superellipse'
-import { exclude, intersect, subtract, unite } from 'pave/path/boolean'
 import { dash } from 'pave/path/dash'
 import { bulge, twirl, wave } from 'pave/path/distortions'
 import { convexHull } from 'pave/path/hull'
@@ -91,7 +90,6 @@ import { blend, blendSeries, repeatAlong, type RepeatAlongOptions } from 'pave/p
 import { pixelate, type PixelateAnchors, type PixelateMode } from 'pave/path/pixelate'
 import { raycast } from 'pave/path/raycast'
 import { Circle, Ray } from 'geome'
-import { shadow, shadowFrom } from 'pave/path/shadow'
 import { normal, point as pointOnPath, ray as pathRay } from 'pave/path/location'
 import { offset, offsetStroke } from 'pave/path/offset'
 import { nearest } from 'pave/path/queries'
@@ -101,6 +99,7 @@ import { caretAt, type Font, type Glyphs, layout, layoutIn, moved, type Room, ty
 import { toPath } from '@qnu/typography/pave'
 
 import { DEFAULT_FONT, fontNamed } from './fonts'
+import { heavyPath } from './heavy'
 import { type GraphPaperKind, PAPER_STEP } from './graphPaper'
 import { outsideFinders, QR_LEVELS, type QrLevel, qrModules, qrOutline } from './qr'
 
@@ -1472,10 +1471,11 @@ const makeCompound = withExpansion(
 	(args, { value }) =>
 		args.some(arg => arg === undefined) ? null : callOf('d', [lit(toD(merge(args.map(arg => pathOf(value(arg!))))))])
 )
-const makeUnite = combining(unite, ['a', 'b'], 'others')
-const makeSubtract = combining(([subject, ...tools]) => subtract(subject!, tools), ['subject', 'tool'], 'tools')
-const makeIntersect = combining(intersect, ['a', 'b'], 'others')
-const makeExclude = combining(exclude, ['a', 'b'], 'others')
+// Until it is done, each is the paths as they are, or what the others are taken from.
+const makeUnite = combining(paths => heavyPath('unite', [paths], merge(paths)), ['a', 'b'], 'others')
+const makeSubtract = combining(paths => heavyPath('subtract', [paths], paths[0]!), ['subject', 'tool'], 'tools')
+const makeIntersect = combining(paths => heavyPath('intersect', [paths], merge(paths)), ['a', 'b'], 'others')
+const makeExclude = combining(paths => heavyPath('exclude', [paths], merge(paths)), ['a', 'b'], 'others')
 
 const makeBounds = makeTypedFn(
 	[pathType],
@@ -1868,17 +1868,23 @@ const makeKaleidoscopeTile = withInitial(
 	}
 )
 const lengthOf = (value: number): TypeValue => withDefault(number, value)
+/** As many turns as a path can be given and still be drawn. */
+const MOST_TURNS = 10000
 const makeZigzag = withOptional(
 	makeTypedFn(
 		[pathType, lengthOf(5), lengthOf(20), withDefault(booleanType, false), withDefault(number, 0)],
 		pathType,
-		(path, amplitude, wavelength, smooth, phase) =>
-			new PathValue(
-				zigzag(pathOf(path), amplitude as number, wavelength as number, {
+		(path, amplitude, wavelength, smooth, phase) => {
+			const along = pathOf(path)
+			// As short as is said, of a length that is not too many turns: there are two to a wavelength.
+			const shortest = (2 * pathLength(along)) / MOST_TURNS
+			return new PathValue(
+				zigzag(along, amplitude as number, Math.max(wavelength as number, shortest), {
 					smooth: (smooth ?? false) as boolean,
 					phase: (phase ?? 0) as number,
 				})
-			),
+			)
+		},
 		['path', 'amplitude', 'wavelength', 'smooth', 'phase']
 	),
 	['smooth', 'phase']
@@ -2508,7 +2514,8 @@ const makeShadow = makeTypedFn(
 	(path, by) => {
 		const [x, y] = by as Vec
 		const length = Math.hypot(x, y)
-		return new PathValue(length === 0 ? pathOf(path) : shadow(pathOf(path), [x, y], length))
+		const casting = pathOf(path)
+		return new PathValue(length === 0 ? casting : heavyPath('shadow', [casting, [x, y], length], casting))
 	},
 	['path', 'by']
 )
@@ -2516,7 +2523,10 @@ const makeShadowFrom = withInitial(
 	makeTypedFn(
 		[pathType, point, withDefault(number, 2)],
 		pathType,
-		(path, light, scale) => new PathValue(shadowFrom(pathOf(path), light as Vec, scale as number)),
+		(path, light, scale) => {
+			const casting = pathOf(path)
+			return new PathValue(heavyPath('shadowFrom', [casting, light as Vec, scale as number], casting))
+		},
 		['path', 'light', 'scale']
 	),
 	(path: unknown) => {
@@ -2557,7 +2567,7 @@ const makeSubdivide = makeTypedFn(
 		countType(2, 1),
 	],
 	pathType,
-	(path, division) => new PathValue(subdivide(pathOf(path), division as number)),
+	(path, division) => new PathValue(subdivide(pathOf(path), Math.min(division as number, MOST_TIMES))),
 	['path', 'division']
 )
 const makeFlatten = withExpansion(

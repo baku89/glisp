@@ -50,6 +50,8 @@ import { alone, type Place } from './panelLayout'
 import { PANEL_DOCK, usePanelLayout } from './usePanelLayout'
 import { withPaintsSwapped } from './paintArguments'
 import { loadedSource, PAINT_ROW, paintOfAttributes, shapeAttributesOf, sourceOfAttributes, withAttribute, withPaintAdded } from './toolAttributes'
+import { checkWork, onWorkDone } from './heavy'
+import { startHeavyWork } from './heavyRunner'
 import IsolationBar from './IsolationBar.vue'
 import RowName from './RowName.vue'
 import {
@@ -89,6 +91,7 @@ import {
 } from './selection'
 import { bindingsOfSvg, programInFile, svgOfProgram, svgOfRows } from './svg'
 import ToolBar from './ToolBar.vue'
+import WorkStatus from './WorkStatus.vue'
 import { arranged as arrangedTools, barPanel, type FirstTools, MAIN_BAR } from './toolbar'
 
 initTweeq('app.glisp.canvas', { accentColor: '#1473e6' })
@@ -290,15 +293,23 @@ choices.set('fonts', fontNames())
 void listInstalledFontsIfAllowed()
 // The browser only asks whether it may tell of them in answer to something done, which taking the field is.
 choiceRequests.set('fonts', () => void listInstalledFonts())
-onFontsChange(() => {
-	choices.set('fonts', fontNames())
+/** Works out again what did without something that is here now. */
+function workOutAgain(): void {
 	for (const each of [document, toolDocument]) {
 		// The same program as another root, since what a canvas keeps of a root, it keeps by the
 		// root being the one it was. Not an edit: nothing to undo.
 		const root = each.root.value
 		each.adjust(Object.assign(new LetAST(root.bindings, root.body), { trivia: root.trivia, source: root.source }))
 	}
+}
+onFontsChange(() => {
+	choices.set('fonts', fontNames())
+	workOutAgain()
 })
+// Heavy work is done away from the page, which goes on answering, and ESC stops it.
+startHeavyWork()
+onWorkDone(workOutAgain)
+watch(document.root, checkWork, { flush: 'post' })
 watch(toolDocument.root, root => (toolSource.value = sourceOfAttributes(root)))
 const toolAttributes = computed(() => ({
 	paint: paintOfAttributes(toolDocument.root.value, toolDocument.env.value),
@@ -1843,6 +1854,7 @@ function selectInTree(row: string | null): void {
 					@chosen="chooseParts"
 				/>
 				<IsolationBar v-if="crumbs.length > 0" :crumbs="crumbs" @back="backOneLevel" @go="goToCrumb" />
+				<WorkStatus />
 				<QuickAdd
 					v-if="pickListAt !== null && pickingFor !== null"
 					:items="pickItems"
