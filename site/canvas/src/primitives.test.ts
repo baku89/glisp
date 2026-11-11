@@ -15,6 +15,7 @@ const SHAPES = [
 	'(path.star [50 50] 40 18 5)',
 	'(path.capsule [25 70] [75 30] 15)',
 	'(path.roundRect [10 10] [80 60] 12)',
+	'(path.grid [10 10] [80 60] 4 3)',
 	'(path.superellipse [50 50] [40 30] 2)',
 	'(path.fan [50 50] 20 40 0 90)',
 	'(path.spiral [50 50] 4 42 5)',
@@ -45,6 +46,9 @@ describe('the shapes from pave', () => {
 		'(path.capsule [5 5] [5 5] 5)',
 		'(path.roundRect [0 0] [0 0] 5)',
 		'(path.roundRect [10 10] [-5 -5] 100)',
+		'(path.grid [0 0] [0 0])',
+		'(path.grid [0 0] [10 10] 0 -3)',
+		'(path.grid [0 0] [10 10] 2.5 (/ 1 0))',
 		'(path.superellipse [0 0] [0 0] 2)',
 		'(path.superellipse [0 0] [10 10] 0)',
 		'(path.superellipse [0 0] [10 10] -2)',
@@ -1285,5 +1289,25 @@ describe('what turns something around', () => {
 		}
 		expect(turn('(path.ngon [0 0] 20 5)', [0, 100])).toContain('(path.ngon [0 0] 20 5 90)')
 		expect(turn('(path.star [0 0] 20 10 5 0)', [0, 100])).toContain('(path.star [0 0] 20 10 5 90)')
+	})
+})
+
+describe('a grid', () => {
+	const linesOf = (src: string): number => (evaluate(parse(src), env).value as { path: { curves: unknown[] } }).path.curves.length
+
+	it('has the lines that divide it, and those around it', () => {
+		expect(linesOf('(path.grid [0 0] [100 50] 4 3)')).toBe(5 + 4)
+		// Four each way, until it is said.
+		expect(linesOf('(path.grid [0 0] [100 50])')).toBe(5 + 5)
+	})
+
+	it('is drawn from corner to corner, with as many cells as the tool has', () => {
+		const next = drawn(parse('{main = []}') as LetAST, 'grid1', 'grid', [10, 20], [110, 80], false)
+		expect(print(next)).toContain('(path.grid [10 20] [100 60] 4 4)')
+	})
+
+	it('goes down to its lines as data', () => {
+		const [, down] = expandLadder(parse('(path.grid [0 0] [10 10] 1 1)'), env)
+		expect(print(down!)).toMatch(/^\(path\.d "M/)
 	})
 })

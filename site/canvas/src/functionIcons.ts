@@ -13,6 +13,7 @@ export const SHAPE_ICONS = {
 	ngon: 'ph:pentagon',
 	star: 'ph:star',
 	roundRect: 'stroke:M7 6h10a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4v-4a4 4 0 0 1 4-4z',
+	grid: 'ph:grid-nine',
 	superellipse: 'stroke:M12 4C18.5 4 20 5.5 20 12S18.5 20 12 20 4 18.5 4 12 5.5 4 12 4z',
 	capsule: 'ph:pill',
 	fan: 'stroke:M2.36 8.51A15 15 0 0 1 21.64 8.51L15.86 15.4A6 6 0 0 0 8.14 15.4Z',

@@ -85,6 +85,10 @@ export const ATTRIBUTES_OF_TOOL: Readonly<Record<string, readonly AttributeOfToo
 	ngon: [SIDES],
 	star: [SIDES, { name: 'starInner', label: 'Inner', min: 0, max: 1, step: 0.01 }],
 	roundRect: [{ name: 'corner', label: 'Corner', min: 0, max: 0.5, step: 0.01 }],
+	grid: [
+		{ name: 'gridColumns', label: 'Columns', min: 1, step: 1 },
+		{ name: 'gridRows', label: 'Rows', min: 1, step: 1 },
+	],
 	superellipse: [{ name: 'exponent', label: 'Exponent', min: 0.1, step: 0.1 }],
 	capsule: [{ name: 'capsuleRadius', label: 'Radius', min: 0, step: 0.01 }],
 	fan: [

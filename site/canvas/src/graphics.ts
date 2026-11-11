@@ -67,6 +67,7 @@ import {
 	line,
 	polygon,
 	polyline,
+	grid,
 	rectangle,
 	regularPolygon,
 	roundRect,
@@ -981,6 +982,38 @@ const makeRoundRect = makeTypedFn(
 	(origin, extent, radius) =>
 		new PathValue(roundRect(origin as Vec, add(origin as Vec, extent as Vec), outward(radius))),
 	['origin', 'size', 'radius']
+)
+/** How many cells a grid has one way: a whole number of them, four until it is said. */
+const cellsType = withTypeMeta(
+	withDefault(number, 4),
+	new RecordAST([
+		['min', lit(1)],
+		['step', lit(1)],
+	])
+)
+/** The most cells a grid has either way, as more lines than that are more than can be told apart. */
+const MOST_CELLS = 1000
+/** How many cells there are one way, whatever is said: a whole number of them, and one at the least. */
+const cellsOf = (cells: unknown): number => Math.min(Math.max(Math.round(finite(cells ?? 4)), 1), MOST_CELLS)
+/** A rectangle with the lines that divide it into cells. */
+const gridOf = (origin: Vec, extent: Vec, columns: unknown, rows: unknown): Path =>
+	grid([origin, add(origin, extent)], [cellsOf(columns), cellsOf(rows)])
+/** Its next rung is all of its lines, as data. */
+const makeGrid = withExpansion(
+	withOptional(
+		makeTypedFn(
+			[point, size, cellsType, cellsType],
+			pathType,
+			(origin, extent, columns, rows) => new PathValue(gridOf(origin as Vec, extent as Vec, columns, rows)),
+			['origin', 'size', 'columns', 'rows']
+		),
+		['columns', 'rows']
+	),
+	([origin, extent, columns, rows], { value }) => {
+		if (origin === undefined || extent === undefined) return null
+		const said = (cells: AST | undefined): unknown => (cells === undefined ? undefined : value(cells))
+		return callOf('d', [lit(toD(gridOf(value(origin) as Vec, value(extent) as Vec, said(columns), said(rows))))])
+	}
 )
 /** How far what is worked out can be from what it should be, on the canvas. */
 const toleranceType = withTypeMeta(
@@ -2906,6 +2939,7 @@ withMembers(pathType, {
 	polygon: withDoc(makePolygon, 'Straight lines through each of the points, and back.', 'Polygon'),
 	ngon: withDoc(makeNgon, 'A regular polygon around `center`, with as many sides as `sides`, and its first vertex toward `angle`, in degrees.', 'Regular Polygon'),
 	star: withDoc(makeStar, 'A star around `center`, of as many `points`, going between `outerRadius` and `innerRadius`, with its first point toward `angle`, in degrees.', 'Star'),
+	grid: withDoc(makeGrid, 'A rectangle from its `origin`, of this `size`, with the lines that divide it into this many `columns` and `rows`.', 'Grid'),
 	roundRect: withDoc(makeRoundRect, 'A rectangle from its `origin`, of this `size`, with corners rounded by `radius`.', 'Rounded Rectangle'),
 	capsule: withDoc(makeCapsule, 'What is within `radius` of the line from `start` to `end`: a line with round ends.', 'Capsule'),
 	superellipse: withDoc(makeSuperellipse, 'Between shapes around `center`, by `shape`: 0 is a diamond, 1 an ellipse, 2 a squircle, and more comes toward a rectangle. Less than 0 has its sides drawn in.', 'Superellipse'),
@@ -5128,6 +5162,8 @@ makers.set(makeBlend, ([a, b, ratio], inner) => {
 
 // A QR code is taken hold of as the square it fills.
 makers.set(makeQr, makers.get(makeSquare)!)
+// A grid is taken hold of as the rectangle it divides.
+makers.set(makeGrid, makers.get(makeRect)!)
 /** Text as a canvas types into it: what it says is its second argument, and its outlines are what it comes to be. */
 const typedGrip = (setting: Setting, origin: Vec, glyphs: Glyphs | null): TextGrip => ({
 	value: setting.text,
@@ -6134,6 +6170,7 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 	],
 	[makeRect, fromOrigin],
 	[makeRoundRect, fromOrigin],
+	[makeGrid, fromOrigin],
 	[makeSquare, centerAnd(1)],
 	[makeQr, centerAnd(1)],
 	[makeTextBox, inProportion(makeTextBox, { lengths: [2, 4], keepsAxes: true })],

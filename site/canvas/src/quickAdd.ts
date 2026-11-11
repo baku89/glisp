@@ -69,6 +69,7 @@ const SHAPES: Readonly<Record<string, (x: number, y: number) => string>> = {
 	'path.qr': (x, y) => `[${x - 50} ${y - 50}] 100 "https://glisp.app"`,
 	'path.text': (x, y) => `[${x - 50} ${y}] "Text" 48`,
 	'path.textBox': (x, y) => `(path.rect [${x - 100} ${y - 60}] [200 120]) "Text in a box" 24`,
+	'path.grid': (x, y) => `[${x - 50} ${y - 50}] [100 100]`,
 	'path.roundRect': (x, y) => `[${x - 50} ${y - 50}] [100 100] 12`,
 	'path.superellipse': (x, y) => `[${x} ${y}] [50 50] 2`,
 	'path.line': (x, y) => `[${x - 50} ${y}] [${x + 50} ${y}]`,

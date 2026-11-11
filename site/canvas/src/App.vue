@@ -235,6 +235,7 @@ const TOOLS = [
 	{ name: 'ngon', label: 'Polygon', key: 'n', icon: SHAPE_ICONS.ngon },
 	{ name: 'star', label: 'Star', icon: SHAPE_ICONS.star },
 	{ name: 'roundRect', label: 'Rounded Rectangle', icon: SHAPE_ICONS.roundRect },
+	{ name: 'grid', label: 'Grid', icon: SHAPE_ICONS.grid },
 	{ name: 'superellipse', label: 'Superellipse', icon: SHAPE_ICONS.superellipse },
 	{ name: 'capsule', label: 'Capsule', icon: SHAPE_ICONS.capsule },
 	{ name: 'fan', label: 'Fan', icon: SHAPE_ICONS.fan },
@@ -254,6 +255,7 @@ const FIRST_TOOLS: FirstTools = {
 	stowed: [
 		'star',
 		'roundRect',
+		'grid',
 		'superellipse',
 		'capsule',
 		'fan',

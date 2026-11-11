@@ -196,6 +196,7 @@ export type ShapeTool =
 	| 'ngon'
 	| 'star'
 	| 'roundRect'
+	| 'grid'
 	| 'superellipse'
 	| 'capsule'
 	| 'fan'
@@ -227,6 +228,9 @@ export const SHAPE_ATTRIBUTES = {
 	sides: 5,
 	starInner: 0.45,
 	corner: 0.2,
+	/** How many cells a grid is drawn with, across and down. */
+	gridColumns: 4,
+	gridRows: 4,
 	capsuleRadius: 0.25,
 	fanInner: 0.5,
 	fanSpread: 45,
@@ -1024,7 +1028,7 @@ export function drawnFrom(
 	shape: ShapeAttributes = SHAPE_ATTRIBUTES
 ): LetAST {
 	const [dx, dy] = [to[0] - snap.at[0], to[1] - snap.at[1]]
-	const fromCorner = tool === 'rect' || tool === 'roundRect'
+	const fromCorner = tool === 'rect' || tool === 'roundRect' || tool === 'grid'
 	// What is drawn out both ways does not start at what it snapped to, if it has an end.
 	const elsewhere = fromCenter && (fromCorner || tool === 'capsule')
 	const anchored = canRefer(snap) && !elsewhere && !(fromCorner && (dx < 0 || dy < 0))
@@ -1558,6 +1562,8 @@ export function drawn(
 			? `(path.clothoid ${written(from)} ${rounded(heading)} ${rounded(reach)} 0 ${reach === 0 ? 0 : Number(((2 * shape.clothoidTurn) / reach).toPrecision(3))})`
 			: tool === 'roundRect'
 			? `(path.roundRect ${written(anchored ? from : corner)} ${written(anchored ? size2 : size)} ${rounded(Math.min(size[0], size[1]) * shape.corner)})`
+			: tool === 'grid'
+			? `(path.grid ${written(anchored ? from : corner)} ${written(anchored ? size2 : size)} ${shape.gridColumns} ${shape.gridRows})`
 			: tool === 'superellipse'
 			? `(path.superellipse ${written(anchored ? from : center)} ${written(anchored ? [Math.abs(end[0] - from[0]), Math.abs(end[1] - from[1])] : [size[0] / 2, size[1] / 2])} ${shape.exponent})`
 			: anchored && tool === 'rect' && even
