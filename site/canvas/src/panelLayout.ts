@@ -6,6 +6,10 @@
  * It is the same on each edge: what is said of going down an edge at the side is said of going
  * across one at the top or the bottom, as `along`, and how wide a panel is at the side is how
  * tall it is at the top, as how thick it is.
+ *
+ * A stack can also be joined to another the other way, out from the wall: it is `beside` that
+ * one, starting where that one ends, and goes out with it as it is made thicker. How long it is
+ * along the edge is its own.
  */
 
 export type Side = 'left' | 'right' | 'top' | 'bottom'
@@ -40,6 +44,11 @@ export interface Stack extends Place {
 	readonly filler?: string
 	/** When it was put where it is, as what came later takes the corner it shares with another. */
 	readonly since?: number
+	/**
+	 * A panel of the stack that this one is joined to the side of, away from the wall. It starts
+	 * where that one ends, and `inset` means nothing.
+	 */
+	readonly beside?: string
 }
 
 /** What is later is over what is earlier. */
@@ -143,6 +152,9 @@ export interface PanelBox {
 	/** What comes next to it within its stack. */
 	readonly joinedBefore: boolean
 	readonly joinedAfter: boolean
+	/** It is joined to the side of another, toward the wall, or another is joined to its side, away from it. */
+	readonly joinedIn: boolean
+	readonly joinedOut: boolean
 	/** It starts at the start of the edge, under the title bar at a side, and so has no corners or line there. */
 	readonly flushStart: boolean
 	/** It goes all the way to the end of the edge, and so has no corners or line there. */
@@ -187,7 +199,15 @@ const isFolded = (stack: Stack, group: Group, { closed }: Measured): boolean =>
 const isHeld = (stack: Stack, { held }: Measured): boolean =>
 	namesOf(stack.groups).some(name => held?.includes(name))
 
-const isDocked = (stack: Stack, measured: Measured): boolean => stack.inset === 0 && !isHeld(stack, measured)
+/** On a wall, or joined to the side of what is, rather than floating or being moved. */
+const isAttached = (stack: Stack, measured: Measured): boolean =>
+	(stack.inset === 0 || stack.beside !== undefined) && !isHeld(stack, measured)
+
+/** The stack that another is joined to the side of, if it is there, and is not itself. */
+const anchorOf = (layout: PanelLayout, stack: Stack): Stack | undefined => {
+	const anchor = stack.beside === undefined ? undefined : stackOf(layout, stack.beside)
+	return anchor === stack ? undefined : anchor
+}
 
 /** What goes before the other in taking a corner: what was put where it is later. */
 function comesFirst(layout: PanelLayout, a: Stack, b: Stack): boolean {
@@ -202,6 +222,35 @@ const endsOf = (side: Side): readonly [Side, Side] => (isUpright(side) ? ['top',
 function layoutOf(layout: PanelLayout, measured: Measured) {
 	const bounds = new Map<Stack, readonly [number, number]>()
 	const ranges = new Map<Stack, readonly [number, number]>()
+	const insets = new Map<Stack, number>()
+
+	/** How far it is from its wall: as it says, or out from what it is joined to the side of. */
+	function insetOf(stack: Stack, seen: readonly Stack[] = []): number {
+		const known = insets.get(stack)
+		if (known !== undefined) return known
+		const anchor = anchorOf(layout, stack)
+		const inset =
+			stack.beside === undefined
+				? stack.inset
+				: anchor === undefined || seen.includes(anchor)
+					? 0
+					: insetOf(anchor, [...seen, stack]) + thicknessOfStack(anchor, measured) - SHARED_LINE
+		insets.set(stack, inset)
+		return inset
+	}
+
+	/** Where it is out from its wall, from its inner side to its outer one. */
+	const stripOf = (stack: Stack): readonly [number, number] => {
+		const inset = insetOf(stack)
+		return [inset, inset + thicknessOfStack(stack, measured)]
+	}
+
+	/** They are the same way out from the wall, for one to run into the other along it. */
+	const abreast = (a: Stack, b: Stack): boolean => {
+		const [ia, oa] = stripOf(a)
+		const [ib, ob] = stripOf(b)
+		return ia === ib || Math.max(ia, ib) < Math.min(oa, ob) - SHARED_LINE
+	}
 
 	/** Where it is along the edge, with the lengths that the panels have now. */
 	function rangeOf(stack: Stack): readonly [number, number] {
@@ -226,16 +275,16 @@ function layoutOf(layout: PanelLayout, measured: Measured) {
 		if (known !== undefined) return known
 		const length = edgeLength(stack.side, measured)
 		let [lo, hi] = [0, length]
-		if (isDocked(stack, measured)) {
+		if (isAttached(stack, measured)) {
 			const [startSide, endSide] = endsOf(stack.side)
-			const thick = thicknessOfStack(stack, measured)
+			const [inner, outer] = stripOf(stack)
 			for (const other of layout) {
-				if (other === stack || !isDocked(other, measured) || !comesFirst(layout, other, stack)) continue
+				if (other === stack || !isAttached(other, measured) || !comesFirst(layout, other, stack)) continue
 				if (other.side !== startSide && other.side !== endSide) continue
 				// Where this one is, along the other's edge, which is across this one.
 				const across = edgeLength(other.side, measured)
 				const strip: readonly [number, number] =
-					stack.side === endsOf(other.side)[0] ? [0, thick] : [across - thick, across]
+					stack.side === endsOf(other.side)[0] ? [inner, outer] : [across - outer, across - inner]
 				const [from, to] = rangeOf(other)
 				if (to <= strip[0] || from >= strip[1]) continue
 				const taken = thicknessOfStack(other, measured) + GAP
@@ -248,11 +297,13 @@ function layoutOf(layout: PanelLayout, measured: Measured) {
 		return done
 	}
 
-	/** What else is on the same edge, that it would run into. */
+	/** What else is on the same edge, as far out from it, that it would run into. */
 	const othersOnEdge = (stack: Stack): readonly Stack[] =>
-		!isDocked(stack, measured)
+		!isAttached(stack, measured)
 			? []
-			: layout.filter(other => other !== stack && other.side === stack.side && isDocked(other, measured))
+			: layout.filter(
+					other => other !== stack && other.side === stack.side && isAttached(other, measured) && abreast(stack, other)
+				)
 
 	/** What is next further along the edge. */
 	const nextOn = (stack: Stack): Stack | undefined => {
@@ -276,13 +327,24 @@ function layoutOf(layout: PanelLayout, measured: Measured) {
 		return next === undefined ? boundsOf(stack)[1] : rangeOf(next)[0] - GAP
 	}
 
-	return { rangeOf, boundsOf, othersOnEdge, nextOn, nextBack, limitOf }
+	return { rangeOf, boundsOf, othersOnEdge, nextOn, nextBack, limitOf, insetOf }
+}
+
+/** How much of the window the panels attached on an edge keep from the canvas. */
+export function takenOn(layout: PanelLayout, measured: Measured, side: Side): number {
+	const { insetOf } = layoutOf(layout, measured)
+	return Math.max(
+		0,
+		...layout
+			.filter(stack => stack.side === side && isAttached(stack, measured))
+			.map(stack => insetOf(stack) + thicknessOfStack(stack, measured))
+	)
 }
 
 /** Where each panel goes, for what they each measure now. Tabs of a group go to the same place. */
 export function boxesOf(layout: PanelLayout, measured: Measured): ReadonlyMap<string, PanelBox> {
 	const boxes = new Map<string, PanelBox>()
-	const { rangeOf, boundsOf, othersOnEdge, nextOn, nextBack, limitOf } = layoutOf(layout, measured)
+	const { rangeOf, boundsOf, othersOnEdge, nextOn, nextBack, limitOf, insetOf } = layoutOf(layout, measured)
 	const setAll = (stack: Stack, group: Group, box: Omit<PanelBox, 'shown' | 'folded'>) => {
 		const folded = isFolded(stack, group, measured)
 		for (const tab of group.tabs) boxes.set(tab, { ...box, shown: tab === group.active, folded })
@@ -292,8 +354,15 @@ export function boxesOf(layout: PanelLayout, measured: Measured): ReadonlyMap<st
 		const edge = edgeLength(stack.side, measured)
 		const across = lengthOf(measured.stage, isUpright(stack.side) ? 'top' : 'left')
 		const thick = thicknessOfStack(stack, measured)
-		const inset = Math.max(0, Math.min(stack.inset, across - KEPT_IN_WINDOW))
-		const atBoth = { side: stack.side, inset: inset === 0 ? 0 : Math.min(inset, Math.max(1, across - thick)) }
+		const inset = Math.max(0, Math.min(insetOf(stack), across - KEPT_IN_WINDOW))
+		const joinedIn = anchorOf(layout, stack) !== undefined
+		const joinedOut = layout.some(other => other !== stack && anchorOf(layout, other) === stack)
+		const atBoth = {
+			side: stack.side,
+			inset: inset === 0 ? 0 : Math.min(inset, Math.max(1, across - thick)),
+			joinedIn,
+			joinedOut,
+		}
 		const [lo, hi] = boundsOf(stack)
 		const lengthOfGroup = (group: Group) => lengthOf(sizeOf(measured, group.active), stack.side)
 		const before = nextBack(stack)
@@ -463,9 +532,15 @@ export function joinedUnder(layout: PanelLayout, name: string, before: string): 
  */
 export function settled(layout: PanelLayout, name: string): PanelLayout {
 	const stack = stackOf(layout, name)
-	if (stack === undefined || stack.along !== 'end' || stack.inset > 0) return layout
+	if (stack === undefined || stack.along !== 'end' || (stack.inset > 0 && stack.beside === undefined)) return layout
 	const before = layout.find(
-		other => other !== stack && other.side === stack.side && other.inset === 0 && other.full && other.along !== 'end'
+		other =>
+			other !== stack &&
+			other.side === stack.side &&
+			other.inset === 0 &&
+			other.beside === stack.beside &&
+			other.full &&
+			other.along !== 'end'
 	)
 	const filler = before?.groups[fillerAt(before)]?.active
 	return filler === undefined ? layout : merged(layout, filler, name)
@@ -478,9 +553,21 @@ const withoutIn = (group: Group, names: readonly string[]): Group | null => {
 	return { tabs, active: tabs.includes(group.active) ? group.active : first }
 }
 
+/**
+ * The layout without the panels named. What was joined to the side of one of them goes by
+ * another of its stack, or, with none left, onto the wall where it is.
+ */
 const without = (layout: PanelLayout, names: readonly string[]): PanelLayout =>
 	layout
-		.map(stack => ({ ...stack, groups: stack.groups.flatMap(group => withoutIn(group, names) ?? []) }))
+		.map(stack => {
+			const groups = stack.groups.flatMap(group => withoutIn(group, names) ?? [])
+			if (stack.beside === undefined || !names.includes(stack.beside)) return { ...stack, groups }
+			const anchor = stackOf(layout, stack.beside)
+			const left = anchor === undefined ? [] : namesOf(anchor.groups).filter(name => !names.includes(name))
+			const [beside] = left
+			const { beside: _, ...rest } = stack
+			return beside === undefined ? { ...rest, groups, inset: 0 } : { ...rest, groups, beside }
+		})
 		.filter(stack => stack.groups.length > 0)
 
 /** The groups taken out of where they are, and put at a place as a stack of their own, on top. */
@@ -504,6 +591,27 @@ export function joined(layout: PanelLayout, groups: readonly Group[], to: string
 		groups: [...rest(target.groups.slice(0, at)), ...groups, ...rest(target.groups.slice(at))],
 	}
 	return [...without(layout, [...names, ...namesOf(target.groups)]), stack]
+}
+
+/**
+ * The groups joined to the side of the stack that has `to`, away from its wall, as a stack of
+ * their own that goes along the edge as that one does.
+ */
+export function besided(layout: PanelLayout, groups: readonly Group[], to: string): PanelLayout {
+	const names = namesOf(groups)
+	const rest = without(layout, names)
+	const target = stackOf(rest, to)
+	if (target === undefined) return layout
+	const stack: Stack = {
+		side: target.side,
+		inset: 0,
+		along: target.along,
+		full: target.full,
+		groups,
+		since: latest(rest) + 1,
+		beside: to,
+	}
+	return [...rest, stack]
 }
 
 /** What is in the groups made tabs of the group that has `to`, with what was showing still showing. */
@@ -560,7 +668,7 @@ export type Join = {
 	readonly top: number
 	readonly width: number
 	readonly height: number
-} & ({ readonly kind: 'stack'; readonly at: number } | { readonly kind: 'tab' })
+} & ({ readonly kind: 'stack'; readonly at: number } | { readonly kind: 'tab' } | { readonly kind: 'beside' })
 
 export interface PanelRect {
 	readonly name: string
@@ -592,7 +700,21 @@ export function joinAt(
 		const top = Math.min(...inStack.map(rect => rect.top))
 		const bottom = Math.max(...inStack.map(rect => rect.bottom))
 		const upright = isUpright(stack.side)
-		if (upright ? x < left || x > right : y < top || y > bottom) continue
+		// Joined to its side, away from its wall, from near its outer edge, if it is on a wall.
+		const outer = { left: right, right: left, top: bottom, bottom: top }[stack.side]
+		const beside = (): Join | null => {
+			if (stack.inset > 0 && stack.beside === undefined) return null
+			if (upright ? y < top || y > bottom : x < left || x > right) return null
+			if (Math.abs((upright ? x : y) - outer) >= JOIN_DISTANCE) return null
+			return upright
+				? { kind: 'beside', to: first.name, left: outer, top, width: 0, height: bottom - top }
+				: { kind: 'beside', to: first.name, left, top: outer, width: right - left, height: 0 }
+		}
+		if (upright ? x < left || x > right : y < top || y > bottom) {
+			const out = beside()
+			if (out !== null) return out
+			continue
+		}
 
 		const header = inStack.find(
 			rect =>
@@ -618,6 +740,8 @@ export function joinAt(
 				? { kind: 'stack', to: first.name, at: near.at, left, top: near.line, width: right - left, height: 0 }
 				: { kind: 'stack', to: first.name, at: near.at, left: near.line, top, width: 0, height: bottom - top }
 		}
+		const out = beside()
+		if (out !== null) return out
 	}
 	return null
 }
@@ -667,7 +791,7 @@ const isSide = (side: unknown): side is Side => side === 'left' || side === 'rig
 /** A stack as it was kept, as one went by how far down it was before it went by how far along. */
 function asStack(value: unknown): Stack | null {
 	if (typeof value !== 'object' || value === null) return null
-	const { groups, side, inset, along, y, full, filler, since } = value as Record<string, unknown>
+	const { groups, side, inset, along, y, full, filler, since, beside } = value as Record<string, unknown>
 	const at = along ?? (y === 'bottom' ? 'end' : y)
 	const fine =
 		Array.isArray(groups) &&
@@ -686,5 +810,6 @@ function asStack(value: unknown): Stack | null {
 		full,
 		...(typeof filler === 'string' ? { filler } : {}),
 		...(typeof since === 'number' && Number.isFinite(since) ? { since } : {}),
+		...(typeof beside === 'string' ? { beside } : {}),
 	}
 }

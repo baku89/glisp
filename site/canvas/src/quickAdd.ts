@@ -31,7 +31,7 @@ import {
 } from '@glisp/lang'
 import { callOf, type Filter, filtersFor, functionsIn, functionsOfProgram, wrappedAt } from '@glisp/tweeq/filters'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
-import { defaultFor, referenceAt, withLayerAdded } from '@glisp/tweeq/structure'
+import { defaultFor, referenceAt, textOf, withLayerAdded } from '@glisp/tweeq/structure'
 
 import { isPath, isStyled, type Vec } from './graphics'
 import { freeName, withAxesAdded, withGraphPaperAdded, withSolidAdded } from './rows'
@@ -66,6 +66,8 @@ const SHAPES: Readonly<Record<string, (x: number, y: number) => string>> = {
 	'path.rect': (x, y) => `[${x - 50} ${y - 50}] [100 100]`,
 	'path.square': (x, y) => `[${x - 50} ${y - 50}] 100`,
 	'path.qr': (x, y) => `[${x - 50} ${y - 50}] 100 "https://glisp.app"`,
+	'path.text': (x, y) => `[${x - 50} ${y}] "Text" 48`,
+	'path.textBox': (x, y) => `(path.rect [${x - 100} ${y - 60}] [200 120]) "Text in a box" 24`,
 	'path.roundRect': (x, y) => `[${x - 50} ${y - 50}] [100 100] 12`,
 	'path.superellipse': (x, y) => `[${x} ${y}] [50 50] 2`,
 	'path.line': (x, y) => `[${x - 50} ${y}] [${x + 50} ${y}]`,
@@ -121,11 +123,11 @@ const GUIDES: Readonly<
 		code: (x, y, given) =>
 			given === 0 ? `(vec2.midpoint [${x - 50} ${y}] [${x + 50} ${y}])` : `(vec2.midpoint [${x} ${y}] [${x} ${y}])`,
 	},
-	'vec2.nudge': {
-		label: 'Nudge',
-		stem: 'nudge',
+	'vec2.offset': {
+		label: 'Offset',
+		stem: 'offset',
 		places: 1,
-		code: (x, y) => `(vec2.nudge [${x} ${y}] [50 0])`,
+		code: (x, y) => `(vec2.offset [${x} ${y}] [50 0])`,
 	},
 	'vec2.reflect': {
 		label: 'Reflect',
@@ -221,7 +223,9 @@ function selectionFor(
 	fn: TypedHostFn,
 	selected: readonly string[]
 ): { given: ReadonlyMap<number, string>; into: string | null } {
-	const says = (type: TypeValue | undefined): type is TypeValue => type !== undefined && type.typeName !== '_'
+	// How far something moves is not where something is, though both are two numbers.
+	const says = (type: TypeValue | undefined): type is TypeValue =>
+		type !== undefined && type.typeName !== '_' && textOf(type.meta?.get('name')) !== 'translation'
 	const values = selected.flatMap(path => {
 		const value = valueAt(root, env, path)
 		return value === undefined ? [] : [{ path, value }]
@@ -402,14 +406,69 @@ const written = (n: number): string => String(Math.round(n * 100) / 100)
  * between them, square to the way from one to the other. Then neither moves, and either can.
  */
 function keepingWhereItIs(name: string, call: AST, root: AST, env: Env, given: ReadonlyMap<number, string>, into: string): AST {
-	if (name !== 'vec2.reflect' || !(call instanceof CallAST) || !given.has(0) || given.has(1)) return call
+	if (!(call instanceof CallAST) || !given.has(0) || given.has(1)) return call
 	const [from, to] = [valueAt(root, env, given.get(0)!), valueAt(root, env, into)]
-	if (!isVec(from) || !isVec(to) || (from[0] === to[0] && from[1] === to[1])) return call
+	if (!isVec(from) || !isVec(to)) return call
+	const withSecond = (arg: AST) => new CallAST(call.head, call.args.map((each, i) => (i === 1 ? arg : each)), call.kwargs)
+	// What is offset from one point to another is as far from it as the other is now.
+	if (name === 'vec2.offset') return withSecond(parse(`[${written(to[0] - from[0])} ${written(to[1] - from[1])}]`))
+	if (name !== 'vec2.reflect' || (from[0] === to[0] && from[1] === to[1])) return call
 	const [mx, my] = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2]
 	// Square to the way across, as long as that is, half of it each way from halfway.
 	const [px, py] = [-(to[1] - from[1]) / 2, (to[0] - from[0]) / 2]
-	const line = parse(`(line.fromPoints [${written(mx - px)} ${written(my - py)}] [${written(mx + px)} ${written(my + py)}])`)
-	return new CallAST(call.head, call.args.map((arg, i) => (i === 1 ? line : arg)), call.kwargs)
+	return withSecond(parse(`(line.fromPoints [${written(mx - px)} ${written(my - py)}] [${written(mx + px)} ${written(my + py)}])`))
+}
+
+/**
+ * Of four places selected for what takes a place and a line to come to a place, as a reflection
+ * does: the last selected is what it comes to, and of the other three, the one that comes nearest
+ * to that, with the line through the other two, is what it is of, whichever order they were in.
+ * Null if that is not what is selected.
+ */
+function placeAndLineOf(
+	root: AST,
+	env: Env,
+	fn: TypedHostFn,
+	selected: readonly string[]
+): { input: string; through: readonly [string, string]; into: string } | null {
+	const [first, second] = fn.paramTypes
+	if (selected.length !== 4 || first === undefined || second === undefined) return null
+	if (drawOf(first) !== 'point' || drawOf(second) !== 'line' || drawOf(fn.returnType) !== 'point') return null
+	const values = selected.map(path => valueAt(root, env, path))
+	if (!values.every(isVec)) return null
+	const target = values[3] as Vec
+	let best: { input: string; through: readonly [string, string]; away: number } | null = null
+	for (const i of [0, 1, 2]) {
+		const [j, k] = [0, 1, 2].filter(n => n !== i) as [number, number]
+		const [p, q] = [values[j] as Vec, values[k] as Vec]
+		if (p[0] === q[0] && p[1] === q[1]) continue
+		const came = fn(values[i], [p, [q[0] - p[0], q[1] - p[1]]])
+		if (!isVec(came)) continue
+		const away = Math.hypot(came[0] - target[0], came[1] - target[1])
+		if (best === null || away < best.away) best = { input: selected[i]!, through: [selected[j]!, selected[k]!], away }
+	}
+	return best === null ? null : { input: best.input, through: best.through, into: selected[3]! }
+}
+
+/** How far from what is wrapped in a reflection what it is the image of is put, to be seen apart from it. */
+const APART = 100
+
+/**
+ * `root` with what was just wrapped at `path` in a reflection still where it was, `was`, as the image
+ * of a point put apart from it, across the line halfway between them: the point is what it came to,
+ * and what it is of can be moved, as what is across a line from two points is.
+ */
+function keptAsImage(root: AST, env: Env, path: string, name: string, was: unknown): AST {
+	if (name !== 'vec2.reflect' || !isVec(was)) return root
+	const node = reach(root, env, path)?.chain.at(-1)?.ast
+	const call = node?.kind === 'meta' ? node.expr : node
+	if (!(call instanceof CallAST) || call.args.length < 2) return root
+	const [x, y] = was
+	const from = parse(`[${written(x - APART)} ${written(y)}]`)
+	const middle = x - APART / 2
+	const line = parse(`(line.fromPoints [${written(middle)} ${written(y - APART / 2)}] [${written(middle)} ${written(y + APART / 2)}])`)
+	const args = call.args.map((arg, i) => (i === 0 ? from : i === 1 ? line : arg))
+	return inPlace(root, env, path, new CallAST(call.head, args, call.kwargs)) ?? root
 }
 
 /** A call of a function the program has, starting where it says it is, or else as it would. */
@@ -542,6 +601,17 @@ export function withAdded(
 		filter !== undefined
 			? selectionFor(root, env, filter.fn, selected)
 			: { given: new Map(pointsSelected(root, env, selected).slice(0, guide?.places ?? 0).entries()), into: null }
+	// Four places, for what takes a place and a line: one is what it is of, and two say the line.
+	const four = filter !== undefined && into === null ? placeAndLineOf(root, env, filter.fn, selected) : null
+	if (four !== null) {
+		const [p, q] = four.through.map(path => valueAt(root, env, path) as Vec) as [Vec, Vec]
+		const line = parse(`(line.fromPoints [${written(p[0])} ${written(p[1])}] [${written(q[0])} ${written(q[1])}])`)
+		const made = callOf(filter!, [], env) as CallAST
+		const call = new CallAST(made.head, made.args.map((arg, i) => (i === 1 ? line : arg)), made.kwargs)
+		let next: AST | null = withCallInto(root, env, four.into, call, new Map([[0, four.input]]))
+		for (const [i, of] of four.through.entries()) next = next && referredTo(next, env, `${four.into}/arg1/arg${i}`, of)
+		return next instanceof LetAST && errorsOf(next, env) <= errorsOf(root, env) ? { ast: next, row: four.into, into: true } : null
+	}
 	const shape = SHAPES[name] ?? STARTS_AROUND[name]
 	// A guide that nothing says how to put down goes through where it was asked for, by its first place.
 	const placed = (call: CallAST): CallAST =>
@@ -657,7 +727,8 @@ export function withFilled(root: LetAST, env: Env, path: string, filler: Filler,
 	if (slot === undefined) return null
 	const current = evaluate(slot.ast, slot.env).value
 	if (filtersFor([current], env, [filter]).some(({ name }) => name === filter.name)) {
-		return wrappedAt(root, env, path, filter)
+		const wrapped = wrappedAt(root, env, path, filter)
+		return wrapped === null ? null : keptAsImage(wrapped, env, path, filter.name, current)
 	}
 	const shape = SHAPES[filter.name]
 	const call: AST = shape ? parse(`(${filter.name} ${shape(x, y)})`) : callOf(filter, [], env)

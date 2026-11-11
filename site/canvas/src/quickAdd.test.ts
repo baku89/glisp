@@ -136,7 +136,7 @@ describe('adding it', () => {
 		['point', 'point1 = ^point [200 300]', 'point'],
 		['vec2.lerp', 'lerp1 = (vec2.lerp [150 300] [250 300] 0.5)', 'point'],
 		['vec2.midpoint', 'midpoint1 = (vec2.midpoint [150 300] [250 300])', 'point'],
-		['vec2.nudge', 'nudge1 = (vec2.nudge [200 300] [50 0])', 'point'],
+		['vec2.offset', 'offset1 = (vec2.offset [200 300] [50 0])', 'point'],
 		['vec2.reflect', 'reflect1 = (vec2.reflect [200 300] (line.fromPoints [250 250] [250 350]))', 'point'],
 		['line.fromPoints', 'line1 = (line.fromPoints [200 250] [200 350])', 'line'],
 		['line.at', 'line1 = (line.at [200 300] 90)', 'line'],
@@ -182,9 +182,9 @@ describe('adding it', () => {
 			expect(sceneOf(ast, env).find(shape => shape.row === row)).toMatchObject({ draw: 'point', value: [5, 10] })
 		})
 
-		it('nudges a point, by referring to it', () => {
-			expect(from('vec2.nudge', ['binding:b'])).toContain('nudge1 = (vec2.nudge b [50 0])')
-			const { ast, row } = withAdded(points, env, 'vec2.nudge', [200, 300], ['binding:b'])!
+		it('offsets a point, by referring to it', () => {
+			expect(from('vec2.offset', ['binding:b'])).toContain('offset1 = (vec2.offset b [50 0])')
+			const { ast, row } = withAdded(points, env, 'vec2.offset', [200, 300], ['binding:b'])!
 			expect(sceneOf(ast, env).find(shape => shape.row === row)).toMatchObject({ draw: 'point', value: [60, 20] })
 		})
 
@@ -293,6 +293,33 @@ describe('adding it', () => {
 			const rect = parse('[r = (path.rect [100 -80] [200 50]) l = (line.at [0 0] 30)]') as LetAST
 			// A rect cannot be turned, for its right side to be the image of itself across a line that is.
 			expect(withAdded(rect, env, 'vec2.reflect', [0, 0], ['binding:r/@top right', 'binding:l', 'binding:r/@bottom right'])).toBeNull()
+		})
+
+		it('has a point be offset from another as far as it is now, with only the two selected', () => {
+			const two = parse('[a = ^point [100 100] b = ^point [130 140]]') as LetAST
+			const added = withAdded(two, env, 'vec2.offset', [0, 0], ['binding:a', 'binding:b'])!
+			expect(added).toMatchObject({ row: 'binding:b', into: true })
+			expect(print(added.ast)).toContain('b = (vec2.offset a [30 40])')
+		})
+
+		it('has a corner of a shape be the image of another across the line through two more, whichever order they are selected in', () => {
+			const kite = parse('[k = (path.polygon [0 -100] [-60 0] [0 100] [61 0])]') as LetAST
+			const at = (i: number) => `binding:k/arg${i}`
+			for (const order of [[0, 2, 1, 3], [1, 0, 2, 3], [2, 1, 0, 3]]) {
+				const added = withAdded(kite, env, 'vec2.reflect', [0, 0], order.map(at))!
+				expect(added, order.join()).toMatchObject({ row: at(3), into: true })
+				// Through the top and the bottom, in the order they were selected.
+				expect(print(added.ast), order.join()).toMatch(/\(vec2\.reflect \.\.\/points:\/1 \(line\.fromPoints \.\.\/\.\.\/points:\/[02] \.\.\/\.\.\/points:\/[02]\)\)/)
+				// It is across the line through the top and the bottom, as far as the left is from it.
+				expect(gripAt(added.ast, env, 'binding:k')!.handles.find(({ place }) => place === 3)!.at).toEqual([60, 0])
+			}
+		})
+
+		it('has a point wrapped in a reflection stay where it was, as the image of one put apart across the line halfway', () => {
+			const one = parse('[p = ^point [10 20]]') as LetAST
+			const next = withFilled(one, env, 'binding:p/arg0', { name: 'vec2.reflect', label: 'Reflect', group: 'Point' }, [0, 0])!
+			expect(print(next)).toContain('(vec2.reflect [-90 20] (line.fromPoints [-40 -30] [-40 70]))')
+			expect(sceneOf(next, env).find(({ row }) => row === 'binding:p')!.value).toEqual([10, 20])
 		})
 
 		it('has a point be halfway between two others', () => {

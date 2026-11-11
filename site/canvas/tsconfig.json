@@ -8,7 +8,9 @@
       "tweeq": ["../../dev_modules/tweeq/src"],
       "tweeq/*": ["../../dev_modules/tweeq/src/*"],
       "pave/*": ["../../dev_modules/pave/src/*"],
-      "geome": ["../../dev_modules/geome/src"]
+      "geome": ["../../dev_modules/geome/src"],
+      "@qnu/typography": ["../../dev_modules/typography/src"],
+      "@qnu/typography/*": ["../../dev_modules/typography/src/*"]
     },
     "exactOptionalPropertyTypes": false
   },

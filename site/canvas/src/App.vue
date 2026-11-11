@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type AST, buildPrelude, LetAST, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
+import { type AST, buildPrelude, type Env, LetAST, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
 import { hasOffer, type Offer, offersOf } from './offers'
 import {
 	AstEditor,
@@ -24,22 +24,25 @@ import { Popover } from 'tweeq/Popover'
 import { InputNumber, scaledBy } from 'tweeq/InputNumber'
 import { TitleBar } from 'tweeq/TitleBar'
 import { useToastStore } from 'tweeq/Toast'
-import { useHostDelete } from '@glisp/tweeq'
+import { choiceRequests, choices, useHostDelete } from '@glisp/tweeq'
 import { vTooltip } from 'tweeq/Tooltip'
 import { initTweeq } from 'tweeq/useTweeq'
 import { computed, nextTick, provide, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 
+import { canListInstalledFonts, FONT_FILES, fontNames, listInstalledFonts, listInstalledFontsIfAllowed, onFontsChange, setFontSource } from './fonts'
+
 import CanvasView from './CanvasView.vue'
 import { exportSvg } from './files'
+import { listenForAgent } from './mcpBridge'
 import { sourceOfProgram } from '@glisp/tweeq/programSource'
 import { inspectRows } from '@glisp/tweeq/multiRows'
-import { listenForAgent } from './mcpBridge'
 import FileTabs from './FileTabs.vue'
 import { useFileTabs } from './useFileTabs'
 import FloatPanel from './FloatPanel.vue'
 import { iconOfFunction, SHAPE_ICONS } from './functionIcons'
 import QuickAdd, { type QuickAddItem } from './QuickAdd.vue'
 import { addablesIn, fillersAt, withAdded, withFilled } from './quickAdd'
+import { flippedRelation, relationOf } from './relations'
 import { ARTBOARD_ICON, AXES_ICON, type ArtboardValue, isArtboard, iconOfPath, inkOn, isStyled, lineType, type Path, PathValue, RAY_ICON, rayType, rectType, SHOWN_WHOLE, STRAIGHT_LINE_ICON, withGraphics, isRect, type RectValue, type Vec } from './graphics'
 import PaintControls from './PaintControls.vue'
 import ToolPanel from './ToolPanel.vue'
@@ -68,7 +71,7 @@ import {
 	withAxesToggled,
 	withGraphPaperToggled,
 } from './rows'
-import { solidOf, canIsolate, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint } from './scene'
+import { solidOf, canIsolate, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded } from './scene'
 import {
 	actionTypesOver,
 	copyableType,
@@ -225,6 +228,7 @@ const TOOLS = [
 	{ name: 'points', label: 'Edit Points', key: 'a', icon: 'ph:cursor' },
 	{ name: 'pen', label: 'Pen', key: 'p', icon: 'ph:pen-nib' },
 	{ name: 'pencil', label: 'Pencil', key: 'b', icon: 'ph:pencil-simple' },
+	{ name: 'text', label: 'Text', key: 't', icon: 'ph:text-t' },
 	{ name: 'artboard', label: 'Artboard', key: 'f', icon: ARTBOARD_ICON },
 	{ name: 'rect', label: 'Rectangle', key: 'r', icon: SHAPE_ICONS.rect },
 	{ name: 'ellipse', label: 'Ellipse', key: 'o', icon: SHAPE_ICONS.circle },
@@ -246,7 +250,7 @@ const tool = ref<(typeof TOOLS)[number]['name']>('select')
 
 /** What is on the bar at first: the rest is there behind its dots, until it is wanted. */
 const FIRST_TOOLS: FirstTools = {
-	shown: ['select', 'artboard', 'points', 'pen', 'pencil', 'rect', 'ellipse', 'ngon'],
+	shown: ['select', 'artboard', 'points', 'pen', 'pencil', 'text', 'rect', 'ellipse', 'ngon'],
 	stowed: [
 		'star',
 		'roundRect',
@@ -269,6 +273,29 @@ const drawing = computed(() => (tool.value === 'select' || tool.value === 'point
 /** What tools make things from, which stays with the app whatever the program is. */
 const toolSource = useAppConfigStore().ref<string | null>('glisp.canvas.tool.attributes', null)
 const toolDocument = useGlispDocument(loadedSource(toolSource.value), { env: withGraphics })
+
+// A font is brought from where the app is served, and what did without it is worked out again
+// once it is here: nothing of the program has changed, so each document is told to read anew.
+setFontSource(async name => {
+	const file = FONT_FILES[name]
+	if (file === undefined) return null
+	const response = await fetch(import.meta.env.BASE_URL + file)
+	return response.ok ? response.arrayBuffer() : null
+})
+// What a font can be is picked from a list, which grows once those installed here are listed.
+choices.set('fonts', fontNames())
+void listInstalledFontsIfAllowed()
+// The browser only asks whether it may tell of them in answer to something done, which taking the field is.
+choiceRequests.set('fonts', () => void listInstalledFonts())
+onFontsChange(() => {
+	choices.set('fonts', fontNames())
+	for (const each of [document, toolDocument]) {
+		// The same program as another root, since what a canvas keeps of a root, it keeps by the
+		// root being the one it was. Not an edit: nothing to undo.
+		const root = each.root.value
+		each.adjust(Object.assign(new LetAST(root.bindings, root.body), { trivia: root.trivia, source: root.source }))
+	}
+})
 watch(toolDocument.root, root => (toolSource.value = sourceOfAttributes(root)))
 const toolAttributes = computed(() => ({
 	paint: paintOfAttributes(toolDocument.root.value, toolDocument.env.value),
@@ -467,6 +494,22 @@ async function addFiles(dropped: readonly File[], place: Vec): Promise<void> {
 	if (rows.length > 0) setProgram(root, rows)
 }
 
+/**
+ * What is selected, if it is what a function makes of another point, turned round: that one is
+ * made of it instead, by the function the other way, and both stay where they are.
+ */
+function flipRelation(): void {
+	const [selectedRow] = selected.value
+	const { root, env } = document
+	const row = selectedRow === undefined ? null : relationOf(root.value, env.value, selectedRow)
+	const next = row === null ? null : flippedRelation(root.value, env.value, row)
+	if (next === null) {
+		toasts.show({ icon: 'ph:arrows-left-right', tone: 'warning', message: 'Only a point offset or reflected from a point written out can be turned round.' })
+		return
+	}
+	setProgram(next, [selectedRow!])
+}
+
 function setProgram(next: LetAST | null, rows?: readonly string[]): void {
 	if (next === null) return
 	document.setRoot(next)
@@ -491,6 +534,12 @@ function group(): void {
 	const root = programOf(document.root.value)
 	const result = root && grouped(root, document.env.value, selected.value)
 	if (result) setProgram(result.ast, [result.row])
+}
+
+/** The text selected becomes the outlines of its letters, to be worked on as any path is. */
+function expandText(): void {
+	const next = withTextExpanded(document.root.value, document.env.value, selected.value)
+	if (next?.kind === 'let') setProgram(next, selected.value)
 }
 
 function ungroup(): void {
@@ -526,6 +575,23 @@ function showCode(): void {
 }
 
 const selected = ref<readonly string[]>([])
+// From the dev server, an agent can read and edit what is open, through its MCP server: each edit one step to undo.
+if (import.meta.env.DEV) {
+	listenForAgent(
+		{
+			document,
+			selected: () => selected.value,
+			chosen: () => chosenParts.value,
+			edit: (next, rows) => {
+				document.hold()
+				setProgram(next, rows)
+				document.release()
+			},
+			paint: () => toolAttributes.value.paint,
+		},
+		import.meta.env.BASE_URL
+	)
+}
 /** The row that a handle was clicked on, whose part that is what is selected. */
 const keptRow = ref<string | null>(null)
 /** The rows gone through to the one gone into, as a double click does, outside of which all is faint. */
@@ -544,6 +610,11 @@ const pickedOut = computed(() => (about.value === selected.value ? [] : selected
 const selectedTogether = ref<readonly string[]>([])
 /** The rows of the arguments whose places are chosen on the canvas, with the tool that goes by parts. */
 const chosenParts = ref<readonly string[]>([])
+/** Places chosen on the canvas are what is chosen now, rather than a row picked in the inspector before, which Tab would fill. */
+function chooseParts(parts: readonly string[]): void {
+	chosenParts.value = parts
+	if (parts.length > 0) inspectorRow.value = null
+}
 /** How the one thing selected is painted, for a tool to take that, if one thing is. */
 const paintOfSelected = computed(() =>
 	paintable.value.length === 1 ? paintAt(document.root.value, document.env.value, paintable.value[0]!) : null
@@ -551,23 +622,6 @@ const paintOfSelected = computed(() =>
 const paintable = computed(() =>
 	about.value.flatMap(row => rowsPaintedBy(document.root.value, document.env.value, row)).filter(row => {
 		const [root, env] = [document.root.value, document.env.value]
-// From the dev server, an agent can read and edit what is open, through its MCP server: each edit one step to undo.
-if (import.meta.env.DEV) {
-	listenForAgent(
-		{
-			document,
-			selected: () => selected.value,
-			chosen: () => chosenParts.value,
-			edit: (next, rows) => {
-				document.hold()
-				setProgram(next, rows)
-				document.release()
-			},
-			paint: () => toolAttributes.value.paint,
-		},
-		import.meta.env.BASE_URL
-	)
-}
 		// What holds many, each with a color of its own, has nothing to say of them as one.
 		if (Array.isArray(valueOfRow(root, env, row))) return false
 		// Only a path has a fill or a line, whether it is a row of its own or a part of one: a number
@@ -687,6 +741,29 @@ function isolateRow(row: string): void {
 	if (dive === null || dive.isolated === null) return
 	isolation.value = [...new Set([...isolation.value, row, dive.isolated])]
 	selectOnCanvas(dive.rows)
+}
+
+/**
+ * What the cursor or what is selected in the code is in: each the nearest call it is in, for the
+ * inspector to show, with what it is in that picked out there, as a number of a place is.
+ */
+function selectFromCode(rows: readonly string[]): void {
+	const { root, env } = document
+	const nodes = rows.map(row => nearestCallOf(root.value, env.value, row))
+	selectOnCanvas([...new Set(nodes)])
+	const [only] = rows
+	if (rows.length === 1 && only !== nodes[0]) void nextTick(() => $editor.value?.reveal(only!))
+}
+/** The nearest of `row` and what it is in that is a call, or the row it is in, if none is. */
+function nearestCallOf(root: AST, env: Env, row: string): string {
+	const keys = row.split('/')
+	for (let upTo = keys.length; upTo > 1; upTo--) {
+		const path = keys.slice(0, upTo).join('/')
+		const node = reach(root, env, path)?.chain.at(-1)?.ast
+		const bare = node?.kind === 'meta' ? node.expr : node
+		if (bare?.kind === 'call') return path
+	}
+	return keys[0]!
 }
 
 function selectOnCanvas(rows: readonly string[]): void {
@@ -1109,7 +1186,8 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 		other === undefined &&
 		!drawingType.fits(only.value) &&
 		!drawsAt(document.root.value, document.env.value, only.row)
-	quickFillAt.value = inspectorRow.value ?? (isValue ? only.row : null)
+	// Several places chosen on the canvas are what is added takes, not something to fill.
+	quickFillAt.value = chosenParts.value.length > 1 ? null : (inspectorRow.value ?? (isValue ? only.row : null))
 	// A shape goes where it is pointed at on the canvas, or else in the middle of what is seen: what
 	// fills a place is not pointed at anywhere, and a panel the pointer is over would only hide it.
 	const pointed = quickFillAt.value === null && pointerAt !== null && ($canvas.value?.isAt(at[0], at[1]) ?? false)
@@ -1171,9 +1249,14 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 					// Points chosen within a shape stand for it, as a vertex picked with the white arrow does.
 					const parts = chosenParts.value
 					const given = [
-						...selected.value.filter(row => !parts.some(part => part.startsWith(`${row}/`))),
+						...selected.value.filter(row => !parts.some(part => part === row || part.startsWith(`${row}/`))),
 						...parts,
 					]
+					// What is selected is drawn with a style of its own, so it cannot be referred to as the path
+					// this takes: it goes around what is drawn, inside the style, as wrapping it does.
+					const styled = root !== null && parts.length === 0 && selected.value.some(row => paintedRow(root, env, row) !== row)
+					const wrap = styled ? wraps.value.find(item => item.id === `wrap_${name}`) : undefined
+					if (wrap && 'perform' in wrap && !('params' in wrap)) return wrap.perform()
 					const added = root && withAdded(root, env, name, quickAddPlace.value, given)
 					if (!added) return
 					tool.value = 'select'
@@ -1246,6 +1329,10 @@ actions.register([
 			{ id: 'file_open', label: 'Open...', icon: 'mdi:folder-open-outline', bind: 'command+o', perform: () => files.open() },
 			{ id: 'file_save', label: 'Save', icon: 'mdi:content-save-outline', bind: 'command+s', perform: () => files.save(false) },
 			{ id: 'file_save_as', label: 'Save As...', icon: 'mdi:content-save-edit-outline', bind: 'command+shift+s', perform: () => files.save(true) },
+			// The browser asks before it tells which fonts are installed, and only in answer to a press.
+			...(canListInstalledFonts()
+				? [{ id: 'fonts_installed', label: 'Use Installed Fonts', icon: 'ph:text-aa', perform: () => void listInstalledFonts() }]
+				: []),
 			{
 				id: 'file_export_svg',
 				label: 'Export Selection or Artboard...',
@@ -1344,6 +1431,8 @@ actions.register([
 			{ id: 'object_isolate', label: 'Isolate', icon: 'mdi:target', params: [rowsParam], perform: onRows(() => isolateRow(selected.value[0]!)) },
 			{ id: 'object_exit_isolation', label: 'Exit Isolation', icon: 'mdi:arrow-collapse-up', perform: () => $canvas.value?.leaveIsolated() },
 			{ id: 'object_swap_paint', label: 'Swap Fill and Stroke', icon: 'mdi:swap-horizontal', bind: 'shift+x', perform: swapPaints },
+			{ id: 'object_expand_text', label: 'Expand Text to Outlines', icon: 'ph:text-outdent', bind: 'command+e', params: [rowsParam], perform: onRows(() => expandText()) },
+			{ id: 'object_flip_relation', label: 'Flip Relation', icon: 'ph:arrows-left-right', params: [rowsParam], perform: onRows(() => flipRelation()) },
 			{ id: 'object_group', label: 'Group', icon: 'mdi:group', bind: 'command+g', params: [rowsParam], perform: onRows(() => group()) },
 			{ id: 'object_ungroup', label: 'Ungroup', icon: 'mdi:ungroup', bind: 'command+shift+g', params: [{ name: 'groups', type: ungroupableType, many: true }], perform: onRows(ungroup) },
 		],
@@ -1683,7 +1772,7 @@ function selectInTree(row: string | null): void {
 					@select="selectOnCanvas"
 					@menu="openCanvasMenu"
 					@attribute="(name, value) => toolDocument.setRoot(withAttribute(toolDocument.root.value, name, value))"
-					@chosen="chosenParts = $event"
+					@chosen="chooseParts"
 				/>
 				<IsolationBar v-if="crumbs.length > 0" :crumbs="crumbs" @back="backOneLevel" @go="goToCrumb" />
 				<QuickAdd
@@ -1765,7 +1854,7 @@ function selectInTree(row: string | null): void {
 							:document="document"
 							:selected="selectedTogether.length > 1 ? selectedTogether : selected"
 							@problem="codeHasProblem = $event"
-							@select="selectOnCanvas"
+							@select="selectFromCode"
 						/>
 					</div>
 				</FloatPanel>
@@ -1950,12 +2039,12 @@ function selectInTree(row: string | null): void {
 	background: var(--tq-color-accent);
 	pointer-events: none;
 }
-.panel-joining.stack {
+.panel-joining:is(.stack, .beside) {
 	height: 3px;
 	margin-top: -1px;
 }
-/* Between two side by side, across the top or the bottom. */
-.panel-joining.stack.across {
+/* A line that goes up and down. */
+.panel-joining:is(.stack, .beside).across {
 	width: 3px;
 	margin-top: 0;
 	margin-left: -1px;

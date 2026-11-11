@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import type { AST, LetAST } from '@glisp/lang'
 import { type GlispDocument } from '@glisp/tweeq'
-import { reach } from '@glisp/tweeq/rowsClipboard'
-import { capitalCase, layersOf, titleOf } from '@glisp/tweeq/structure'
+import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
+import { capitalCase, layersOf, REWRITE_ICONS, rewritesOf, titleOf } from '@glisp/tweeq/structure'
+import { Icon } from 'tweeq/Icon'
+import { iconOfFunction } from './functionIcons'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { mat2d, vec2 } from 'linearly'
 import { toPath2D } from 'pave/path/canvas'
@@ -10,6 +12,7 @@ import { bounds } from 'pave/path/metrics'
 import { transform } from 'pave/path/modifiers'
 import { useZUI } from 'tweeq/use/useZUI'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
+import { caretAt, indexAt } from '@qnu/typography'
 
 import Dimensions from './Dimensions.vue'
 import {
@@ -30,6 +33,7 @@ import { rowsAbout, viewBetween } from './rows'
 import {
 	changed,
 	type Dimension,
+	type PlacedDimension,
 	dimensionChanges,
 	dimensionsHeld,
 	solidOf,
@@ -43,10 +47,16 @@ import {
 	type EllipseMode,
 	type PlaceDrawn,
 	gripAt,
+	TEXT_SIZE,
+	typedAs,
+	kerningAfterTyping,
+	withTextTyped,
 	gripOfRows,
 	alignedByReference,
+	alignedPartsByReference,
 	diveAt,
 	diveIntoRow,
+	paintedRow,
 	innerPathsOf,
 	isOutside,
 	isWithin,
@@ -110,6 +120,7 @@ import {
 	numbersChanged,
 	isOutlined,
 	lineOfShape,
+	markOfShape,
 	withGuideHandles,
 	withBoxOfParts,
 	boxMeasured,
@@ -147,7 +158,7 @@ const props = defineProps<{
 	/** Where the program's origin is on screen, until the view has been moved. */
 	origin: readonly [number, number]
 	/** What a press does, if it draws. */
-	drawing?: ShapeTool | 'artboard' | 'pen' | 'pencil' | BrushName | null
+	drawing?: ShapeTool | 'artboard' | 'pen' | 'pencil' | 'text' | BrushName | null
 	/** What is taken hold of is the points of a path, and not the whole of anything. */
 	byPoints?: boolean
 	/** What it draws from, of which what it draws has a copy. */
@@ -636,7 +647,7 @@ const WHITE_ARROW_CURSOR = (() => {
 	return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 4 2, default`
 })()
 /** The cursor over nothing in particular, which says which of the two arrows is in hand. */
-const baseCursor = computed(() => (props.byPoints ? WHITE_ARROW_CURSOR : 'default'))
+const baseCursor = computed(() => (props.byPoints ? WHITE_ARROW_CURSOR : props.drawing === 'text' ? 'text' : 'default'))
 const cursor = ref(baseCursor.value)
 watch(baseCursor, (now, before) => {
 	if (cursor.value === before) cursor.value = now
@@ -672,6 +683,26 @@ const layers = computed(() => paintedIn(props.document.root.value, props.documen
 const hiddenSelected = computed(() =>
 	hiddenShapesOf(props.document.root.value, props.document.env.value, taken.value)
 )
+/** What of the rows selected is not drawn itself, being something a path is made from. */
+const innerSelected = computed(() =>
+	taken.value.flatMap(row => {
+		if (scene.value.some(shape => shape.row === row)) return []
+		const found = pathOfRow(props.document.root.value, props.document.env.value, row)
+		return found === null ? [] : [{ row, ...found }]
+	})
+)
+/**
+ * What is selected that the scene does not draw as itself, for the box around it: what is hidden,
+ * and a path selected inside another, as one of those a compound path is made of.
+ */
+const selectedAside = computed((): Shape[] => [
+	...hiddenSelected.value,
+	...innerSelected.value.map(({ row, path, transform: by }) => ({
+		row,
+		draw: 'path',
+		value: by.join() === '1,0,0,1,0,0' ? path : transform(path, by as unknown as mat2d),
+	})),
+])
 const solid = computed(() => solidOf(props.document.root.value, props.document.env.value))
 
 const gripOfRow = (row: string) =>
@@ -704,9 +735,32 @@ const partsChosen = computed((): PartsOfRow[] => {
 
 /** What a tool that draws needs of a path's points is what it finds to go on from, so it has them all. */
 const grippedAtAll = computed(() => {
-	const all = gripOfRows(props.document.root.value, props.document.env.value, taken.value)
+	const all = withPickedGrips(gripOfRows(props.document.root.value, props.document.env.value, taken.value))
 	return props.drawing ? gripWithoutSegments(all) : gripOfPointsOrNot(all, props.byPoints === true)
 })
+/**
+ * `held`, with the handles of what is picked out of it that has handles of its own, as a point
+ * offset from another, as a shape's origin: those are taken hold of in place of its own there.
+ */
+function withPickedGrips<G extends { grip: Grip & { readonly transform: Mat }; rowOf: readonly string[] }>(held: G | null): G | null {
+	if (held === null) return held
+	const { root, env } = props.document
+	const parts = props.selected.filter(row => !taken.value.includes(row))
+	const grips = parts.flatMap(part => {
+		const node = reach(root.value, env.value, part)?.chain.at(-1)?.ast
+		const bare = node?.kind === 'meta' ? node.expr : node
+		if (bare?.kind !== 'call') return []
+		const own = gripAt(root.value, env.value, part)
+		return own === null || own.transform.join() !== held.grip.transform.join() ? [] : [{ own, part }]
+	})
+	const extra = grips.flatMap(({ own, part }) => own.handles.map(handle => ({ handle, row: part })))
+	if (extra.length === 0) return held
+	const near = (a?: Vec, b?: Vec) => a !== undefined && b !== undefined && Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6
+	const kept = held.grip.handles.map((handle, i) => ({ handle, row: held.rowOf[i]! })).filter(({ handle }) => !extra.some(other => near(other.handle.at, handle.at)))
+	const handles = [...kept, ...extra]
+	const guides = [...held.grip.guides, ...grips.flatMap(({ own }) => own.guides)]
+	return { ...held, grip: { ...held.grip, handles: handles.map(({ handle }) => handle), guides }, rowOf: handles.map(({ row }) => row) }
+}
 const gripped = computed((): (NonNullable<typeof grippedAtAll.value> & { readonly around?: readonly [Vec, Vec] | null; readonly angle?: number }) | null => {
 	// A guide's handles are there to take hold of whatever is selected, among points as well.
 	const guided = (held: Parameters<typeof withGuideHandles>[0]) =>
@@ -716,7 +770,7 @@ const gripped = computed((): (NonNullable<typeof grippedAtAll.value> & { readonl
 		const withGuides = guided(parts)
 		return withGuides === null || parts?.around === undefined ? withGuides : { ...withGuides, around: parts.around, angle: parts.angle }
 	}
-	return guided(withBoxHandles(grippedAtAll.value, [...scene.value, ...hiddenSelected.value], taken.value, boxTurn.value))
+	return guided(withBoxHandles(grippedAtAll.value, [...scene.value, ...selectedAside.value], taken.value, boxTurn.value))
 })
 const grip = computed(() => gripped.value?.grip ?? null)
 /**
@@ -744,7 +798,7 @@ const selectedBox = computed(() => {
 	// With a tool that goes by points, the only box is the one around those.
 	if (props.byPoints) return gripped.value?.around ? cornersOfBox(gripped.value.around, gripped.value.angle ?? 0) : null
 	const angle = grip.value?.box?.angle ?? 0
-	const box = boundsOfRows([...scene.value, ...hiddenSelected.value], taken.value, angle)
+	const box = boundsOfRows([...scene.value, ...selectedAside.value], taken.value, angle)
 	return box === null ? null : cornersOfBox(box, angle)
 })
 
@@ -762,6 +816,44 @@ const fromScreen = (x: number, y: number, mat: mat2d = view.value): Vec => {
 }
 const pathOnScreen = (path: Path, mat: mat2d = onScreen.value): Path2D =>
 	toPath2D(transform(path, mat))
+
+/**
+ * The other ways the one thing selected can be written, each coming to the same, offered beside it
+ * on the canvas, for it to be seen that there are: not while it is being pulled about.
+ */
+const rewriteOffer = computed(() => {
+	const [row] = props.selected
+	if (row === undefined || props.selected.length > 1 || props.drawing || draggedHandle.value !== null) return null
+	const { root, env } = props.document
+	const inside = paintedRow(root.value, env.value, row)
+	const chain = reach(root.value, env.value, inside)?.chain
+	const slot = chain?.at(-1)
+	const around = boundsOfRows(scene.value, [row])
+	if (!chain || !slot || around === null) return null
+	const rewrites = rewritesOf(slot.ast, slot.env)
+	if (rewrites.length === 0) return null
+	const [[, top], [right]] = around
+	const [x, y] = toScreen([right, top], view.value)
+	// On the page, over what floats over the canvas, as an inspector does, for it to be seen there.
+	const box = $canvas.value?.getBoundingClientRect()
+	return {
+		left: `${(box?.left ?? 0) + x + REWRITE_OFFER_GAP}px`,
+		top: `${(box?.top ?? 0) + y}px`,
+		rewrites: rewrites.map(rewrite => ({
+			label: rewrite.label,
+			icon: iconOfFunction(rewrite.head) ?? REWRITE_ICONS[rewrite.way],
+			perform: () => {
+				rewriteOpen.value = false
+				const next = withParent(chain, slot.replace(rewrite.ast))
+				if (next.kind === 'let') props.document.setRoot(next)
+			},
+		})),
+	}
+})
+const rewriteOpen = ref(false)
+watch(() => props.selected, () => (rewriteOpen.value = false))
+/** How far to the right of what it is about the offer is. */
+const REWRITE_OFFER_GAP = 10
 
 /** Going to a view, a frame at a time, until something else moves it. */
 let gliding: number | null = null
@@ -1484,7 +1576,7 @@ function draw(): void {
 		if (!marked && !isShownGuide) continue
 		const alpha = isOutside(shape.row, isolation.value) ? OUTSIDE_ALPHA : 1
 		context.globalAlpha = alpha
-		const outline = lineOfShape(shape)
+		const outline = markOfShape(shape)
 		if (isGuide(shape.draw) && taken.value.some(of => isWithin(shape.row, of))) {
 			context.globalAlpha = alpha * GUIDE_HIGHLIGHT_ALPHA
 			if (outline !== null) {
@@ -1526,7 +1618,7 @@ function draw(): void {
 	}
 	// What is selected but hidden has only this to it, as it is not drawn.
 	for (const shape of hiddenSelected.value) {
-		const outline = lineOfShape(shape)
+		const outline = markOfShape(shape)
 		if (outline !== null) context.stroke(pathOnScreen(outline, view.value))
 		else if (shape.draw === 'point') drawPoint(shape)
 	}
@@ -1771,14 +1863,6 @@ useResizeObserver($canvas, ([entry]) => {
 	if (entry) size.value = [entry.contentRect.width, entry.contentRect.height]
 })
 
-/** What of the rows selected is not drawn itself, being something a path is made from. */
-const innerSelected = computed(() =>
-	taken.value.flatMap(row => {
-		if (scene.value.some(shape => shape.row === row)) return []
-		const found = pathOfRow(props.document.root.value, props.document.env.value, row)
-		return found === null ? [] : [{ row, ...found }]
-	})
-)
 
 const isOnPath = (path: Path, transform: Mat, x: number, y: number, within = false): boolean => {
 	const context = $canvas.value?.getContext('2d')
@@ -1805,9 +1889,10 @@ function rowHeldAt(x: number, y: number): string | null {
 
 /** The row that what is drawn at a place on screen goes with, which may be a group it is in. */
 function rowOfShapeAt(x: number, y: number): string | null {
-	const shape = shapeAt(x, y)
+	// Text is found anywhere on its lines, where nothing drawn is: between its letters, and inside them.
+	const row = shapeAt(x, y)?.row ?? (isolated.value === null ? textRowAt(x, y) : null)
 	const { root, env } = props.document
-	return shape === null ? null : rowTakenAt(root.value, env.value, shape.row, taken.value, isolated.value)
+	return row == null ? null : rowTakenAt(root.value, env.value, row, taken.value, isolated.value)
 }
 
 /** What was selected before the clicks that a double click is, the first of which selects. */
@@ -1815,11 +1900,404 @@ let beforeClicks: readonly string[] = []
 let lastPress = -Infinity
 const CLICKS_WITHIN_MS = 500
 
-/** Goes one path further into what is there, to all that it is made from. */
+/**
+ * Text being typed into where it is: the row it is, or none yet for text that is begun at `at`
+ * and is in the program once it says something. `caret` and `anchor` are places in its string,
+ * with what is between them selected.
+ */
+const textTyping = shallowRef<{ row: string | null; at: Vec; caret: number; anchor: number } | null>(null)
+/** What takes the keys, and what an input method writes into: it is not seen, as the text is on the canvas. */
+const $typing = useTemplateRef<HTMLTextAreaElement>('$typing')
+
+/** The text being typed into as the program has it, and how to get from it to the screen. */
+const textTyped = computed(() => {
+	const row = textTyping.value?.row
+	if (row == null) return null
+	const found = gripAt(props.document.root.value, props.document.env.value, row)
+	return found?.text ? { ...found.text, mat: gripView(found.transform) } : null
+})
+
+/** Where the caret is on screen, and what is selected, going by the line as it is set. */
+const typingMarks = computed(() => {
+	const now = textTyping.value
+	if (now === null) return null
+	const text = textTyped.value
+	const mat = text?.mat ?? view.value
+	const [ox, oy] = text?.origin ?? now.at
+	const size = text?.size ?? TEXT_SIZE
+	const line = text?.glyphs ?? null
+	const [ascent, descent] = line ? [line.ascent, line.descent] : [size * 0.88, size * 0.12]
+	const place = (index: number): Vec => (line ? caretAt(line, index) : [0, 0])
+	/** From `from` to `to` along the line whose baseline is `down` from the first, as a box on screen. */
+	const boxOf = (from: number, to: number, down: number) => {
+		const [left, top] = toScreen([ox + from, oy + down - ascent], mat)
+		const [right, bottom] = toScreen([ox + to, oy + down + descent], mat)
+		return { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` }
+	}
+	const [x, down] = place(now.caret)
+	const caret = boxOf(x, x, down)
+	// What is selected is a box on each line it is on: to the end of each but the last.
+	const [first, last] = [Math.min(now.caret, now.anchor), Math.max(now.caret, now.anchor)]
+	const selection =
+		line === null || first === last
+			? []
+			: line.lines
+					.filter(({ from, to }) => first <= to && last >= from)
+					.map(({ from, to, y, width }) =>
+						boxOf(first > from ? place(first)[0] : 0, last <= to ? place(last)[0] : width + size * 0.25, y)
+					)
+	// What is added before the character the caret is before, to be pulled from under the caret: or
+	// before each of those selected but the first, all of which are pulled as one.
+	const gaps = gapsTyped()
+	const amounts = new Set(gaps.map(gap => text?.kerning.get(gap) ?? 0))
+	const [kx, ky] = toScreen([ox + x, oy + down + descent], mat)
+	return {
+		caret: { left: caret.left, top: caret.top, height: caret.height },
+		selection,
+		fontSize: `${Math.max(1, Number.parseFloat(caret.height))}px`,
+		kern:
+			gaps.length === 0
+				? null
+				: {
+						gaps,
+						// What they all are, or null where they are not all the same.
+						amount: amounts.size === 1 ? [...amounts][0]! : null,
+						kerned: [...amounts].some(amount => amount !== 0),
+						style: { left: `${kx}px`, top: `${ky}px` },
+					},
+	}
+})
+
+/** Whether something can be added before the character at `index`: there is one there, and one before it on its line. */
+function kernableAt(index: number): boolean {
+	const lines = textTyped.value?.glyphs?.lines ?? []
+	return lines.some(line => index > line.from && index < line.to)
+}
+
+/** How much a press of a key kerns by, in thousandths of an em, as Illustrator does until it is told otherwise. */
+const KERN_STEP = 20
+const KERN_LARGE = 5
+
+/**
+ * Where kerning goes for what the keys and the handle do: before the character the caret is
+ * before, or, with characters selected, after each of them but the last, which is tracking them.
+ */
+function gapsTyped(): number[] {
+	const now = textTyping.value
+	if (!now) return []
+	const [first, last] = [Math.min(now.caret, now.anchor), Math.max(now.caret, now.anchor)]
+	const gaps = first === last ? [first] : Array.from({ length: last - first }, (_, i) => first + 1 + i)
+	return gaps.filter(kernableAt)
+}
+
+/** The kerning is as `amounts` says, before each character it says it of, and as it was elsewhere. */
+function kernTo(amounts: ReadonlyMap<number, number>): void {
+	const now = textTyping.value
+	const text = textTyped.value
+	if (!now || now.row === null || !text) return
+	const kerning = new Map([...text.kerning, ...amounts])
+	commit(withTextTyped(props.document.root.value, props.document.env.value, now.row, text.value, kerning))
+}
+
+/** Kerns where the caret is, or all through what is selected: by `by` more, or back to nothing for null. */
+function kernBy(by: number | null): void {
+	const kerning = textTyped.value?.kerning
+	if (!kerning) return
+	kernTo(new Map(gapsTyped().map(gap => [gap, by === null ? 0 : (kerning.get(gap) ?? 0) + by])))
+}
+
+/**
+ * The kerning a pull or a key has just changed, to read as it goes and to type in once it is let
+ * go of, where dimensions are shown: which characters it is before, and the program as it was
+ * left, to go back to.
+ */
+const kernHeld = shallowRef<{ gaps: readonly number[]; editing: boolean; base: AST } | null>(null)
+
+/** The one number that is, by the handle it is of. Of several that differ, it is that of the first. */
+const kernDimensions = computed((): PlacedDimension[] => {
+	const now = kernHeld.value
+	const text = textTyped.value
+	const marks = typingMarks.value
+	if (now === null || !text || !marks?.kern || !props.dimensions) return []
+	const value = text.kerning.get(now.gaps[0]!) ?? 0
+	const at: Vec = [Number.parseFloat(marks.kern.style.left), Number.parseFloat(marks.kern.style.top) + 8]
+	return [{ dimensions: [{ route: [], index: 0, label: 'Kerning', value, options: {}, length: 1 }], at, side: 'below' }]
+})
+
+/** Has the kerning just changed shown to type in, or only to read while it is still being pulled. */
+function holdKerning(editing: boolean): void {
+	if (!props.dimensions) return
+	const gaps = kernHeld.value?.gaps ?? gapsTyped()
+	if (gaps.length === 0) return
+	kernHeld.value = { gaps, editing, base: props.document.root.value }
+}
+
+/** What is typed is what each of them is. */
+function typeKerning(_: Dimension, value: number): void {
+	const now = kernHeld.value
+	if (now === null) return
+	kernTo(new Map(now.gaps.map(gap => [gap, value])))
+}
+
+/** That is the kerning: as typed, or as it was before that. The keys are the text's again. */
+function doneKerning(keep: boolean): void {
+	const base = kernHeld.value?.base
+	kernHeld.value = null
+	if (!keep && base?.kind === 'let' && base !== props.document.root.value) props.document.setRoot(base)
+	if (textTyping.value !== null) $typing.value?.focus({ preventScroll: true })
+}
+
+/** The handle under the caret being pulled: where it was taken, and what the kerning was then, of each it pulls. */
+let kernPull: { amounts: ReadonlyMap<number, number>; from: number; perPixel: number } | null = null
+const kerningPulled = ref<number | null>(null)
+
+function onKernDown(event: PointerEvent): void {
+	const text = textTyped.value
+	const gaps = gapsTyped()
+	if (!text || gaps.length === 0) return
+	event.preventDefault()
+	;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+	// A thousandth of an em, in pixels across the screen as the text is seen.
+	const em = text.size * Math.hypot(text.mat[0], text.mat[1])
+	kernPull = {
+		amounts: new Map(gaps.map(gap => [gap, text.kerning.get(gap) ?? 0])),
+		from: event.clientX,
+		perPixel: em > 0 ? 1000 / em : 0,
+	}
+	kerningPulled.value = 0
+	kernHeld.value = null
+	holdKerning(false)
+}
+
+function onKernMove(event: PointerEvent): void {
+	if (kernPull === null) return
+	// By the thousandth, or by ten of them with SHIFT, for it to be pulled to round numbers. Each
+	// of them goes by as much, from what it was, so that what differs between them stays.
+	const step = event.shiftKey ? 10 : 1
+	const by = Math.round(((event.clientX - kernPull.from) * kernPull.perPixel) / step) * step
+	kerningPulled.value = by
+	kernTo(new Map([...kernPull.amounts].map(([gap, amount]) => [gap, amount + by])))
+}
+
+function onKernUp(): void {
+	const pulled = kernPull !== null
+	kernPull = null
+	kerningPulled.value = null
+	$typing.value?.focus({ preventScroll: true })
+	// Let go of, its number is there to type in, where dimensions are shown.
+	if (pulled) {
+		kernHeld.value = null
+		holdKerning(true)
+	}
+}
+
+/** Has the keys go to the text, saying `value`, with its caret where the canvas has it. */
+function takeKeys(value: string): void {
+	void nextTick(() => {
+		const field = $typing.value
+		const now = textTyping.value
+		if (!field || !now) return
+		field.value = value
+		field.focus({ preventScroll: true })
+		field.setSelectionRange(Math.min(now.caret, now.anchor), Math.max(now.caret, now.anchor))
+	})
+}
+
+/**
+ * The row of the text that has a line under a place on screen. A line is all of how far it goes
+ * and how tall the font is, not only where its letters are drawn, as text is pressed between
+ * its letters as often as on them.
+ */
+function textRowAt(x: number, y: number): string | null {
+	const { root, env } = props.document
+	for (const row of new Set([...scene.value].reverse().map(shape => shape.row))) {
+		const found = gripAt(root.value, env.value, row)
+		const text = found?.text
+		if (!text?.glyphs) continue
+		const [across, down] = fromScreen(x, y, gripView(found!.transform))
+		const [dx, dy] = [across - text.origin[0], down - text.origin[1]]
+		const { ascent, descent } = text.glyphs
+		const onLine = text.glyphs.lines.some(
+			line => dx >= line.x && dx <= line.x + line.width && dy >= line.y - ascent && dy <= line.y + descent
+		)
+		if (onLine) return row
+	}
+	return null
+}
+
+/** Begins typing into the text at `row`, with the caret where it was pressed. False if it is not text. */
+function beginTyping(row: string, x: number, y: number, all = false): boolean {
+	const found = gripAt(props.document.root.value, props.document.env.value, row)
+	if (!found?.text) return false
+	const { value, origin, glyphs } = found.text
+	const [across, down] = fromScreen(x, y, gripView(found.transform))
+	const caret = glyphs ? indexAt(glyphs, across - origin[0], down - origin[1]) : value.length
+	doneTypingText()
+	// All of it is one thing to undo, however much is typed.
+	props.document.hold()
+	textTyping.value = { row, at: origin, caret, anchor: all ? 0 : caret }
+	if (all) textTyping.value = { ...textTyping.value, caret: value.length }
+	if (!props.selected.includes(row)) emit('select', [row])
+	takeKeys(value)
+	return true
+}
+
+/** Begins text where there is none yet, at a place on screen. */
+function beginText(x: number, y: number): void {
+	doneTypingText()
+	props.document.hold()
+	textTyping.value = { row: null, at: snapAt(snapPoints(), x, y)?.at ?? fromScreen(x, y), caret: 0, anchor: 0 }
+	emit('select', [])
+	takeKeys('')
+}
+
+/** What was typed goes into the program, which is where the text on the canvas comes from. */
+function onTyped(): void {
+	const field = $typing.value
+	const now = textTyping.value
+	if (!field || !now) return
+	const value = field.value
+	const { root } = props.document
+	if (now.row === null) {
+		if (value !== '' && root.value.kind === 'let') {
+			// Text is the color a line would be drawn in, which is what it is read against, or else what a shape is filled with.
+			const paint = props.attributes?.paint
+			const fill = paint && paint.stroke !== 'none' ? paint.stroke : paint && paint.fill !== 'none' ? paint.fill : '#000000'
+			const added = typedAs(root.value, now.at, value, fill)
+			props.document.setRoot(added.ast)
+			textTyping.value = { ...now, row: `binding:${added.name}` }
+			emit('select', [`binding:${added.name}`])
+		}
+	} else if (textTyped.value) {
+		const { value: before, kerning } = textTyped.value
+		// What has changed is what is between what the two have in common at either end.
+		let at = 0
+		while (at < before.length && at < value.length && before[at] === value[at]) at++
+		let same = 0
+		while (same < before.length - at && same < value.length - at && before.at(-1 - same) === value.at(-1 - same)) same++
+		const kept = kerning.size === 0 ? undefined : kerningAfterTyping(kerning, at, before.length - at - same, value.length - at - same)
+		commit(withTextTyped(root.value, props.document.env.value, now.row, value, kept))
+	}
+	onCaretMoved()
+}
+
+/** The caret and what is selected are the field's, which the keys and an input method move. */
+function onCaretMoved(): void {
+	const field = $typing.value
+	const now = textTyping.value
+	if (!field || !now) return
+	const backward = field.selectionDirection === 'backward'
+	const [caret, anchor] = backward ? [field.selectionStart, field.selectionEnd] : [field.selectionEnd, field.selectionStart]
+	if (caret !== now.caret || anchor !== now.anchor) {
+		textTyping.value = { ...now, caret, anchor }
+		// Its number was that of where the caret was.
+		kernHeld.value = null
+	}
+}
+
+function onTypingKey(event: KeyboardEvent): void {
+	// The keys are the text's, and not the tools' or the canvas's.
+	event.stopPropagation()
+	if (kernedByKey(event)) return
+	// Enter begins a new line, as it does in the field, and with CMD or CTRL it is the end of typing.
+	const done = event.key === 'Escape' || (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing)
+	if (done) {
+		event.preventDefault()
+		doneTypingText()
+	}
+}
+
+/**
+ * As in Illustrator: OPT with left or right kerns where the caret is, or tracks what is selected,
+ * five times as much with CMD too, and CMD with OPT and Q is back to none. True if it was one of those.
+ */
+function kernedByKey(event: KeyboardEvent): boolean {
+	const kerns = event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+	const unkerns = event.altKey && (event.metaKey || event.ctrlKey) && event.code === 'KeyQ'
+	if (!kerns && !unkerns) return false
+	event.preventDefault()
+	event.stopPropagation()
+	const step = KERN_STEP * (event.metaKey || event.ctrlKey ? KERN_LARGE : 1)
+	// The same characters as before, while their number is there to be typed, wherever the keys are.
+	const gaps = kernHeld.value?.gaps ?? gapsTyped()
+	const kerning = textTyped.value?.kerning
+	if (kerning) kernTo(new Map(gaps.map(gap => [gap, unkerns ? 0 : (kerning.get(gap) ?? 0) + (event.key === 'ArrowLeft' ? -step : step)])))
+	holdKerning(true)
+	// A field that has the keys goes on saying what was in it, so it is told what the number is now.
+	void nextTick(() => {
+		const field = window.document.querySelector<HTMLInputElement>('.kerning-dimensions input')
+		const shown = kernDimensions.value[0]?.dimensions[0]?.value
+		if (field && shown !== undefined && window.document.activeElement === field) {
+			field.value = String(shown)
+			field.select()
+		}
+	})
+	return true
+}
+
+// The keys that kern go on kerning from the field its number is typed in, which has the keys once it is shown.
+useEventListener(
+	window,
+	'keydown',
+	(event: KeyboardEvent) => {
+		if (textTyping.value !== null && kernHeld.value !== null && event.target !== $typing.value) kernedByKey(event)
+	},
+	{ capture: true }
+)
+
+/** That is the text. What has gone back to saying nothing stays, as an empty line to come back to. */
+function doneTypingText(): void {
+	if (textTyping.value === null) return
+	textTyping.value = null
+	kernHeld.value = null
+	props.document.release()
+	$typing.value?.blur()
+}
+
+// The keys going anywhere else, as into a field of the inspector, is the end of typing here.
+useEventListener(window, 'focusin', (event: FocusEvent) => {
+	// The field kerning is typed in is part of typing the text, and not somewhere else.
+	const inKerning = event.target instanceof Element && event.target.closest('.kerning-dimensions') !== null
+	if (textTyping.value !== null && event.target !== $typing.value && !inKerning) doneTypingText()
+})
+watch(() => props.drawing, doneTypingText)
+watch(
+	() => props.selected,
+	selected => {
+		const row = textTyping.value?.row
+		if (row != null && !selected.includes(row)) doneTypingText()
+	}
+)
+
+/** A press on the canvas would take the keys from the text being typed into, which it is not to. */
+function keepKeysWhileTyping(event: MouseEvent): void {
+	if (textTyping.value !== null) event.preventDefault()
+}
+
+/** A press while typing: into the same text it moves the caret, and anywhere else is the end of it. */
+function pressWhileTyping(x: number, y: number, extend: boolean): boolean {
+	const now = textTyping.value
+	if (now === null) return false
+	const text = textTyped.value
+	if (now.row !== null && text && (textRowAt(x, y) ?? rowHeldAt(x, y)) === now.row) {
+		const [across, down] = fromScreen(x, y, text.mat)
+		const caret = text.glyphs ? indexAt(text.glyphs, across - text.origin[0], down - text.origin[1]) : 0
+		textTyping.value = { ...now, caret, anchor: extend ? now.anchor : caret }
+		takeKeys(text.value)
+		return true
+	}
+	doneTypingText()
+	return false
+}
+
+/** Goes one path further into what is there, to all that it is made from. Into text, it is typed into. */
 function onDoubleClick(event: MouseEvent): void {
 	const { offsetX: x, offsetY: y } = event
-	if (props.drawing) return
+	if (props.drawing && props.drawing !== 'text') return
 	const held = rowHeldAt(x, y)
+	const onText = textRowAt(x, y) ?? held
+	if (onText !== null && beginTyping(onText, x, y, textTyping.value?.row === onText)) return
+	if (props.drawing) return
 	if (held === null) {
 		// What it has gone into is still there underneath, and this is only outside of it elsewhere.
 		const under = shapeAt(x, y, true)
@@ -2060,7 +2538,7 @@ function commit(next: ReturnType<typeof apply>): void {
  */
 function rowOfBoxAt(x: number, y: number, adding: boolean): string | null {
 	if (adding || grip.value === null || taken.value.length === 0) return null
-	const box = boundsOfRows([...scene.value, ...hiddenSelected.value], taken.value)
+	const box = boundsOfRows([...scene.value, ...selectedAside.value], taken.value)
 	if (box === null) return null
 	const [px, py] = fromScreen(x, y)
 	const [[left, top], [right, bottom]] = box
@@ -2407,6 +2885,7 @@ function onPointerDown(event: PointerEvent): void {
 	if (event.timeStamp - lastPress > CLICKS_WITHIN_MS) beforeClicks = props.selected
 	lastPress = event.timeStamp
 	const { offsetX: x, offsetY: y } = event
+	if (pressWhileTyping(x, y, event.shiftKey)) return
 	// What was snapped to before is nothing more to go by, a new drag being something else.
 	acquired = []
 	if (props.picking) {
@@ -2430,6 +2909,11 @@ function onPointerDown(event: PointerEvent): void {
 		penLine.value = null
 	} else if (props.drawing === 'pen') {
 		penDown(x, y, valueOnlyBy(event.metaKey || event.ctrlKey), event.shiftKey)
+		return
+	} else if (props.drawing === 'text') {
+		// On text that is there it is typed into, and anywhere else is where more begins.
+		const row = textRowAt(x, y) ?? rowHeldAt(x, y)
+		if (row === null || !beginTyping(row, x, y)) beginText(x, y)
 		return
 	} else if (isBrush(props.drawing)) {
 		pressBrush(props.drawing, x, y)
@@ -3218,8 +3702,13 @@ function dragHandle(symmetric: boolean, held: boolean, even: boolean): void {
 		link = referring === null ? null : snap
 	}
 	// Places in a box squashed flat are lined up, and referring to the one that stayed, they stay so.
+	// So are the points chosen with the tool that goes by them, each by its handle.
 	if (next.ast !== null && handle.name === 'box' && handle.across === true && !valueOnly) {
-		const aligned = alignedByReference(next.ast, base, props.document.env.value, props.selected)
+		const env = props.document.env.value
+		const aligned =
+			props.byPoints && partsChosen.value.length > 0
+				? alignedPartsByReference(next.ast, base, env, partsChosen.value)
+				: alignedByReference(next.ast, base, env, props.selected)
 		if (aligned !== null) next.ast = aligned
 	}
 	linking.value = link
@@ -3726,6 +4215,7 @@ useEventListener(window, 'pointerup', event => {
 			ref="$canvas"
 			:style="{ cursor }"
 			@pointerdown="onPointerDown"
+			@mousedown="keepKeysWhileTyping"
 			@dblclick="onDoubleClick"
 			@contextmenu.prevent="onContextMenu"
 			@pointermove="onPointerMove"
@@ -3743,6 +4233,73 @@ useEventListener(window, 'pointerup', event => {
 			@set="typeDimension"
 			@done="doneTyping"
 		/>
+		<template v-if="typingMarks !== null">
+			<div v-for="(box, i) in typingMarks.selection" :key="i" class="typing-selection" :style="box" />
+			<div class="typing-caret" :style="typingMarks.caret" />
+			<div
+				v-if="typingMarks.kern"
+				class="typing-kern"
+				:class="{ pulled: kerningPulled !== null, kerned: typingMarks.kern.kerned }"
+				:style="typingMarks.kern.style"
+				title="Kerning: drag, or OPT with left and right"
+				@pointerdown="onKernDown"
+				@pointermove="onKernMove"
+				@pointerup="onKernUp"
+				@pointercancel="onKernUp"
+				@mousedown.prevent
+				@dblclick="kernBy(null)"
+			>
+				<!-- How much each is, where they are all the same: or, of several that differ, how much more they have been pulled. -->
+				<span v-if="kernDimensions.length === 0 && (kerningPulled !== null || typingMarks.kern.kerned)" class="amount">{{
+					typingMarks.kern.amount ?? (kerningPulled === null ? 'mixed' : `${kerningPulled > 0 ? '+' : ''}${kerningPulled}`)
+				}}</span>
+			</div>
+			<textarea
+				ref="$typing"
+				class="typing-field"
+				:style="{ left: typingMarks.caret.left, top: typingMarks.caret.top, fontSize: typingMarks.fontSize }"
+				rows="1"
+				autocomplete="off"
+				autocapitalize="off"
+				spellcheck="false"
+				@input="onTyped"
+				@keydown="onTypingKey"
+				@keyup="onCaretMoved"
+				@select="onCaretMoved"
+			/>
+		</template>
+		<!-- Inside the app, for what it says of colors to reach it, over what floats over the canvas. -->
+		<Teleport to=".TqApp" defer>
+		<div v-if="rewriteOffer !== null" class="rewrite-offer" :style="{ left: rewriteOffer.left, top: rewriteOffer.top }">
+			<button
+				v-tooltip="'It can be written another way'"
+				type="button"
+				class="rewrite-toggle"
+				:class="{ open: rewriteOpen }"
+				@pointerdown.stop
+				@click="rewriteOpen = !rewriteOpen"
+			>
+				<Icon icon="mdi:swap-horizontal-variant" />
+			</button>
+			<div v-if="rewriteOpen" class="rewrite-list">
+				<button v-for="(each, i) in rewriteOffer.rewrites" :key="i" type="button" class="rewrite" @pointerdown.stop @click="each.perform()">
+					<Icon class="rewrite-icon" :icon="each.icon" />As {{ each.label }}
+				</button>
+			</div>
+		</div>
+		</Teleport>
+		<div v-if="kernHeld !== null && kernDimensions.length > 0" class="kerning-dimensions">
+			<Dimensions
+				:dimensions="kernDimensions"
+				:room="size"
+				:editing="kernHeld.editing"
+				:first="0"
+				:afterDrawing="false"
+				:expression="() => 'This goes by a number.'"
+				@set="typeKerning"
+				@done="doneKerning"
+			/>
+		</div>
 		<p v-if="problem !== null" class="problem">Cannot do that: {{ problem }}</p>
 	</div>
 </template>
@@ -3754,11 +4311,140 @@ useEventListener(window, 'pointerup', event => {
 	height: 100%;
 	overflow: hidden;
 }
+/* Beside what is selected, that it can be written another way: over the panels that float over the canvas. */
+.rewrite-offer {
+	position: fixed;
+	z-index: 70;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	align-items: flex-start;
+}
+.rewrite-toggle {
+	display: grid;
+	place-items: center;
+	padding: 0;
+	border: none;
+	width: 22px;
+	height: 22px;
+	border-radius: 999px;
+	/* Solid, as what floats does not show through it. */
+	background: var(--tq-color-background);
+	color: var(--tq-color-accent);
+	box-shadow: 0 1px 4px var(--tq-color-shadow);
+	cursor: pointer;
+}
+.rewrite-toggle.open,
+.rewrite-toggle:hover {
+	background: var(--tq-color-accent);
+	color: var(--tq-color-on-accent);
+}
+.rewrite-list {
+	display: flex;
+	flex-direction: column;
+	padding: 4px;
+	border-radius: 8px;
+	background: var(--tq-color-background);
+	box-shadow: 0 2px 8px var(--tq-color-shadow);
+}
+.rewrite {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	padding: 4px 8px;
+	border: none;
+	background: none;
+	font: inherit;
+	border-radius: 4px;
+	color: var(--tq-color-text);
+	white-space: nowrap;
+	cursor: pointer;
+}
+.rewrite:hover {
+	background: var(--tq-color-input-hover);
+}
+.rewrite-icon {
+	width: 16px;
+	height: 16px;
+}
 canvas {
 	display: block;
 	width: 100%;
 	height: 100%;
 	touch-action: none;
+}
+/* The caret and what is selected of text being typed into, over where the canvas draws it. */
+.typing-caret {
+	position: absolute;
+	width: 1px;
+	margin-left: -0.5px;
+	background: var(--tq-color-accent);
+	pointer-events: none;
+	animation: typing-caret 1s steps(1) infinite;
+}
+@keyframes typing-caret {
+	50% {
+		opacity: 0;
+	}
+}
+.typing-selection {
+	position: absolute;
+	background: var(--tq-color-accent);
+	opacity: 0.25;
+	pointer-events: none;
+}
+/* Only there for what is in it to be told from the rest, and no box of its own. */
+.kerning-dimensions {
+	display: contents;
+}
+/* What is pulled to kern, under the caret: a diamond, with how much beside it once there is any. */
+.typing-kern {
+	position: absolute;
+	width: 9px;
+	height: 9px;
+	margin: 3px 0 0 -4.5px;
+	cursor: ew-resize;
+	touch-action: none;
+}
+.typing-kern::before {
+	content: '';
+	position: absolute;
+	inset: 1px;
+	transform: rotate(45deg);
+	border: 1px solid var(--tq-color-accent);
+	background: var(--tq-color-background);
+}
+.typing-kern.kerned::before,
+.typing-kern.pulled::before {
+	background: var(--tq-color-accent);
+}
+.typing-kern .amount {
+	position: absolute;
+	top: 11px;
+	left: 50%;
+	transform: translateX(-50%);
+	padding: 0 4px;
+	border-radius: 3px;
+	background: var(--tq-color-accent);
+	color: var(--tq-color-on-accent, white);
+	font: 10px/14px var(--tq-font-code);
+	white-space: nowrap;
+	pointer-events: none;
+}
+/* Not seen, and where the caret is, so that what an input method shows comes up beside it. */
+.typing-field {
+	position: absolute;
+	width: 1px;
+	height: 1em;
+	padding: 0;
+	border: 0;
+	outline: 0;
+	resize: none;
+	overflow: hidden;
+	opacity: 0;
+	line-height: 1;
+	white-space: pre;
+	pointer-events: none;
 }
 .problem {
 	position: absolute;

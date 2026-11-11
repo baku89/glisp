@@ -8,6 +8,7 @@ import { Ray } from 'geome'
 import {
 	type AST,
 	CallAST,
+	withReplaced,
 	coerceTo,
 	isCoerce,
 	enterNode,
@@ -87,6 +88,10 @@ import {
 	gripOfPoint,
 	isPath,
 	isStyled,
+	isText,
+	baselinesOf,
+	type TextGrip,
+	kerningWritten,
 	type Mat,
 	NO_GRIP,
 	NO_PAINT,
@@ -119,6 +124,8 @@ export interface Shape {
 	readonly paint?: Paint
 	/** What it is cut off by, on the canvas, as what is on an artboard is by its edge. */
 	readonly clip?: Path
+	/** What shows that it is selected or pointed at, where its whole outline would be too much, as that of text is. */
+	readonly mark?: Path
 }
 
 /**
@@ -137,6 +144,9 @@ export const widthOfLine = ({ paint }: Shape): number =>
 export const isOutlined = (draw: string): boolean => draw === 'path' || draw === 'frame' || draw === 'artboard'
 
 /** What can be seen of a shape as a line, if it is not only a place. */
+/** What shows that a shape is selected or pointed at: its line, unless it says something less. */
+export const markOfShape = (shape: Shape): Path | null => shape.mark ?? lineOfShape(shape)
+
 export const lineOfShape = ({ draw, value }: Pick<Shape, 'draw' | 'value'>): Path | null => {
 	if (isOutlined(draw)) return value as Path
 	if (draw === 'ray') return rayGuide(value as Ray)
@@ -1281,44 +1291,103 @@ function writtenPointAs(root: AST, env: Env, row: string): ((ast: AST) => AST) |
 	return isNumbers(value && bare(value)) ? ast => new CallAST(written.head, [ast, ...rest], written.kwargs) : null
 }
 
+/** A place to line up with others: the row it is of, and which of its handles it is, in a program. */
+interface PlaceInRow {
+	readonly row: string
+	readonly handleIn: (ast: AST) => Handle | undefined
+}
+
 /**
- * `root`, in which the points at `rows`, lined up by a box squashed flat, go by the one of them that
- * stayed where it was in `before` that way: each as far along as it, or as high, so as to stay lined
- * up with it whatever it does. The other way each says what it said. Null if they are not lined up,
- * or were already, or none stayed.
+ * `root`, in which `places`, lined up by a box squashed flat, go by the one of them that stayed where
+ * it was in `before` that way: each as far along as it, or as high, so as to stay lined up with it
+ * whatever it does, by what `write` makes of each with the code of that. Null if they are not lined
+ * up, or were already, or none stayed.
  */
-export function alignedByReference(root: AST, before: AST, env: Env, rows: readonly string[]): AST | null {
-	const pointsIn = (ast: AST) =>
-		rows.map(row => ({ row, handle: gripAt(ast, env, row)?.handles.find(({ place }) => place === 'self') }))
-	const now = pointsIn(root)
-	const was = pointsIn(before)
-	if (now.length < 2 || now.some(({ handle }) => handle?.at === undefined)) return null
-	const at = (i: number) => now[i]!.handle!.at!
+function referringAlong(
+	root: AST,
+	before: AST,
+	env: Env,
+	places: readonly PlaceInRow[],
+	write: (next: AST, place: PlaceInRow, axis: 0 | 1, code: Place, at: Vec) => AST | null
+): AST | null {
+	const now = places.map(({ handleIn }) => handleIn(root)?.at)
+	const was = places.map(({ handleIn }) => handleIn(before)?.at)
+	if (places.length < 2 || now.some(at => at === undefined) || was.some(at => at === undefined)) return null
+	const [nowAt, wasAt] = [now as Vec[], was as Vec[]]
 	const lined = (points: readonly Vec[], axis: 0 | 1) => points.every(point => Math.abs(point[axis] - points[0]![axis]) < SAME_PLACE)
-	const axis = ([0, 1] as const).find(i => lined(now.map((_, j) => at(j)), i))
-	const wasAt = was.map(({ handle }) => handle?.at)
-	if (axis === undefined || wasAt.some(point => point === undefined) || lined(wasAt as Vec[], axis)) return null
+	const axis = ([0, 1] as const).find(i => lined(nowAt, i))
+	if (axis === undefined || lined(wasAt, axis)) return null
 	// What did not move is what the rest go by.
-	const anchor = now.findIndex((_, i) => Math.hypot(at(i)[0] - wasAt[i]![0], at(i)[1] - wasAt[i]![1]) < SAME_PLACE)
+	const anchor = nowAt.findIndex((at, i) => Math.hypot(at[0] - wasAt[i]![0], at[1] - wasAt[i]![1]) < SAME_PLACE)
 	if (anchor < 0) return null
-	const place = placeOnRow(root, env, now[anchor]!.row, at(anchor))
+	const place = placeOnRow(root, env, places[anchor]!.row, nowAt[anchor]!)
 	const written = place && bare(place.ast)
 	if (place === null || written === null) return null
-	// Its number that way: of two written out, that one, or else the first or last of all of it.
-	const part = written.kind === 'vec' && written.elements.length === 2 ? written.elements[axis]! : new CallAST(new SymAST(axis === 0 ? 'first' : 'last'), [written])
+	// Its number that way: of two written out, that one, or else the first or last of all of it, as
+	// a point that is only referred to as a whole is, as one cast to a point is.
+	const ofWhole = (ast: AST, parts: ReadonlyMap<string, string>): Place => ({ ast: new CallAST(new SymAST(axis === 0 ? 'first' : 'last'), [ast]), parts })
+	const element = written.kind === 'vec' && written.elements.length === 2 ? written.elements[axis]! : null
+	const elementRow = element?.kind === 'sym' ? place.parts.get(element.name) : undefined
+	const codes = [
+		element === null ? ofWhole(written, place.parts) : { ast: element, parts: place.parts },
+		...(elementRow?.endsWith(`/${axis}`) ? [ofWhole(new SymAST('__whole'), new Map([['__whole', elementRow.slice(0, -2)]]))] : []),
+	]
 	let next: AST = root
-	now.forEach(({ row }, i) => {
+	places.forEach((place, i) => {
 		if (i === anchor) return
-		// Only its number that way: the other way, it says what it said, however it says it.
+		for (const code of codes) {
+			const written = write(next, place, axis, code, nowAt[i]!)
+			if (written === null || errorsIn(written, env) > errorsIn(next, env)) continue
+			next = written
+			return
+		}
+	})
+	return next === root ? null : next
+}
+
+/**
+ * `root`, in which the points at `rows`, lined up by a box squashed flat, go by the one of them that
+ * stayed where it was in `before`, that way only: the other way each says what it said, however it
+ * says it. Null if they are not lined up, or were already, or none stayed.
+ */
+export function alignedByReference(root: AST, before: AST, env: Env, rows: readonly string[]): AST | null {
+	const places = rows.map(row => ({ row, handleIn: (ast: AST) => gripAt(ast, env, row)?.handles.find(({ place }) => place === 'self') }))
+	return referringAlong(root, before, env, places, (next, { row }, axis, code) => {
 		const node = reach(next, env, row)?.chain.at(-1)?.ast
 		const own = node && bare(node)
 		const inCast = own?.kind === 'call' && isCoerce(own)
 		const vector = inCast ? own.args[0] && bare(own.args[0]) : own
-		if (vector?.kind !== 'vec' || vector.elements.length !== 2) return
-		const written = writtenAt(next, env, `${row}/${inCast ? 'arg0/' : ''}${axis}`, part, place.parts)
-		if (written !== null && errorsIn(written, env) <= errorsIn(next, env)) next = written
+		if (vector?.kind !== 'vec' || vector.elements.length !== 2) return null
+		// Written as a whole, in what it is cast to as it was, for what it refers to to be seen as that.
+		const elements = vector.elements.map((element, j) => (j === axis ? code.ast : element))
+		const whole = new VecAST(elements)
+		return writtenAt(next, env, row, inCast ? new CallAST(own.head, [whole, ...own.args.slice(1)], own.kwargs) : whole, code.parts)
 	})
-	return next === root ? null : next
+}
+
+/**
+ * `root`, in which the parts that the tool that goes by points has chosen, lined up by a box squashed
+ * flat, go by the one of them that stayed where it was in `before`, as `alignedByReference` has
+ * points: each by its handle, put on where it is, as a place is put on another.
+ */
+export function alignedPartsByReference(root: AST, before: AST, env: Env, chosen: readonly PartsOfRow[]): AST | null {
+	const places = chosen.flatMap(({ row, parts }) =>
+		parts.map(part => ({
+			row,
+			handleIn: (ast: AST) => gripAt(ast, env, row)?.handles.find(handle => handle.vertex === part || placePartOf(handle) === part),
+		}))
+	)
+	return referringAlong(root, before, env, places, (next, { row, handleIn }, axis, code, at) => {
+		// The other way it is as far as it is, which what says it with more than a number goes on saying.
+		const other = new LitAST(at[axis === 0 ? 1 : 0])
+		const snap: SnapPoint = { at, target: null, label: 'aligned', code: { ast: new VecAST(axis === 0 ? [code.ast, other] : [other, code.ast]), parts: code.parts } }
+		// As a handle let go there is: an argument of its own refers by itself, and a place worked out
+		// by what it changed, from where it was.
+		const handle = handleIn(next)
+		const was = handleIn(before)
+		if (handle === undefined || was === undefined) return null
+		return typeof handle.place === 'number' ? linked(next, env, row, handle.place, snap) : pulledOnto(next, before, env, row, was, snap)
+	})
 }
 
 /**
@@ -1783,6 +1852,95 @@ export function pencilCloses(points: readonly Vec[], closesWithin: number): bool
 	)
 }
 
+/**
+ * `root`, with the text at each of `rows` written as the outlines of its letters: a path like any
+ * other from then on, and no longer text to type into. Null if none of them is text.
+ */
+export function withTextExpanded(root: AST, env: Env, rows: readonly string[]): AST | null {
+	let next: AST | null = null
+	for (const row of rows) {
+		const now: AST = next ?? root
+		const text: TextGrip | undefined = gripAt(now, env, row)?.text
+		const found = text && rowAt(now, env, row)
+		if (!text || !found) continue
+		// What is written there is taken away for the path, rather than worked back to: text has no way
+		// of coming to be a given outline.
+		for (const { route, value } of text.expand()) {
+			const node = nodeAt(found.node, found.env, route)
+			if (node !== null) next = withReplaced(next ?? root, new Map([[bare(node), toAst(value, null)]]))
+		}
+	}
+	return next
+}
+
+/** Where kerning goes among the arguments of text, if it is not said by name. */
+const KERNING_ARGUMENT = 5
+
+/**
+ * `root`, with the text at `row` saying `text`, and kerned as `kerning` says, if that is given.
+ * The kerning is written as it is, in place of what was written, as a list that gets longer and
+ * shorter is not something what is there can be worked back to.
+ */
+export function withTextTyped(
+	root: AST,
+	env: Env,
+	row: string,
+	text: string,
+	kerning?: ReadonlyMap<number, number>
+): { ast: AST | null; problem: string | null } {
+	const grip: TextGrip | undefined = gripAt(root, env, row)?.text
+	if (!grip) return { ast: null, problem: 'not text' }
+	const changes = grip.set(text)
+	const said = grip.value === text ? { ast: root, problem: null } : changed(root, env, row, changes)
+	if (kerning === undefined || said.ast === null) return said
+
+	const found = rowAt(said.ast, env, row)
+	const node = found && nodeAt(found.node, found.env, changes[0]!.route.slice(0, -1))
+	const call = node && bare(node)
+	if (!call || call.kind !== 'call') return said
+	const written = kerningWritten(kerning)
+	let next: CallAST
+	if (call.args.length > KERNING_ARGUMENT) {
+		next = new CallAST(call.head, call.args.map((arg, i) => (i === KERNING_ARGUMENT ? toAst(written, null) : arg)), call.kwargs)
+	} else {
+		// Nothing to say is nothing written, rather than an empty list.
+		const kwargs = new Map(call.kwargs)
+		if (written.length > 0) kwargs.set('kerning', toAst(written, null))
+		else kwargs.delete('kerning')
+		next = new CallAST(call.head, call.args, kwargs.size > 0 ? kwargs : undefined)
+	}
+	return { ast: withReplaced(said.ast, new Map<AST, AST>([[call, next]])), problem: null }
+}
+
+/**
+ * Kerning as it is once text has been typed into: `removed` characters gone from `at`, and
+ * `inserted` put there. What is added before a character goes where the character does, and
+ * with it if it is taken away. What was before the first of what is put in stays before it.
+ */
+export function kerningAfterTyping(
+	kerning: ReadonlyMap<number, number>,
+	at: number,
+	removed: number,
+	inserted: number
+): Map<number, number> {
+	const next = new Map<number, number>()
+	for (const [index, amount] of kerning) {
+		if (index <= at) next.set(index, amount)
+		else if (index >= at + removed) next.set(index - removed + inserted, amount)
+	}
+	return next
+}
+
+/** How large text is until it is said otherwise. */
+export const TEXT_SIZE = 48
+
+/** `root`, with `text` typed from `at` on its baseline, filled with `fill`. */
+export function typedAs(root: LetAST, at: Vec, text: string, fill: string): { ast: LetAST; name: string } {
+	const name = nameOfKind(root, 'text')
+	const call = `(path.text ${asPoint(at)} ${print(toAst(text, null))} ${TEXT_SIZE})`
+	return { ast: withLayerAdded(root, name, parse(`(style ${call} fill: ${print(toAst(fill, null))})`)), name }
+}
+
 /** `root`, with a stroke of a pencil that has come to be the curve `path`. */
 export function pencilledAs(root: LetAST, path: Path): { ast: LetAST; name: string } {
 	const d = toD(path).replace(/-?\d+\.\d+(?:e-?\d+)?/g, n => String(roundedTo(Number(n), FINEST)))
@@ -1827,6 +1985,12 @@ const bare = (ast: AST): AST => (ast.kind === 'meta' ? ast.expr : ast)
 export const drawOf = (type: TypeValue | null): string | null =>
 	textOf(type?.meta?.get('draw'))
 
+/** Text is marked by its baselines, and anything else by all of its line. */
+const markOf = (value: unknown): { mark?: Path } => {
+	const mark = isText(value) ? baselinesOf(value) : null
+	return mark === null ? {} : { mark }
+}
+
 /** What in `value` is to be drawn, by what `type` says of it and what it holds. */
 function shapesIn(type: TypeValue | null, value: unknown, row: string): Shape[] {
 	const draw = drawOf(type)
@@ -1834,9 +1998,10 @@ function shapesIn(type: TypeValue | null, value: unknown, row: string): Shape[] 
 	if (draw !== null) {
 		return [
 			isStyled(value)
-				? { row, draw, value: value.path.path, paint: value.paint }
+				? // What is styled can be an area, as what is around something is, which is drawn as its outline.
+					{ row, draw, value: isRect(value.path) ? outlineOf(value.path) : value.path.path, paint: value.paint, ...markOf(value.path) }
 				: isPath(value)
-					? { row, draw, value: value.path }
+					? { row, draw, value: value.path, ...markOf(value) }
 					: isRect(value)
 						? { row, draw, value: outlineOf(value) }
 						: { row, draw, value },
@@ -2251,7 +2416,7 @@ const artboardShape = (row: string, board: ArtboardValue): Shape => ({
 /** `shape`, where it is on the canvas once what it is in has been moved by `m`. */
 function movedBy(shape: Shape, m: Mat): Shape {
 	const clip = shape.clip === undefined ? {} : { clip: transform(shape.clip, m) }
-	if (isOutlined(shape.draw)) return { ...shape, value: transform(shape.value as Path, m), ...clip }
+	if (isOutlined(shape.draw)) return { ...shape, value: transform(shape.value as Path, m), ...(shape.mark ? { mark: transform(shape.mark, m) } : {}), ...clip }
 	if (shape.draw === 'point') return { ...shape, value: vec2.transformMat2d(shape.value as Vec, m as unknown as mat2d) as unknown as Vec, ...clip }
 	if (shape.draw === 'line') {
 		const [through, direction] = shape.value as StraightLine
@@ -2318,6 +2483,8 @@ export function writtenAsNow(source: string): string {
 	}
 	const radialCall = `\\(path\\.radial\\s+\\[\\s*(${num})\\s+(${num})\\s*\\]\\s+\\[((?:\\s*\\[\\s*${num}\\s+${num}\\s+${num}\\s*\\])*)\\s*\\]\\)`
 	return renamed(renamed(source, 'background', 'solid', '"#ffffff"'), 'grid', 'graphPaper', '"dots"')
+		// A point moved by as much was nudged, and is offset now, as it holds two apart.
+		.replaceAll('(vec2.nudge ', '(vec2.offset ')
 		.replace(new RegExp(`\\(style\\s+${radialCall}([^()]*)\\)`, 'g'), (_, x, y, rows, rest) =>
 			radial(x, y, rows, line => `(style ${line}${rest})`)
 		)
@@ -2781,6 +2948,8 @@ export function withBoxOfParts<G extends { grip: Grip & { readonly transform: Ma
 	if (left === right && top === bottom) return none
 	const answer: BoxAnswer = {
 		even: false,
+		// Points, which can be lined up and pulled apart again.
+		flattens: true,
 		...(angle === 0 ? {} : { angle }),
 		// Along the sides of the box, each its own way, as points can be, however it is turned.
 		scaled: (x, y, about) =>
@@ -3819,7 +3988,7 @@ export function changed(
 		const held = heldFor(change)
 		const { ast, diagnostics } = solve(next, env, node, value, { held })
 		// A place that can go only one way goes as far as it can: the rest stays.
-		const some = ast ?? partsChanged(next, env, of, route, value, held)
+		const some = ast ?? translatedTo(next, root, env, of, route, value) ?? partsChanged(next, env, of, route, value, held)
 		if (some === null) {
 			return { ast: null, problem: diagnostics[0]?.message ?? 'cannot be moved' }
 		}
@@ -3836,6 +4005,53 @@ function partsSaid(node: AST, value: unknown): AST[] {
 		return written.elements.flatMap((element, i) => partsSaid(element, value[i]))
 	}
 	return node === written ? [node] : [node, written]
+}
+
+/**
+ * `root`, with the place at `route` of the row at `row` moved to `value` by moving as far all that it
+ * is worked out from that is written there as a place: what is made of places goes as they do, as
+ * what is across a line goes with the line and what it is of, when all of a shape is moved. What it
+ * refers to is not moved by it. Null if it is not a place, or it would not come to that.
+ */
+function translatedTo(
+	root: AST,
+	/** As it was before what is being done now, which is how far it is to go from. */
+	before: AST,
+	env: Env,
+	row: string,
+	route: readonly number[],
+	value: unknown
+): AST | null {
+	if (!isPoint(value)) return null
+	const found = rowAt(root, env, row)
+	const node = found && nodeAt(found.node, found.env, route)
+	const now = readAt(before, env, row, route)?.value
+	if (!node || !isPoint(now)) return null
+	const [dx, dy] = [value[0] - now[0], value[1] - now[1]]
+	const replaced = new Map<AST, AST>()
+	const isWrittenPlace = (ast: AST): boolean =>
+		ast.kind === 'vec' && ast.elements.length === 2 && ast.elements.every(element => bare(element).kind === 'lit')
+	const visit = (ast: AST, isPlace: boolean): void => {
+		const it = bare(ast)
+		if (isPlace && isWrittenPlace(it)) {
+			const [x, y] = (it as VecAST).elements.map(element => (bare(element) as LitAST).value as number) as [number, number]
+			replaced.set(it, new VecAST([new LitAST(roundedTo(x + dx, FINEST)), new LitAST(roundedTo(y + dy, FINEST))]))
+			return
+		}
+		if (it.kind !== 'call') return
+		const head = evaluate(it.head, env).value
+		if (!isTypedHostFn(head)) return
+		it.args.forEach((arg, i) => {
+			const type = head.paramTypes[i] ?? head.variadicTail
+			const draws = type === undefined ? null : drawOf(type)
+			if (draws === 'point' || draws === 'line' || draws === 'path') visit(arg, draws === 'point')
+		})
+	}
+	visit(node, false)
+	if (replaced.size === 0) return null
+	const next = withReplaced(root, replaced)
+	const got = readAt(next, env, row, route)?.value
+	return isPoint(got) && Math.hypot(got[0] - value[0], got[1] - value[1]) < 1e-6 * (1 + Math.hypot(dx, dy)) ? next : null
 }
 
 /** `root`, with each part of what is wanted that can be there, or null if none can. */

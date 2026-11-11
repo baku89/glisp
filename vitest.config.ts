@@ -10,6 +10,7 @@ export default defineConfig({
     alias: [
       { find: /^pave(\/.*)?$/, replacement: source('pave') },
       { find: /^geome(\/.*)?$/, replacement: source('geome') },
+      { find: /^@qnu\/typography(\/.*)?$/, replacement: source('typography') },
     ],
   },
   test: {

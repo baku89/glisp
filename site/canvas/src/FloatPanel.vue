@@ -64,6 +64,8 @@ const box = computed<PanelBox>(
 			shown: true,
 			joinedBefore: false,
 			joinedAfter: false,
+			joinedIn: false,
+			joinedOut: false,
 			flushStart: false,
 			flushEnd: false,
 			room: 0,
@@ -84,7 +86,7 @@ const showsTabs = computed(() => tabs.value.length > 1 || slots.header === undef
 /** On an edge it folds away toward that edge, or among others to its header. Off of one, there is no way it goes. */
 const minimizeIcon = computed(() => {
 	if (box.value.joinedBefore || box.value.joinedAfter) return upright.value ? 'ph:caret-up' : 'ph:caret-left'
-	if (floating.value) return 'ph:minus'
+	if (floating.value && !box.value.joinedIn) return 'ph:minus'
 	return { left: 'ph:caret-left', right: 'ph:caret-right', top: 'ph:caret-up', bottom: 'ph:caret-down' }[box.value.side]
 })
 /** Held from both ends, so that it goes from one to the other. */
@@ -299,6 +301,32 @@ function resizeStart(event: PointerEvent): void {
 	})
 }
 
+/** Moves the side it is joined to another at, which is how thick that one is. */
+function resizeInner(event: PointerEvent): void {
+	const beside = dock.besideOf(props.name)
+	const root = beside?.handle.root()
+	if (event.button !== 0 || beside === null || !root) return
+	event.preventDefault()
+	const { clientX, clientY } = event
+	const start = root.getBoundingClientRect()
+	const parent = root.parentElement!.getBoundingClientRect()
+	const toward = box.value.side === 'left' || box.value.side === 'top' ? 1 : -1
+	const [innerStart, innerParent] = upright.value ? [start.left - parent.left, parent.width] : [start.top - parent.top, parent.height]
+	const inset = box.value.side === 'left' || box.value.side === 'top' ? innerStart : innerParent - innerStart - (upright.value ? start.width : start.height)
+	dragFrom(event, {
+		move(move) {
+			const [dx, dy] = [move.clientX - clientX, move.clientY - clientY]
+			if (upright.value) {
+				const most = parent.width - inset - MARGIN
+				dock.setWidth(beside.name, Math.round(Math.min(Math.max(start.width + dx * toward, MIN_WIDTH), most)))
+			} else {
+				const most = parent.height - inset - MARGIN
+				dock.setHeight(beside.name, Math.round(Math.min(Math.max(start.height + dy * toward, MIN_HEIGHT), most)))
+			}
+		},
+	})
+}
+
 function grabHeader(event: PointerEvent): void {
 	if ((event.target as Element).closest(NOT_A_HANDLE)) return
 	dock.grab(props.name, event)
@@ -325,6 +353,8 @@ function grabHeader(event: PointerEvent): void {
 				fitting: !fills && height === null,
 				'joined-before': box.joinedBefore,
 				'joined-after': box.joinedAfter,
+				'joined-in': box.joinedIn,
+				'joined-out': box.joinedOut,
 				'flush-start': box.flushStart,
 				'flush-end': box.flushEnd,
 			},
@@ -402,6 +432,7 @@ function grabHeader(event: PointerEvent): void {
 				data-selects-rows
 				@pointerdown="resize($event, { across: true })"
 			/>
+			<div v-if="box.joinedIn" class="edge inner" data-selects-rows @pointerdown="resizeInner" />
 			<div
 				v-if="box.grows === 'forward' && !box.joinedBefore"
 				class="edge start"
@@ -494,8 +525,12 @@ function grabHeader(event: PointerEvent): void {
 	border-bottom: none;
 }
 /* Behind what is in it, as a blur only sees through to the canvas from outside of anything
-else that blurs. */
+else that blurs. Its shadow is cut off toward whatever it is joined to, which it casts nothing onto. */
 .FloatPanel::before {
+	--clip-top: -64px;
+	--clip-right: -64px;
+	--clip-bottom: -64px;
+	--clip-left: -64px;
 	content: '';
 	position: absolute;
 	inset: -1px;
@@ -506,6 +541,7 @@ else that blurs. */
 	background: var(--tq-color-surface);
 	backdrop-filter: blur(var(--tq-popup-blur));
 	box-shadow: var(--tq-shadow-popup);
+	clip-path: inset(var(--clip-top) var(--clip-right) var(--clip-bottom) var(--clip-left));
 	pointer-events: none;
 }
 .FloatPanel.left:not(.floating)::before {
@@ -541,22 +577,54 @@ else that blurs. */
 }
 /* What is next to it casts nothing onto it, and nothing goes onto the title bar or the wall it starts from. */
 .FloatPanel.upright:is(.joined-before, .flush-start)::before {
-	clip-path: inset(0 -64px -64px -64px);
+	--clip-top: 0px;
 }
 .FloatPanel.upright.joined-after::before {
-	clip-path: inset(-64px -64px 0 -64px);
-}
-.FloatPanel.upright:is(.joined-before, .flush-start).joined-after::before {
-	clip-path: inset(0 -64px 0 -64px);
+	--clip-bottom: 0px;
 }
 .FloatPanel.lying:is(.joined-before, .flush-start)::before {
-	clip-path: inset(-64px -64px -64px 0);
+	--clip-left: 0px;
 }
 .FloatPanel.lying.joined-after::before {
-	clip-path: inset(-64px 0 -64px -64px);
+	--clip-right: 0px;
 }
-.FloatPanel.lying:is(.joined-before, .flush-start).joined-after::before {
-	clip-path: inset(-64px 0 -64px 0);
+/* Nor onto what is joined to its side, either way out from the wall. */
+.FloatPanel.left.joined-in::before,
+.FloatPanel.right.joined-out::before {
+	--clip-left: 0px;
+}
+.FloatPanel.left.joined-out::before,
+.FloatPanel.right.joined-in::before {
+	--clip-right: 0px;
+}
+.FloatPanel.top.joined-in::before,
+.FloatPanel.bottom.joined-out::before {
+	--clip-top: 0px;
+}
+.FloatPanel.top.joined-out::before,
+.FloatPanel.bottom.joined-in::before {
+	--clip-bottom: 0px;
+}
+/* Where it is joined to another out from the wall, the line between them is straight too. */
+.FloatPanel.left.joined-in,
+.FloatPanel.right.joined-out {
+	--corner-tl: 0px;
+	--corner-bl: 0px;
+}
+.FloatPanel.left.joined-out,
+.FloatPanel.right.joined-in {
+	--corner-tr: 0px;
+	--corner-br: 0px;
+}
+.FloatPanel.top.joined-in,
+.FloatPanel.bottom.joined-out {
+	--corner-tl: 0px;
+	--corner-tr: 0px;
+}
+.FloatPanel.top.joined-out,
+.FloatPanel.bottom.joined-in {
+	--corner-bl: 0px;
+	--corner-br: 0px;
 }
 /* Where it meets another, or either end of its edge, it goes straight on. */
 .FloatPanel.upright:is(.joined-before, .flush-start) {
@@ -675,55 +743,63 @@ else that blurs. */
 	transition: opacity var(--tq-hover-transition-duration) ease;
 }
 /* An edge that goes up and down, and one that goes across. */
-.upright .edge.across,
+.upright .edge:is(.across, .inner),
 .lying .edge:is(.along, .start) {
 	top: 0;
 	bottom: 0;
 	width: 6px;
 	cursor: ew-resize;
 }
-.lying .edge.across,
+.lying .edge:is(.across, .inner),
 .upright .edge:is(.along, .start) {
 	right: 0;
 	left: 0;
 	height: 6px;
 	cursor: ns-resize;
 }
-.upright .edge.across::before,
+.upright .edge:is(.across, .inner)::before,
 .lying .edge:is(.along, .start)::before {
 	top: 0;
 	bottom: 0;
 	width: 3px;
 }
-.lying .edge.across::before,
+.lying .edge:is(.across, .inner)::before,
 .upright .edge:is(.along, .start)::before {
 	right: 0;
 	left: 0;
 	height: 3px;
 }
-/* How thick it is, at the side away from its wall. */
-.left .edge.across {
+/* How thick it is, at the side away from its wall, and how thick what it is joined to is, at the side toward it. */
+.left .edge.across,
+.right .edge.inner {
 	right: 0;
 }
-.left .edge.across::before {
+.left .edge.across::before,
+.right .edge.inner::before {
 	right: -1px;
 }
-.right .edge.across {
+.right .edge.across,
+.left .edge.inner {
 	left: 0;
 }
-.right .edge.across::before {
+.right .edge.across::before,
+.left .edge.inner::before {
 	left: -1px;
 }
-.top .edge.across {
+.top .edge.across,
+.bottom .edge.inner {
 	bottom: 0;
 }
-.top .edge.across::before {
+.top .edge.across::before,
+.bottom .edge.inner::before {
 	bottom: -1px;
 }
-.bottom .edge.across {
+.bottom .edge.across,
+.top .edge.inner {
 	top: 0;
 }
-.bottom .edge.across::before {
+.bottom .edge.across::before,
+.top .edge.inner::before {
 	top: -1px;
 }
 /* How long it is, at the end that it grows from, and where it starts. */

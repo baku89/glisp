@@ -1,10 +1,10 @@
-import { type AST, buildPrelude, check, type Env, evaluate, LetAST, print, Session, type TypedHostFn, typeFits, type TypeValue } from '@glisp/lang'
+import { type AST, buildPrelude, check, type Env, evaluate, LetAST, print, Session, toAst, type TypedHostFn, typeFits, type TypeValue } from '@glisp/lang'
 import { bound, parse } from './program.testing'
 import { filtersFor, wrappedAt } from '@glisp/tweeq/filters'
-import { extractedValueAt } from '@glisp/tweeq/multiRows'
+import { extractedValueAt, inspectRows } from '@glisp/tweeq/multiRows'
 import { copiedRows, pastedArguments, pastedRows, reach } from '@glisp/tweeq/rowsClipboard'
 import { withSlotCommand } from '@glisp/tweeq/rowsClipboard'
-import { aboutType, actionsOf, defaultFor, renameBindingAt, isAngleInput, isSizeInput, isTranslatable, numberOptionsAt, referenceAt, summaryOf, viewOf } from '@glisp/tweeq/structure'
+import { aboutType, actionsOf, defaultFor, memberChoicesOf, memberOf, rewritesOf, rowsWithAbsent, renameBindingAt, isAngleInput, isSizeInput, isTranslatable, numberOptionsAt, referenceAt, summaryOf, viewOf } from '@glisp/tweeq/structure'
 import { bounds } from 'pave/path/metrics'
 import { transform } from 'pave/path/modifiers'
 import { transform } from 'pave/path/modifiers'
@@ -138,6 +138,7 @@ describe('what can be turned as it is written', () => {
 		`(path.dash ${R} [10 5])`,
 		`(path.reverse ${R})`,
 		`(path.close ${R})`,
+		`(path.simplify ${R})`,
 		`(path.unite ${R} (path.circle [40 20] 10))`,
 		`(path.subtract ${R} (path.circle [40 20] 10))`,
 		`(path.blend ${R} (path.polygon [50 50] [60 50] [60 60]) 0.5)`,
@@ -537,6 +538,7 @@ describe('what else goes around a path', () => {
 		`(path.flatten ${Q} 1)`,
 		`(path.reverse ${Q})`,
 		`(path.close ${Q})`,
+		`(path.simplify ${Q} 0.5)`,
 		`(path.convexHull ${Q})`,
 	]
 
@@ -1305,6 +1307,7 @@ describe('what each thing says to the box around it', () => {
 			`(path.flatten ${E})`,
 			`(path.reverse ${R})`,
 			`(path.close ${R})`,
+			`(path.simplify ${R})`,
 			`(path.convexHull ${R} (path.rect [50 50] [5 5]))`,
 			`(path.unite ${R} (path.rect [10 10] [50 50]))`,
 			`(path.subtract ${R} (path.rect [10 5] [5 5]))`,
@@ -1450,6 +1453,9 @@ describe('going one step on what is in a modifier', () => {
 	it('goes by what it is given, when it comes back as itself', () => {
 		expect(stepped('{a = (style (path.circle [10 10] 5) fill: "#000000")}')).toContain('(style (path.ellipse [10 10] [5 5]) fill: ')
 		expect(stepped('{a = (path.square [0 0] 10)}')).toContain('(path.rect [0 0] [10 10])')
+		// Flattened, the straight lines it comes to: a polygon where it goes back to where it began.
+		expect(stepped('{a = (path.flatten (path.rect [0 0] [10 10]))}')).toContain('(path.polygon [0 0] [10 0] [10 10] [0 10])')
+		expect(stepped('{a = (path.flatten (path.arc [0 0] 10 0 90))}')).toContain('(path.polyline [10 0] [7.071 7.071] [0 10])')
 	})
 
 	it('works out the modifier, when there is nothing left in it to step', () => {
@@ -2120,5 +2126,196 @@ describe('what turns a circle', () => {
 
 	it('is not there for one around its center, which would come to the same', () => {
 		expect(turners('(path.circle [0 0] 5)')).toBe(0)
+	})
+})
+
+describe('another way of writing a shape', () => {
+	const ways = (call: string) => {
+		const root = parse(`{a = ${call}}`)
+		const slot = reach(root, env, 'binding:a')!.chain.at(-1)!
+		return rewritesOf(slot.ast, slot.env).map(({ ast, way }) => `${way} ${print(ast)}`)
+	}
+
+	it('goes up from what it goes down to, where it is that', () => {
+		expect(ways('(path.polygon [0 0] [30 0] [30 20] [0 20])')).toEqual(['up (path.rect [0 0] [30 20])'])
+		expect(ways('(path.polygon [0 0] [30 0] [30 20] [1 20])')).toEqual([])
+		// From another corner and the other way round, as it draws the same.
+		expect(ways('(path.polygon [0 0] [0 20] [30 20] [30 0])')).toEqual(['up (path.rect [0 0] [30 20])'])
+		expect(ways('(path.polygon [30 20] [0 20] [0 0] [30 0])')).toEqual(['up (path.rect [0 0] [30 20])'])
+		expect(ways('(path.rect [0 0] [(* 2 5) (* 2 5)])')).toContain('up (path.square [0 0] (* 2 5))')
+		expect(ways('(path.ellipse [5 5] [3 3])')).toContain('up (path.circle [5 5] 3)')
+	})
+
+	it('goes up from corners that refer to each other, as what they come to, as a rect has them lined up anyway', () => {
+		expect(ways('(path.polygon [-163 ../points:/3/1] [../points:/0/0 ../points:/2/1] [292 414] [292 44])')).toEqual([
+			'up (path.rect [-163 44] [455 370])',
+		])
+	})
+
+	it('goes up from data that is lines and curves, to anchors with their handles', () => {
+		expect(ways('(path.d "M0 0 L10 0 C10 5 5 10 0 10 Z")')).toContain(
+			'up (path.anchors [[0 0] {at: [10 0] out: [10 5]} {at: [0 10] in: [5 10]}] true)'
+		)
+		expect(ways('(path.d "M0 0 A5 5 0 0 1 10 0")')).toEqual([])
+	})
+
+	it('goes up from data as finely as it is written, and from quadratic curves, which are cubic ones', () => {
+		expect(ways('(path.d "M0.123456 0 L10.987654 3.333333 C1 2 3 4 5 6")')).toEqual([
+			'up (path.anchors [[0.123456 0] {at: [10.987654 3.333333] out: [1 2]} {at: [5 6] in: [3 4]}])',
+		])
+		expect(ways('(path.d "M0 0 Q6 6 12 0")')).toEqual(['up (path.anchors [{at: [0 0] out: [4 4]} {at: [12 0] in: [8 4]}])'])
+	})
+
+	it('goes up from straight lines to a polyline, or a polygon where they go round', () => {
+		expect(ways('(path.d "M0 0 L10 0 L10 10")')).toEqual(['up (path.anchors [[0 0] [10 0] [10 10]])', 'up (path.polyline [0 0] [10 0] [10 10])'])
+		expect(ways('(path.d "M0 0 L10 0 L10 10 Z")')).toEqual(['up (path.anchors [[0 0] [10 0] [10 10]] true)', 'up (path.polygon [0 0] [10 0] [10 10])'])
+		// What goes down to such data is beside them.
+		expect(ways('(path.anchors [[0 0] [10 0] [10 10]])')).toContain('across (path.polyline [0 0] [10 0] [10 10])')
+	})
+
+	it('goes up from several runs to a compound path of them, as each would, and not where one has an arc', () => {
+		expect(ways('(path.d "M0 0 L1 1 M5 5 L6 6 L5 6 Z")')).toEqual([
+			'up (path.compound (path.anchors [[0 0] [1 1]]) (path.anchors [[5 5] [6 6] [5 6]] true))',
+			'up (path.compound (path.polyline [0 0] [1 1]) (path.polygon [5 5] [6 6] [5 6]))',
+		])
+		expect(ways('(path.d "M0 0 L1 1 M5 5 A1 1 0 0 1 7 5")')).toEqual([])
+	})
+
+	it('has a compound path go down to its data, the same', () => {
+		const root = parse('{a = (path.compound (path.polyline [0 0] [1 1]) (path.polyline [5 5] [6 6]))}')
+		const next = withSlotCommand(root, env, ['binding:a'], 'step')!
+		expect(print(next)).toContain('(path.d "M 0,0 L 1,1 M 5,5 L 6,6")')
+		const written = (ast: AST) => print(toAst(evaluate(ast, env).value, env))
+		expect(written(next)).toBe(written(root))
+	})
+
+	it('goes beside it, to what else what it goes down to could be, and not down, which a step is', () => {
+		expect(ways('(path.circleThrough [15 20] [10 25] [5 20])')).toEqual([
+			'across (path.circleFromDiameter [5 20] [15 20])',
+			'across (path.circleTangent [10 15] [10 25] [[10 15] [1 0]])',
+		])
+		expect(ways('(path.circle [10 20] 5)')).toEqual([
+			'up (path.circleThrough [15 20] [10 25] [5 20])',
+			'up (path.circleFromDiameter [5 20] [15 20])',
+			'up (path.circleTangent [10 15] [10 25] [[10 15] [1 0]])',
+		])
+	})
+})
+
+describe('a circle by two points and a tangent', () => {
+	/** Where a shape is, by the box around it, which for a circle says where and how big. */
+	const circleOf = (call: string) => bounds((evaluate(parse(call), env).value as PathValue).path)
+
+	it('touches the tangent at the point on it, whichever that is, and goes through the other', () => {
+		const touching = circleOf('(path.circleTangent [0 0] [0 10] [[0 0] [1 0]])')
+		expect(touching).toEqual(circleOf('(path.circle [0 5] 5)'))
+		expect(circleOf('(path.circleTangent [0 10] [0 0] [[-5 0] [1 0]])')).toEqual(touching)
+	})
+
+	it('is a line between them, for both on the tangent', () => {
+		expect(print(toAst(evaluate(parse('(path.circleTangent [0 0] [10 0] [[0 0] [1 0]])'), env).value, env))).toBe('(path.d "M 0,0 L 10,0")')
+	})
+
+	it('goes down to the circle it is, by its center and radius', () => {
+		const root = parse('{a = (path.circleTangent [0 0] [0 10] [[0 0] [1 0]])}')
+		expect(print(withSlotCommand(root, env, ['binding:a'], 'step')!)).toContain('(path.circle [0 5] 5)')
+	})
+})
+
+describe('a path simplified', () => {
+	it('has fewer points, and is where it was, as near as it is asked to be', () => {
+		const dense = '(path.flatten (path.circle [50 50] 40) 0.01)'
+		const count = (src: string) =>
+			(evaluate(parse(src), env).value as PathValue).path.curves.reduce((sum, curve) => sum + curve.vertices.length, 0)
+		expect(count(`(path.simplify ${dense} 0.5)`)).toBeLessThan(count(dense) / 10)
+		const [[left, top], [right, bottom]] = bounds((evaluate(parse(`(path.simplify ${dense} 0.5)`), env).value as PathValue).path)
+		for (const [n, at] of [[left, 10], [top, 10], [right, 90], [bottom, 90]] as const) expect(Math.abs(n - at)).toBeLessThan(1)
+	})
+})
+
+describe('a handle of an anchor, which may be left out', () => {
+	const root = parse('{a = (path.anchors [{at: [10 0] out: [10 5]}])}')
+	const anchor = reach(root, env, 'binding:a/arg0/0')!.chain.at(-1)!
+	const view = viewOf(anchor.ast, anchor.env, anchor.expected)
+
+	it('is there to be said where it is not, as an argument not given is', () => {
+		expect(view.missing.map(({ name, slot }) => [name, slot?.absent])).toEqual([['in', true]])
+		// Where the type says it, between where it is and the handle going out, and as far to one side of
+		// where it is as the other would go to the other.
+		expect(print(view.missing[0]!.add())).toBe('{at: [10 0] in: [-90 0] out: [10 5]}')
+		expect(rowsWithAbsent(view.slots, view.missing).map(({ key }) => key)).toEqual(['field:at', 'field:in', 'field:out'])
+	})
+
+	it('is something or nothing, and being nothing leaves it out, to be said again', () => {
+		const out = view.slots.find(({ key }) => key === 'field:out')!
+		const choices = memberChoicesOf(out)!
+		expect(choices.choices.map(({ kind }) => kind)).toEqual(['type', 'none'])
+		const none = choices.choices.find(({ kind }) => kind === 'none')!
+		expect(print(none.apply())).toBe('{at: [10 0]}')
+		const absent = memberChoicesOf(view.missing[0]!.slot!)!
+		expect(absent.choices[absent.current!]!.kind).toBe('none')
+	})
+})
+
+describe('a place put among those a path goes through', () => {
+	const added = (call: string, at: number | null) => {
+		const root = parse(`{a = ${call}}`)
+		const slot = reach(root, env, 'binding:a')!.chain.at(-1)!
+		const { append } = viewOf(slot.ast, slot.env, slot.expected)
+		return print(at === null ? append!.add() : append!.insert(at))
+	}
+
+	it('starts halfway between those it is put between', () => {
+		expect(added('(path.polygon [0 0] [10 0] [10 10])', 1)).toBe('(path.polygon [0 0] [5 0] [10 0] [10 10])')
+		expect(added('(path.polyline [0 0] [10 0] [10 10])', 2)).toBe('(path.polyline [0 0] [10 0] [10 5] [10 10])')
+	})
+
+	it('starts halfway back to the first, put at the end or before the first', () => {
+		expect(added('(path.polygon [0 0] [10 0] [10 10])', null)).toBe('(path.polygon [0 0] [10 0] [10 10] [5 5])')
+		expect(added('(path.polyline [0 0] [10 0] [10 10])', null)).toBe('(path.polyline [0 0] [10 0] [10 10] [5 5])')
+		expect(added('(path.polygon [0 0] [10 0] [10 10])', 0)).toBe('(path.polygon [5 5] [0 0] [10 0] [10 10])')
+	})
+
+	it('starts halfway between where the anchors it is put between are, with handles or not', () => {
+		const root = parse('{a = (path.anchors [[0 0] {at: [10 0] out: [10 5]} [10 10]])}')
+		const anchors = reach(root, env, 'binding:a/arg0')!.chain.at(-1)!
+		const { append } = viewOf(anchors.ast, anchors.env, anchors.expected)
+		expect(print(append!.insert(1))).toBe('[[0 0] [5 0] {at: [10 0] out: [10 5]} [10 10]]')
+		expect(print(append!.add())).toBe('[[0 0] {at: [10 0] out: [10 5]} [10 10] [5 5]]')
+	})
+})
+
+describe('the anchors of a path', () => {
+	const root = parse('{a = (path.anchors [[0 0] {at: [10 0] out: [10 5]}])}')
+	const slot = (path: string) => reach(root, env, path)!.chain.at(-1)!
+
+	it('are each a place to take hold of, written as one, as what it could be says', () => {
+		const anchor = slot('binding:a/arg0/0')
+		expect(isTranslatable(memberOf(anchor.expected, anchor.ast, anchor.env))).toBe(true)
+	})
+
+	it('have where they are and their handles each a place, written with them', () => {
+		const withHandles = slot('binding:a/arg0/1')
+		const fields = viewOf(withHandles.ast, withHandles.env, withHandles.expected).slots
+		// As a row takes it, by what it is, as a handle not said is none.
+		expect(fields.map(({ key, expected, ast, env }) => [key, isTranslatable(memberOf(expected, ast, env))])).toEqual([
+			['field:at', true],
+			['field:out', true],
+		])
+	})
+})
+
+describe('the two ends of an edge of a polygon, chosen', () => {
+	it('are points, as what each is wanted as says, and not only vectors', () => {
+		const root = parse('{main = [p = (path.polygon [0 0] [10 0] [10 10] [0 10])]}')
+		const inspection = inspectRows(root, env, ['binding:p/arg1', 'binding:p/arg2'])!
+		expect(inspection.label).toBe('Points')
+		expect(inspection.args.map(({ label }) => label)).toEqual(['Point'])
+		expect(inspection.doc).toMatch(/place on the canvas/)
+	})
+
+	it('are vectors, where nothing says what they are', () => {
+		const root = parse('{a = [1 2] b = [3 4]}')
+		expect(inspectRows(root, env, ['binding:a', 'binding:b'])!.label).toBe('Vectors')
 	})
 })

@@ -4,12 +4,14 @@ import {
 	acrossLine,
 	activated,
 	alone,
+	besided,
 	boxesOf,
 	fitted,
 	joinAt,
 	joined,
 	joinedUnder,
 	merged,
+	namesOf,
 	normalized,
 	type PanelLayout,
 	placeAt,
@@ -20,6 +22,7 @@ import {
 	stamped,
 	type Stack,
 	tabbed,
+	takenOn,
 	withFull,
 } from './panelLayout'
 
@@ -450,5 +453,75 @@ describe('fitting what is joined', () => {
 		const sizes = measured({ a: 100, b: 200 })
 		expect(roomOf(layout, sizes, 'a')).toBe(800 - 200 - 8 - 40)
 		expect(roomOf(layout, sizes, 'b')).toBe(800 - 148)
+	})
+})
+
+describe('joined to the side of another', () => {
+	const beside: PanelLayout = [stack(['a'], { side: 'left' }), { ...stack(['b'], { side: 'left' }), beside: 'a' }]
+
+	it('starts where what it is joined to ends, sharing the line, and says so on both', () => {
+		const boxes = boxesOf(beside, measured({ a: 200, b: 100 }))
+		expect(boxes.get('a')).toMatchObject({ inset: 0, start: 0, joinedIn: false, joinedOut: true })
+		expect(boxes.get('b')).toMatchObject({ inset: 299, start: 0, joinedIn: true, joinedOut: false })
+	})
+
+	it('goes along the edge on its own, without running into what it is beside', () => {
+		const full: PanelLayout = [stack(['a'], { side: 'left', full: true }), { ...stack(['b'], { side: 'left' }), beside: 'a' }]
+		const boxes = boxesOf(full, measured({ a: 200, b: 100 }))
+		expect(boxes.get('a')).toMatchObject({ start: 0, end: 0, flushEnd: true })
+		expect(boxes.get('b')).toMatchObject({ start: 0, end: null, neighbor: null })
+	})
+
+	it('goes out further with each joined to the side of the last', () => {
+		const three: PanelLayout = [...beside, { ...stack(['c'], { side: 'left' }), beside: 'b' }]
+		expect(boxesOf(three, measured({ a: 200, b: 100, c: 100 })).get('c')!.inset).toBe(598)
+	})
+
+	it('goes onto the wall if what it was beside is gone, or is itself', () => {
+		expect(boxesOf([beside[1]!], measured({ b: 100 })).get('b')).toMatchObject({ inset: 0, joinedIn: false })
+		const loop: PanelLayout = [{ ...beside[0]!, beside: 'b' }, beside[1]!]
+		const boxes = boxesOf(loop, measured({ a: 200, b: 100 }))
+		expect([boxes.get('a')!.inset, boxes.get('b')!.inset].sort()).toEqual([0, 299])
+	})
+
+	it('keeps the whole of them from the canvas', () => {
+		expect(takenOn(beside, measured({ a: 200, b: 100 }), 'left')).toBe(599)
+		expect(takenOn(beside, measured({ a: 200, b: 100 }), 'right')).toBe(0)
+	})
+
+	it('is joined to the side of a stack, going along the edge as that does', () => {
+		const next = besided([stack(['a'], { side: 'left', along: 40, full: true }), stack(['c'])], [alone('c')], 'a')
+		expect(names(next)).toEqual([['a'], ['c']])
+		expect(next[1]).toMatchObject({ side: 'left', along: 40, full: true, beside: 'a' })
+	})
+
+	it('goes by another of the stack when the panel it was beside leaves, or onto the wall with none left', () => {
+		const tabs: PanelLayout = [stack(['a', 'x'], { side: 'left' }), { ...stack(['b'], { side: 'left' }), beside: 'a' }]
+		const stillThere = placed(tabs, [alone('a')], { side: 'right', inset: 50, along: 50 })
+		expect(stillThere.find(({ groups }) => namesOf(groups).includes('b'))).toMatchObject({ beside: 'x' })
+		const gone = placed(beside, [alone('a')], { side: 'right', inset: 50, along: 50 })
+		const b = gone.find(({ groups }) => namesOf(groups).includes('b'))!
+		expect(b.beside).toBeUndefined()
+		expect(b.inset).toBe(0)
+	})
+
+	it('is found from near the outer edge of a stack, from either side of it', () => {
+		const layout: PanelLayout = [stack(['a', 'b']), stack(['held'], { side: 'left' })]
+		const rects = [
+			{ name: 'a', left: 700, top: 14, right: 1000, bottom: 214 },
+			{ name: 'b', left: 700, top: 213, right: 1000, bottom: 400 },
+			{ name: 'held', left: 0, top: 14, right: 300, bottom: 300 },
+		]
+		expect(joinAt(695, 100, layout, rects, ['held'])).toMatchObject({ kind: 'beside', to: 'a', left: 700, top: 14, height: 386 })
+		expect(joinAt(705, 100, layout, rects, ['held'])).toMatchObject({ kind: 'beside', to: 'a' })
+		expect(joinAt(705, 214, layout, rects, ['held'])).toMatchObject({ kind: 'stack', at: 1 })
+		expect(joinAt(695, 10, layout, rects, ['held'])).toBeNull()
+		const floating: PanelLayout = [stack(['a', 'b'], { inset: 20 }), stack(['held'], { side: 'left' })]
+		expect(joinAt(695, 100, floating, rects, ['held'])).toBeNull()
+	})
+
+	it('is kept', () => {
+		const defaults: PanelLayout = [stack(['a']), stack(['b'], { side: 'left' })]
+		expect(normalized([{ ...stack(['b']), beside: 'a' }], defaults).at(-1)).toMatchObject({ beside: 'a' })
 	})
 })

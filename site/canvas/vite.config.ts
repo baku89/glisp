@@ -108,6 +108,7 @@ export default defineConfig({
 			{ find: /^tweeq(\/.*)?$/, replacement: source('tweeq') },
 			{ find: /^pave(\/.*)?$/, replacement: source('pave') },
 			{ find: /^geome(\/.*)?$/, replacement: source('geome') },
+			{ find: /^@qnu\/typography(\/.*)?$/, replacement: source('typography') },
 		],
 	},
 })

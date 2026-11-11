@@ -85,6 +85,7 @@ import {
 	lineNear,
 	withPaint,
 	withPaintOfRows,
+	writtenAsNow,
 } from './scene'
 
 const env: Env = withGraphics(buildPrelude())
@@ -2405,24 +2406,45 @@ describe('what is between two points', () => {
 	})
 })
 
-describe('what is nudged from a point', () => {
-	const root = parse('{main = [n = (vec2.nudge p [10 0]) p = ^point [100 100]]}')
-	const grip = gripAt(root, env, 'binding:n')!
+describe('a shape with a corner that is the image of another', () => {
+	it('moves as a whole, with the line it is across going along', () => {
+		const root = parse('{main = [k = (path.polygon [0 -100] [-60 0] [0 100] (vec2.reflect ../points:/1 (line.fromPoints [0 -120] [0 120])))]}')
+		const moved = changed(root, env, 'binding:k', gripAt(root, env, 'binding:k')!.move!([10, 5])).ast!
+		expect(print(moved)).toContain('(path.polygon [10 -95] [-50 5] [10 105] (vec2.reflect ../points:/1 (line.fromPoints [10 -115] [10 125])))')
+	})
+})
 
-	it('has a handle where it has got to, that says how far', () => {
-		expect(grip.handles[0]!.at).toEqual([110, 100])
-		const next = changed(root, env, 'binding:n', grip.handles[0]!.to([130, 140], [110, 100])).ast!
-		expect(print(next)).toContain('(vec2.nudge p [30 40])')
+describe('what is offset from a point', () => {
+	const root = parse('{main = [n = (vec2.offset p [10 0]) p = ^point [100 100]]}')
+	const grip = gripAt(root, env, 'binding:n')!
+	const [from, to] = grip.handles
+
+	it('has a handle where it has got to, which takes where it is from along, as far from it', () => {
+		expect(to!.at).toEqual([110, 100])
+		const next = changed(root, env, 'binding:n', to!.to([130, 140], [110, 100])).ast!
+		expect(print(next)).toContain('p = ^point [120 140]')
+		expect(print(next)).toContain('(vec2.offset p [10 0])')
 	})
 
-	it('lines up with where it is from', () => {
-		expect(grip.handles[0]!.linesUpWith).toEqual([100, 100])
+	it('says how far with OPT, from that handle', () => {
+		const next = changed(root, env, 'binding:n', to!.to([130, 140], [110, 100], { symmetric: true })).ast!
+		expect(print(next)).toContain('(vec2.offset p [30 40])')
+	})
+
+	it('has where it is from as a place of its own, lined up with where it has got to', () => {
+		expect(from!.at).toEqual([100, 100])
+		expect(from!.crosshair).toBe(true)
+		expect(to!.linesUpWith).toEqual([100, 100])
 	})
 
 	it('moves as where it is from does, and goes as far from it', () => {
 		const next = changed(root, env, 'binding:n', grip.move!([5, 5])).ast!
 		expect(print(next)).toContain('p = ^point [105 105]')
-		expect(print(next)).toContain('(vec2.nudge p [10 0])')
+		expect(print(next)).toContain('(vec2.offset p [10 0])')
+	})
+
+	it('was nudged, in what was written before', () => {
+		expect(writtenAsNow('{n = (vec2.nudge p [10 0])}')).toBe('{n = (vec2.offset p [10 0])}')
 	})
 })
 
@@ -2499,12 +2521,13 @@ describe('what comes to a point', () => {
 		expect(gripAt(parse('{main = [p = ^point [5 0]]}'), env, 'binding:p')!.handles).toMatchObject([{ kind: 'translate', place: 'self' }])
 	})
 
-	it.each(['^point [5 0]', '(vec2.nudge [0 0] [5 0])'])(
+	it.each(['^point [5 0]', '(vec2.offset [0 0] [5 0])'])(
 		'looks like one where it is, as %s',
 		code => {
 			const root = parse(`[p = ${code}]`)
 			expect(sceneOf(root, env)).toMatchObject([{ draw: 'point', value: [5, 0] }])
-			expect(gripAt(root, env, 'binding:p')!.handles).toMatchObject([{ kind: 'translate', at: [5, 0] }])
+			// Where it is taken from, if anywhere, is a place of its own as well.
+			expect(gripAt(root, env, 'binding:p')!.handles).toContainEqual(expect.objectContaining({ kind: 'translate', at: [5, 0] }))
 		}
 	)
 })

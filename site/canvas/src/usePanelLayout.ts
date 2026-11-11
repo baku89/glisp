@@ -6,6 +6,7 @@ import { computed, type InjectionKey, type Ref, shallowRef, triggerRef } from 'v
 import {
 	acrossLine,
 	activated,
+	besided,
 	boxesOf,
 	fillerOf,
 	fitted,
@@ -37,7 +38,7 @@ import {
 	stackOf,
 	stamped,
 	tabbed,
-	thicknessOf,
+	takenOn,
 	withFull,
 } from './panelLayout'
 
@@ -96,6 +97,8 @@ export interface PanelDock {
 	setAlong(name: string, along: number): void
 	/** What has to give way when this panel's end is moved, within its stack. */
 	acrossLine(name: string, grows: PanelBox['grows']): PanelHandle | null
+	/** The panel whose side this one is joined to, toward the wall, which gives way at that side. */
+	besideOf(name: string): { readonly name: string; readonly handle: PanelHandle } | null
 	/** Joins it after what is before it, as thick as that is. */
 	joinUnder(name: string, before: string): void
 	/** Puts it at a place of its own, as a toolbar taken apart is put where it was let go of. */
@@ -204,7 +207,7 @@ export function usePanelLayout(
 			closed: closed.value,
 		}
 		const room = roomOf(layout.value, measured, name)
-		if (stack === undefined || room === null || stack.inset > 0) return
+		if (stack === undefined || room === null || (stack.inset > 0 && stack.beside === undefined)) return
 		const upright = isUpright(stack.side)
 		const filler = fillerOf(stack, measured) ?? -1
 		const handlesOf = stack.groups.map(({ active }) => handles.value.get(active))
@@ -322,12 +325,14 @@ export function usePanelLayout(
 				layout.value =
 					join.kind === 'tab'
 						? tabbed(layout.value, groups, join.to)
-						: joined(layout.value, groups, join.to, join.at)
-				if (target !== undefined && !target.fixed) {
+						: join.kind === 'beside'
+							? besided(layout.value, groups, join.to)
+							: joined(layout.value, groups, join.to, join.at)
+				if (target !== undefined && !target.fixed && join.kind !== 'beside') {
 					setWidth(name, target.width.value)
 					if (join.kind === 'tab') setOpen(name, target.open.value)
 				}
-				if (join.kind === 'stack') fitStack(name)
+				if (join.kind !== 'tab') fitStack(name)
 			}
 			if (commit && join === null && start !== null) layout.value = settled(layout.value, name)
 			joining.value = null
@@ -409,6 +414,11 @@ export function usePanelLayout(
 			const across = acrossLine(layout.value, name, grows)
 			return across === null ? null : (handles.value.get(across) ?? null)
 		},
+		besideOf(name) {
+			const beside = stackOf(layout.value, name)?.beside
+			const handle = beside === undefined ? undefined : handles.value.get(beside)
+			return beside === undefined || handle === undefined ? null : { name: beside, handle }
+		},
 		setAlong(name, along) {
 			const stack = stackOf(layout.value, name)
 			if (stack !== undefined) layout.value = withFull(layout.value, name, stack.full, along)
@@ -432,11 +442,11 @@ export function usePanelLayout(
 		isShown,
 		grab,
 		taken(side) {
-			const onEdge = layout.value.filter(stack => stack.side === side && stack.inset === 0)
-			const thick = onEdge.flatMap(({ groups }) =>
-				groups.map(({ active }) => thicknessOf(sizes.value.get(active) ?? { width: 0, height: 0 }, side))
+			return takenOn(
+				layout.value,
+				{ sizes: sizes.value, stage: { width: stageWidth.value, height: stageHeight.value }, held: held.value },
+				side
 			)
-			return Math.max(0, ...thick)
 		},
 	}
 }

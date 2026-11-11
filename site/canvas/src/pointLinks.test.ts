@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { type Vec, withGraphics } from './graphics'
 import { parse } from './program.testing'
-import { alignmentsNear, changed, cornersInOrder, drawnFrom, drawnOnto, gripAt, nearestSnap, pulledOnto, sceneOf, snappableIn, snapPointsOf, valueOfRow } from './scene'
+import { alignedByReference, alignedPartsByReference, alignmentsNear, changed, gripOfPointsOrNot, gripOfRows, type PartsOfRow, withBoxHandles, withBoxOfParts, cornersInOrder, drawnFrom, drawnOnto, gripAt, nearestSnap, pulledOnto, sceneOf, snappableIn, snapPointsOf, valueOfRow } from './scene'
 import { withSlotCommand } from '@glisp/tweeq/rowsClipboard'
 
 const env: Env = withGraphics(buildPrelude())
@@ -110,5 +110,94 @@ describe('a box drawn between a point and its image, either way', () => {
 			const moved = parse(print(ended).replace('[-50 20]', '[-80 20]'))
 			expect(gripAt(moved, env, 'binding:rect1')!.handles.find(h => h.name === 'right')!.at![0], JSON.stringify([from, to])).toBeCloseTo(80)
 		}
+	})
+})
+
+describe('points in a box squashed flat', () => {
+	const ROWS = ['binding:a', 'binding:b', 'binding:c']
+	const POINTS = '{main = [a = ^point [10 0] b = ^point [40 (+ 1 49)] c = ^point [25 80]]}'
+	/** The box of all three, its side at `side` pulled to `to`. */
+	const squashed = (side: Vec, to: Vec, symmetric = false) => {
+		const root = parse(POINTS)
+		const { grip, rowOf } = withBoxHandles(gripOfRows(root, env, ROWS), sceneOf(root, env), ROWS)!
+		const at = grip.handles.findIndex(({ name, at }) => name === 'box' && at?.[0] === side[0] && at?.[1] === side[1])
+		const handle = grip.handles[at]!
+		return { root, next: changed(root, env, rowOf[at]!, handle.to(to, handle.at!, { symmetric })).ast! }
+	}
+
+	it('lines them up, as far as the side that stays, however far past it the other is pulled', () => {
+		expect(print(squashed([40, 40], [10, 40]).next)).toBe('{main = [a = ^point [10 0] b = ^point [10 (+ 1 49)] c = ^point [10 80]]}')
+		expect(print(squashed([40, 40], [-20, 40]).next)).toBe('{main = [a = ^point [10 0] b = ^point [10 (+ 1 49)] c = ^point [10 80]]}')
+	})
+
+	it('has each of them refer to the one that stayed, that way only', () => {
+		const { root, next } = squashed([40, 40], [10, 40])
+		expect(print(alignedByReference(next, root, env, ROWS)!)).toBe(
+			'{main = [a = ^point [10 0] b = ^point [(first a) (+ 1 49)] c = ^point [(first a) 80]]}'
+		)
+	})
+
+	it('does so going down too', () => {
+		const { root, next } = squashed([25, 0], [25, 80])
+		expect(print(alignedByReference(next, root, env, ROWS)!)).toBe(
+			'{main = [a = ^point [10 (last c)] b = ^point [40 (last c)] c = ^point [25 80]]}'
+		)
+	})
+
+	it('has nothing to refer to where none stayed, or where they are not lined up', () => {
+		const { root } = squashed([40, 40], [10, 40])
+		expect(alignedByReference(root, root, env, ROWS)).toBeNull()
+		const middle = squashed([40, 40], [10, 40], true)
+		// What was in the middle stays, and so it is what the rest go by.
+		expect(print(alignedByReference(middle.next, middle.root, env, ROWS)!)).toContain('a = ^point [(first c) 0]')
+	})
+})
+
+describe('points chosen with the tool that goes by them, in a box squashed flat', () => {
+	/** The box of what is `chosen`, its right side pulled to past its left. */
+	const squashed = (source: string, chosen: readonly PartsOfRow[]) => {
+		const root = parse(source)
+		const rows = chosen.map(({ row }) => row)
+		const { grip, rowOf, around } = withBoxOfParts(gripOfPointsOrNot(gripOfRows(root, env, rows), true), chosen)!
+		const [[left, top], [right, bottom]] = around!
+		const at = grip.handles.findIndex(({ name, across, at }) => name === 'box' && across && at?.[0] === right && at?.[1] === (top + bottom) / 2)
+		const handle = grip.handles[at]!
+		return { root, next: changed(root, env, rowOf[at]!, handle.to([left - 5, (top + bottom) / 2], handle.at!)).ast! }
+	}
+	const LINE_AND_CIRCLE = '{main = [a = (path.line [10 0] [40 50]) b = (path.circle [25 80] 5)]}'
+	const ENDS_AND_CENTER = [
+		{ row: 'binding:a', parts: ['arg0', 'arg1'] },
+		{ row: 'binding:b', parts: ['arg0'] },
+	]
+
+	it('lines them up as far as the side that stays', () => {
+		expect(print(squashed(LINE_AND_CIRCLE, ENDS_AND_CENTER).next)).toBe('{main = [a = (path.line [10 0] [10 50]) b = (path.circle [10 80] 5)]}')
+	})
+
+	it('has each refer to the one that stayed, wherever it is, that way only', () => {
+		const { root, next } = squashed(LINE_AND_CIRCLE, ENDS_AND_CENTER)
+		expect(print(alignedPartsByReference(next, root, env, ENDS_AND_CENTER)!)).toBe(
+			'{main = [a = (path.line [10 0] [../start:/0 50]) b = (path.circle [../../a/start:/0 80] 5)]}'
+		)
+	})
+
+	it('keeps what says the other way with more than a number', () => {
+		const source = '{main = [a = (path.line [10 0] [40 (+ 1 49)]) r = (path.rect [25 80] [10 10])]}'
+		const chosen = [
+			{ row: 'binding:a', parts: ['arg0', 'arg1'] },
+			{ row: 'binding:r', parts: ['arg0'] },
+		]
+		const { root, next } = squashed(source, chosen)
+		expect(print(alignedPartsByReference(next, root, env, chosen)!)).toBe(
+			// A rect's origin moved by itself keeps its other corner where it was, as it does when pulled.
+			'{main = [a = (path.line [10 0] [../start:/0 (+ 1 49)]) r = (path.rect [../../a/start:/0 80] [25 10])]}'
+		)
+	})
+
+	it('lines up the points of a path written as data, which has nothing in it to refer by', () => {
+		const chosen = [{ row: 'binding:d', parts: ['0:0', '0:1', '0:2'] }]
+		const { root, next } = squashed('{main = [d = (path.d "M10 0 L40 50 L25 80")]}', chosen)
+		expect(print(next)).toBe('{main = [d = (path.d "M 10,0 L 10,50 L 10,80")]}')
+		expect(alignedPartsByReference(next, root, env, chosen)).toBeNull()
 	})
 })

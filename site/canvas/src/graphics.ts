@@ -7,6 +7,7 @@
 import {
 	type TypedHostFn,
 	AS_SOURCE,
+	SAME_AS,
 	type AST,
 	buildPrelude,
 	CallAST,
@@ -34,6 +35,7 @@ import {
 	randomAt,
 	seedType,
 	withExpansion,
+	withAbstraction,
 	withInverse,
 	withMembers,
 	withDefaultFrom,
@@ -44,6 +46,7 @@ import {
 	withConstructor,
 } from '@glisp/lang'
 import { withInitial } from '@glisp/tweeq/filters'
+import { withFieldStarts, withInsertedStart } from '@glisp/tweeq/structure'
 import Color from 'colorjs.io'
 import { mat2d as Mat2d, vec2 as Vec2 } from 'linearly'
 import { bounds, length as pathLength } from 'pave/path/metrics'
@@ -55,6 +58,7 @@ import {
 	capsule,
 	empty,
 	circle,
+	circleFromPointsTangent,
 	cubicBezier,
 	ellipse,
 	ellipseFromFoci,
@@ -77,16 +81,21 @@ import { convexHull } from 'pave/path/hull'
 import { kaleidoscope, kaleidoscopeTile, mirror, reflect } from 'pave/path/mirror'
 import { chamfer, fillet, flatten, reverse, subdivide, trim, zigzag } from 'pave/path/modifiers'
 import { close } from 'pave/path/drawAppend'
+import { simplify } from 'pave/path/fitting'
 import { blend, blendSeries, repeatAlong, type RepeatAlongOptions } from 'pave/path/layout'
 import { pixelate, type PixelateAnchors, type PixelateMode } from 'pave/path/pixelate'
 import { raycast } from 'pave/path/raycast'
-import { Ray } from 'geome'
+import { Circle, Ray } from 'geome'
 import { shadow, shadowFrom } from 'pave/path/shadow'
 import { normal, point as pointOnPath, ray as pathRay } from 'pave/path/location'
 import { offset, offsetStroke } from 'pave/path/offset'
 import { nearest } from 'pave/path/queries'
 import { fromD, toD } from 'pave/path/svg'
 
+import { type Glyphs, layout, layoutIn, type Room } from '@qnu/typography'
+import { toPath } from '@qnu/typography/pave'
+
+import { DEFAULT_FONT, fontNamed } from './fonts'
 import { type GraphPaperKind, PAPER_STEP } from './graphPaper'
 import { outsideFinders, QR_LEVELS, type QrLevel, qrModules, qrOutline } from './qr'
 
@@ -260,13 +269,6 @@ const makeMidpoint = withExpansion(
 	([a, b]) => (a === undefined || b === undefined ? null : new CallAST(parse('vec2.lerp'), [a, b, lit(0.5)]))
 )
 
-/** A place moved `by` this much, which comes to a point as well. */
-const makeNudge = makeTypedFn(
-	[point, translationType],
-	point,
-	(at, by) => add(at as Vec, by as Vec),
-	['point', 'by']
-)
 
 
 /** How far something goes each way. */
@@ -298,6 +300,15 @@ const withDefault = (type: TypeValue, value: unknown): TypeValue => {
 	const plain = Object.create(type.plain ?? type, { default: { value } }) as TypeValue
 	return type.meta ? withTypeMeta(plain, type.meta) : plain
 }
+/**
+ * A place moved `by` this much, which comes to a point as well. Taken to a place, it is the point
+ * that goes, as it stays as far from it: the two are held apart by `by`.
+ */
+const makePointOffset = withInverse(
+	makeTypedFn([point, withDefault(translationType, [50, 0])], point, (at, by) => add(at as Vec, by as Vec), ['point', 'by']),
+	(index, result, args) =>
+		index === 0 ? sub(result as Vec, args[1] as Vec) : index === 1 ? sub(result as Vec, args[0] as Vec) : undefined
+)
 /**
  * From one number to another, as a rect is from one place to another: what is a range along one
  * way, as how much of a path is drawn. It is all of it, from 0 to 1, until it is said.
@@ -422,6 +433,39 @@ export class PathValue {
 	[AS_SOURCE](): AST {
 		return callOf('d', [lit(toD(this.path))])
 	}
+
+	/**
+	 * The same as another path drawn the same way, or as one that goes around the same corners by
+	 * straight lines, from another of them or the other way round: what is drawn, filled or bounded
+	 * is the same, if not where along it something is.
+	 */
+	[SAME_AS](other: unknown): boolean {
+		if (!(other instanceof PathValue)) return false
+		const ours = (this.path as unknown as { curves: readonly (Curve & { closed: boolean })[] }).curves
+		const theirs = (other.path as unknown as { curves: readonly (Curve & { closed: boolean })[] }).curves
+		const corners = (curve: Curve & { closed: boolean }): readonly Vec[] | null =>
+			curve.closed && curve.vertices.every(({ command }) => command === 'L') ? curve.vertices.map(({ point }) => point as unknown as Vec) : null
+		return (
+			ours.length === theirs.length &&
+			ours.every((curve, i) => {
+				const [a, b] = [corners(curve), corners(theirs[i]!)]
+				return a !== null && b !== null && sameCycle(a, b)
+			})
+		)
+	}
+}
+
+/** Whether two rings of places go round the same, from any of them, either way. */
+function sameCycle(a: readonly Vec[], b: readonly Vec[]): boolean {
+	const n = a.length
+	if (n !== b.length) return false
+	const at = (i: number) => ((i % n) + n) % n
+	for (let start = 0; start < n; start++) {
+		for (const way of [1, -1]) {
+			if (a.every(([x, y], i) => b[at(start + way * i)]![0] === x && b[at(start + way * i)]![1] === y)) return true
+		}
+	}
+	return false
 }
 
 /** A path and how it is drawn, which a path itself has nothing to say about. */
@@ -1375,6 +1419,12 @@ const combining = (
 		rest
 	)
 
+/** Paths as one, side by side, with nothing of one taken from or added to another: its next rung is its data. */
+const makeCompound = withExpansion(
+	combining(paths => merge(paths), ['a', 'b'], 'others'),
+	(args, { value }) =>
+		args.some(arg => arg === undefined) ? null : callOf('d', [lit(toD(merge(args.map(arg => pathOf(value(arg!))))))])
+)
 const makeUnite = combining(unite, ['a', 'b'], 'others')
 const makeSubtract = combining(([subject, ...tools]) => subtract(subject!, tools), ['subject', 'tool'], 'tools')
 const makeIntersect = combining(intersect, ['a', 'b'], 'others')
@@ -1384,6 +1434,17 @@ const makeBounds = makeTypedFn(
 	[pathType],
 	rectType,
 	value => {
+		// Text is around its lines, as far as each goes on and as tall as its font is, whatever of
+		// that its letters fill: the same for an x as for a g.
+		const lines = value instanceof TextValue ? value.glyphs : null
+		if (lines !== null && lines.lines.length > 0) {
+			const [x, y] = (value as TextValue).origin
+			const left = Math.min(...lines.lines.map(line => line.x))
+			const right = Math.max(...lines.lines.map(line => line.x + line.width))
+			const top = lines.lines[0]!.y - lines.ascent
+			const bottom = lines.lines.at(-1)!.y + lines.descent
+			return new RectValue([x + left, y + top], [right - left, bottom - top])
+		}
 		const [[left, top], [right, bottom]] = bounds(pathOf(value))
 		// A path with nothing on it has no bounds to speak of, and is nowhere.
 		if (!Number.isFinite(left)) return new RectValue([0, 0], [0, 0])
@@ -1443,6 +1504,35 @@ const makeLineFromPoints = makeTypedFn(
 	lineType,
 	(from, to) => [from as Vec, sub(to as Vec, from as Vec)],
 	['from', 'to']
+)
+/**
+ * Which of `a` and `b` a circle through both touches `tangent` at: the one on it, or the nearer, and
+ * the other, which it goes through.
+ */
+const touchingFirst = (a: Vec, b: Vec, [through, direction]: StraightLine): [Vec, Vec] => {
+	const length = Math.hypot(direction[0], direction[1])
+	const away = ([x, y]: Vec): number =>
+		length === 0 ? 0 : Math.abs((x - through[0]) * direction[1] - (y - through[1]) * direction[0]) / length
+	return away(a) <= away(b) ? [a, b] : [b, a]
+}
+/** The circle through `a` and `b` that touches `tangent` at one of them, as pave and geome say. */
+const makeCircleTangent = withExpansion(
+	makeTypedFn(
+		[point, point, lineType],
+		pathType,
+		(a, b, tangent) => {
+			const [at, other] = touchingFirst(a as Vec, b as Vec, tangent as StraightLine)
+			return new PathValue(circleFromPointsTangent(at, (tangent as StraightLine)[1], other))
+		},
+		['a', 'b', 'tangent']
+	),
+	([a, b, tangent], { value }) => {
+		if (a === undefined || b === undefined || tangent === undefined) return null
+		const line = value(tangent) as StraightLine
+		const [at, other] = touchingFirst(value(a) as Vec, value(b) as Vec, line)
+		const found = Circle.fromPointsAndTangent(at, line[1], other)
+		return found === null ? null : asCircle({ center: found.center as Vec, radius: found.radius })
+	}
 )
 const makeLineAt = withOptional(
 	makeTypedFn(
@@ -1573,7 +1663,7 @@ withMembers(vec2, {
 	),
 	lerp: withDoc(makeLerp, 'The place `ratio` of the way from `a` to `b`: past `b` above 1, and back past `a` below 0.', 'Lerp'),
 	midpoint: withDoc(makeMidpoint, 'The place halfway from `a` to `b`.', 'Midpoint'),
-	nudge: withDoc(makeNudge, 'A `point` moved `by` this much, as a place of its own.', 'Nudge'),
+	offset: withDoc(makePointOffset, 'The `point` moved `by` this much, which keeps that far from it as either moves.', 'Offset'),
 	reflect: withDoc(makeReflectPoint, 'The `point` across `line`: its mirror image.', 'Reflect'),
 })
 
@@ -1859,6 +1949,227 @@ const makeQr = withOptional(
 	),
 	['level', 'anchors']
 )
+/**
+ * Text as it is set: a path, as its outlines, which whatever takes a path reads it as, and
+ * still the text it was set from, with its glyphs, for what goes by the character.
+ */
+export class TextValue extends PathValue {
+	constructor(
+		path: Path,
+		/** The glyphs of the line, from its origin, or null if there was no font to set it in. */
+		readonly glyphs: Glyphs | null,
+		readonly origin: Vec,
+		readonly text: string,
+		readonly size: number,
+		readonly font: string,
+		readonly letterSpacing: number,
+		/** What is added before single characters: where each is in the text, and how much, in thousandths of an em. */
+		readonly kerning: readonly Kern[] = []
+	) {
+		super(path)
+	}
+
+	override [AS_SOURCE](): AST {
+		return callOf('text', [
+			toAst(this.origin, null),
+			lit(this.text),
+			lit(this.size),
+			lit(this.font),
+			lit(this.letterSpacing),
+			...(this.kerning.length === 0 ? [] : [toAst(this.kerning, null)]),
+		])
+	}
+}
+
+/** What is added before one character: where it is in the text, and how much, in thousandths of an em. */
+export type Kern = readonly [index: number, amount: number]
+
+/** Kerning as it is written, with nothing said twice and nothing said to be nothing, in the order of the text. */
+export const kerningWritten = (kerning: ReadonlyMap<number, number>): Kern[] =>
+	[...kerning].filter(([, amount]) => amount !== 0).sort(([a], [b]) => a - b)
+
+const kerningOf = (written: unknown): Map<number, number> =>
+	new Map(((written ?? []) as Kern[]).filter(pair => Array.isArray(pair) && pair.length >= 2).map(([index, amount]) => [index, amount]))
+
+export const isText = (value: unknown): value is TextValue => value instanceof TextValue
+
+/**
+ * What shows that text is selected or pointed at: the baseline of each of its lines, in place
+ * of the outline of every letter, which is too much to look at.
+ */
+export function baselinesOf({ glyphs, origin: [x, y] }: Pick<TextValue, 'glyphs' | 'origin'>): Path | null {
+	const lines = (glyphs?.lines ?? []).filter(({ width }) => width > 0)
+	if (lines.length === 0) return null
+	return merge(lines.map(each => line([x + each.x, y + each.y], [x + each.x + each.width, y + each.y])))
+}
+
+/** The name of a font, which is the one that comes with the app until another is said. */
+const fontType = withTypeMeta(
+	withDefault(stringType, DEFAULT_FONT),
+	new RecordAST([
+		['name', lit('font')],
+		['icon', lit('ph:text-aa')],
+		// Picked from the fonts there are, which the app lists.
+		['choicesFrom', lit('fonts')],
+	])
+)
+
+/** The outlines of text as set, moved to where it is set from. */
+const outlinesOf = (glyphs: Glyphs, [x, y]: Vec): Path => {
+	const outlines = toPath(glyphs)
+	return outlines.curves.length === 0 ? empty : transform(outlines as unknown as Path, [1, 0, 0, 1, x, y])
+}
+
+/** The line of `text` as it is set, or null while there is no font to set it in. */
+function lineOf(
+	text: string,
+	size: number,
+	name: string,
+	letterSpacing: number,
+	kerning: ReadonlyMap<number, number> = new Map()
+): Glyphs | null {
+	// A font that is yet to come, or not to be had, leaves the one that comes with the app,
+	// and without that either there is nothing to set it in yet.
+	const font = fontNamed(name) ?? fontNamed(DEFAULT_FONT)
+	return font === undefined ? null : layout(text, { font, fontSize: size, letterSpacing, kerning })
+}
+
+/** What is added before single characters of text: where each is in it, and how much, in thousandths of an em. */
+const kerningType = withDefault(makeTupleType([], makeTupleType([number, number])), [])
+
+const makeText = withOptional(
+	makeTypedFn(
+		[point, withDefault(stringType, 'Text'), withDefault(sideType, 48), fontType, numberOf(0), kerningType],
+		pathType,
+		(origin, text, size, name, letterSpacing, kerning) => {
+			const kerned = kerningOf(kerning)
+			const written = [origin as Vec, String(text ?? ''), size as number, name as string, letterSpacing as number, kerningWritten(kerned)] as const
+			const glyphs = lineOf(written[1], written[2], written[3], written[4], kerned)
+			if (glyphs === null) return new TextValue(empty, null, ...written)
+			const [x, y] = origin as Vec
+			const outlines = toPath(glyphs)
+			return new TextValue(
+				outlines.curves.length === 0 ? empty : transform(outlines as unknown as Path, [1, 0, 0, 1, x, y]),
+				glyphs,
+				...written
+			)
+		},
+		['origin', 'text', 'size', 'font', 'letterSpacing', 'kerning']
+	),
+	['font', 'letterSpacing', 'kerning']
+)
+/** Text set in a box, which is the inside of a path: its lines break to stay in it. */
+export class TextBoxValue extends TextValue {
+	constructor(
+		path: Path,
+		glyphs: Glyphs | null,
+		readonly outline: unknown,
+		origin: Vec,
+		text: string,
+		size: number,
+		font: string,
+		letterSpacing: number,
+		kerning: readonly Kern[] = []
+	) {
+		super(path, glyphs, origin, text, size, font, letterSpacing, kerning)
+	}
+
+	override [AS_SOURCE](): AST {
+		return callOf('textBox', [
+			toAst(this.outline, null),
+			lit(this.text),
+			lit(this.size),
+			lit(this.font),
+			lit(this.letterSpacing),
+			...(this.kerning.length === 0 ? [] : [toAst(this.kerning, null)]),
+		])
+	}
+}
+
+/** How finely an outline is taken for straight, to find where the lines of text in it can go. */
+const BOX_TOLERANCE = 0.25
+
+/**
+ * Where a line can go inside `outline`, for a line from `top` to `bottom`: the widest stretch
+ * that is inside all the way down it, going by where a level line crosses the outline an odd
+ * number of times.
+ */
+function roomIn(loops: readonly (readonly Vec[])[], top: number, bottom: number): Room | null {
+	/** The stretches of a level line at `y` that are inside. */
+	const insideAt = (y: number): [number, number][] => {
+		const crossings: number[] = []
+		for (const loop of loops) {
+			for (const [i, [x1, y1]] of loop.entries()) {
+				const [x2, y2] = loop[(i + 1) % loop.length]!
+				if (y1 <= y !== y2 <= y) crossings.push(x1 + ((y - y1) * (x2 - x1)) / (y2 - y1))
+			}
+		}
+		crossings.sort((a, b) => a - b)
+		const stretches: [number, number][] = []
+		for (let i = 0; i + 1 < crossings.length; i += 2) stretches.push([crossings[i]!, crossings[i + 1]!])
+		return stretches
+	}
+	// Inside at each of a few levels down the line, which is as good as all the way for an outline
+	// that does not turn within the height of a line.
+	const LEVELS = 5
+	let common = insideAt(top)
+	for (let i = 1; i < LEVELS; i++) {
+		const next = insideAt(top + ((bottom - top) * i) / (LEVELS - 1))
+		common = common.flatMap(([a, b]) =>
+			next.flatMap(([c, d]): [number, number][] => (Math.max(a, c) < Math.min(b, d) ? [[Math.max(a, c), Math.min(b, d)]] : []))
+		)
+	}
+	const [widest] = common.sort(([a, b], [c, d]) => d - c - (b - a))
+	return widest === undefined ? null : { x: widest[0], width: widest[1] - widest[0] }
+}
+
+/** The text of a box as it is set, from the top of what is around the outline, or null while there is no font. */
+function boxLinesOf(
+	outline: Path,
+	text: string,
+	size: number,
+	name: string,
+	letterSpacing: number,
+	kerning: ReadonlyMap<number, number> = new Map()
+): { glyphs: Glyphs; top: number } | null {
+	const font = fontNamed(name) ?? fontNamed(DEFAULT_FONT)
+	if (font === undefined || !(size > 0)) return null
+	const [[, top], [, bottom]] = bounds(outline)
+	if (!Number.isFinite(top)) return null
+	const loops = (flatten(outline, BOX_TOLERANCE) as unknown as { curves: { vertices: { point: Vec }[]; closed: boolean }[] }).curves
+		.filter(({ closed, vertices }) => closed && vertices.length > 2)
+		.map(({ vertices }) => vertices.map(({ point }) => point))
+	const glyphs = layoutIn(
+		text,
+		{ font, fontSize: size, letterSpacing, kerning },
+		(from, to) => roomIn(loops, top + from, top + to),
+		bottom - top
+	)
+	return { glyphs, top }
+}
+
+const makeTextBox = withOptional(
+	makeTypedFn(
+		[pathType, withDefault(stringType, 'Text'), withDefault(sideType, 24), fontType, numberOf(0), kerningType],
+		pathType,
+		(outline, text, size, name, letterSpacing, kerning) => {
+			const kerned = kerningOf(kerning)
+			const written = [String(text ?? ''), size as number, name as string, letterSpacing as number, kerningWritten(kerned)] as const
+			const set = boxLinesOf(pathOf(outline), written[0], written[1], written[2], written[3], kerned)
+			if (set === null) return new TextBoxValue(empty, null, outline, [0, 0], ...written)
+			const outlines = toPath(set.glyphs)
+			return new TextBoxValue(
+				outlines.curves.length === 0 ? empty : transform(outlines as unknown as Path, [1, 0, 0, 1, 0, set.top]),
+				set.glyphs,
+				outline,
+				[0, set.top],
+				...written
+			)
+		},
+		['outline', 'text', 'size', 'font', 'letterSpacing', 'kerning']
+	),
+	['font', 'letterSpacing', 'kerning']
+)
 const makePixelate = withInitial(
 	withOptional(
 		makeTypedFn(
@@ -2075,13 +2386,33 @@ const makeSubdivide = makeTypedFn(
 	(path, division) => new PathValue(subdivide(pathOf(path), division as number)),
 	['path', 'division']
 )
-const makeFlatten = makeTypedFn(
-	[pathType, withDefault(number, 1)],
-	pathType,
-	(path, tolerance) => new PathValue(flatten(pathOf(path), tolerance as number)),
-	['path', 'tolerance']
+const makeFlatten = withExpansion(
+	makeTypedFn(
+		[pathType, withDefault(number, 1)],
+		pathType,
+		(path, tolerance) => new PathValue(flatten(pathOf(path), tolerance as number)),
+		['path', 'tolerance']
+	),
+	// The straight lines it comes to, through their points: a polygon, where it goes back to where it
+	// began. A path of more than one curve is no one of them.
+	([path, tolerance], { value }) => {
+		if (path === undefined) return null
+		const flat = flatten(pathOf(value(path)), tolerance === undefined ? 1 : (value(tolerance) as number))
+		const [curve, ...others] = flat.curves
+		if (curve === undefined || others.length > 0 || curve.vertices.length < 2) return null
+		const exact = (n: number) => Math.round(n * 1000) / 1000
+		const points = curve.vertices.map(({ point }) => toAst([exact(point[0]), exact(point[1])], null))
+		return callOf(curve.closed ? 'polygon' : 'polyline', points)
+	}
 )
 const makeReverse = makeTypedFn([pathType], pathType, path => new PathValue(reverse(pathOf(path))), ['path'])
+/** As few points as come within `tolerance` of it, with curves between them. */
+const makeSimplify = makeTypedFn(
+	[pathType, withDefault(number, 1)],
+	pathType,
+	(path, tolerance) => new PathValue(simplify(pathOf(path), { tolerance: Math.max(tolerance as number, 1e-3) })),
+	['path', 'tolerance']
+)
 /** How far along a path a place on it is, from 0 at its start to 1 at its end, by length. */
 const unitOf = (path: Path, at: Vec): number => {
 	const total = pathLength(path)
@@ -2240,6 +2571,8 @@ const merged = (paths: readonly Path[]): PathValue =>
  * which a path goes straight in and out of, or one with handles, which it curves toward.
  * A handle not said is none, so a curve on one side only is said by one handle.
  */
+/** How far to the side of its anchor a handle starts. */
+const HANDLE_START = 100
 const anchorWithHandles = withTypeMeta(
 	makeRecordType(
 		new Map([
@@ -2251,8 +2584,19 @@ const anchorWithHandles = withTypeMeta(
 	),
 	new RecordAST([['name', lit('handles')]])
 )
+// A handle starts as far to one side of its anchor as the other starts to the other side.
+withFieldStarts(anchorWithHandles, anchor => {
+	const at = pointOf((anchor as { at?: unknown } | null)?.at)
+	return at === null ? {} : { in: [at[0] - HANDLE_START, at[1]], out: [at[0] + HANDLE_START, at[1]] }
+})
 const anchorType = makeUnionType([point, anchorWithHandles])
-const anchorsType = makeTupleType([], anchorType)
+// An anchor put among them starts halfway between where those it goes between are.
+const anchorsType = withInsertedStart(makeTupleType([], anchorType), (anchors, at) =>
+	halfwayBetween(
+		anchors.map(anchor => partsOfAnchor(anchor).at),
+		at
+	)
+)
 
 /** An anchor as its place and handles, whichever way it is written. */
 export interface AnchorParts {
@@ -2266,19 +2610,22 @@ export const partsOfAnchor = (anchor: unknown): AnchorParts =>
 
 const placeInD = ([x, y]: Vec): string => `${Number(x.toFixed(4))},${Number(y.toFixed(4))}`
 
-/** An SVG path's data, through `anchors` in turn, and back to the first if `closed`. */
-export function dOfAnchorValues(anchors: readonly unknown[], closed: boolean): string {
+/**
+ * An SVG path's data, through `anchors` in turn, and back to the first if `closed`: each place as
+ * `place` writes it, which is to be read, unless it is for what the path is.
+ */
+export function dOfAnchorValues(anchors: readonly unknown[], closed: boolean, place = placeInD): string {
 	const all = anchors.map(partsOfAnchor)
 	const [first] = all
 	if (first === undefined) return ''
 	const stops = closed ? [...all.slice(1), first] : all.slice(1)
 	let from = first
-	const parts = [`M ${placeInD(first.at)}`]
+	const parts = [`M ${place(first.at)}`]
 	for (const to of stops) {
 		parts.push(
 			from.out === undefined && to.in === undefined
-				? `L ${placeInD(to.at)}`
-				: `C ${placeInD(from.out ?? from.at)} ${placeInD(to.in ?? to.at)} ${placeInD(to.at)}`
+				? `L ${place(to.at)}`
+				: `C ${place(from.out ?? from.at)} ${place(to.in ?? to.at)} ${place(to.at)}`
 		)
 		from = to
 	}
@@ -2287,7 +2634,8 @@ export function dOfAnchorValues(anchors: readonly unknown[], closed: boolean): s
 }
 
 const pathOfAnchors = (anchors: readonly unknown[], closed: boolean): PathValue => {
-	const d = dOfAnchorValues(anchors, closed)
+	// As exactly as they are, as what the path is is not to be read.
+	const d = dOfAnchorValues(anchors, closed, ([x, y]) => `${x},${y}`)
 	return d === '' ? new PathValue(empty) : new PathValue(fromD(d))
 }
 
@@ -2307,6 +2655,119 @@ const makeAnchors = withExpansion(
 			? null
 			: callOf('d', [lit(dOfAnchorValues(value(anchors) as unknown[], closed === undefined ? false : value(closed) === true))])
 )
+
+// -----------------------------------------------------------------------------
+// One rung up: what a call could be written as, each that comes to the same, which the language
+// checks. Each is said by the function that is called, as what it expands to is.
+// -----------------------------------------------------------------------------
+
+/** The two numbers of a point a value is, if it is one. */
+const pointOf = (value: unknown): Vec | null =>
+	Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number') ? (value as unknown as Vec) : null
+
+/**
+ * A place put among those a path goes through starts halfway between those it is put between, and
+ * one put at the end halfway back to the first, as a polygon goes round to it.
+ */
+const halfwayBetween = (places: readonly unknown[], at: number): unknown => {
+	const [before, after] = [pointOf(places.at((at - 1) % places.length)), pointOf(places[at % places.length])]
+	return before === null || after === null ? undefined : [(before[0] + after[0]) / 2, (before[1] + after[1]) / 2]
+}
+withInsertedStart(makePolygon, halfwayBetween)
+withInsertedStart(makePolyline, halfwayBetween)
+
+/**
+ * Four places that are the corners of a box that goes neither way round, in turn from any of them
+ * and either way: a rect, from the one top left, as written there if it is.
+ */
+withAbstraction(makePolygon, (points, { value }) => {
+	if (points.length !== 4 || points.some(point => point === undefined)) return []
+	const corners = points.map(point => pointOf(value(point!)))
+	if (corners.some(corner => corner === null)) return []
+	const at = corners as Vec[]
+	// Each goes to the next straight across or straight down, by turns.
+	const alongSides = at.every((p, i) => {
+		const [q, r] = [at[(i + 1) % 4]!, at[(i + 2) % 4]!]
+		const across = p[1] === q[1] && p[0] !== q[0]
+		const down = p[0] === q[0] && p[1] !== q[1]
+		return (across && q[0] === r[0] && q[1] !== r[1]) || (down && q[1] === r[1] && q[0] !== r[0])
+	})
+	if (!alongSides) return []
+	const [left, top] = [Math.min(...at.map(([x]) => x)), Math.min(...at.map(([, y]) => y))]
+	const [right, bottom] = [Math.max(...at.map(([x]) => x)), Math.max(...at.map(([, y]) => y))]
+	const topLeft = at.findIndex(([x, y]) => x === left && y === top)
+	return [callOf('rect', [points[topLeft]!, toAst([right - left, bottom - top], null)])]
+})
+
+/** As wide as it is high: what says how wide, if it says both as one, or else the number. */
+withAbstraction(makeRect, ([origin, size], { value }) => {
+	const extent = size === undefined ? null : pointOf(value(size))
+	if (origin === undefined || size === undefined || extent === null || extent[0] !== extent[1]) return []
+	const written = size.kind === 'meta' ? size.expr : size
+	const both = written.kind === 'vec' && written.elements.length === 2 && print(written.elements[0]!) === print(written.elements[1]!)
+	return [callOf('square', [origin, both ? written.elements[0]! : lit(extent[0])])]
+})
+
+/** As far each way, and so as it is however it is turned. */
+withAbstraction(makeEllipse, ([center, radius, angle], { value }) => {
+	const radii = radius === undefined ? null : pointOf(value(radius))
+	if (center === undefined || radius === undefined || radii === null || radii[0] !== radii[1]) return []
+	if (angle !== undefined && value(angle) !== 0) return []
+	const written = radius.kind === 'meta' ? radius.expr : radius
+	const both = written.kind === 'vec' && written.elements.length === 2 && print(written.elements[0]!) === print(written.elements[1]!)
+	return [callOf('circle', [center, both ? written.elements[0]! : lit(radii[0])])]
+})
+
+/** Through three places on it, a quarter apart, by the two ends of a diameter across it, or touching a line. */
+withAbstraction(makeCircle, ([center, radius], { value }) => {
+	const at = center === undefined ? null : pointOf(value(center))
+	const r = radius === undefined ? null : value(radius)
+	if (at === null || typeof r !== 'number' || r <= 0) return []
+	const [x, y] = at
+	const place = (p: Vec) => toAst(p, null)
+	return [
+		callOf('circleThrough', [place([x + r, y]), place([x, y + r]), place([x - r, y])]),
+		callOf('circleFromDiameter', [place([x - r, y]), place([x + r, y])]),
+		// Touching what goes across its top, there, and through its bottom.
+		callOf('circleTangent', [place([x, y - r]), place([x, y + r]), toAst([[x, y - r], [1, 0]], null)]),
+	]
+})
+
+/**
+ * Each run of data as anchors with their handles, which can be worked on, and as a polyline or a
+ * polygon where it is only straight lines: several, as a compound path of them. Not for an arc,
+ * which anchors could only come near.
+ */
+withAbstraction(makeD, ([data], { value }) => {
+	const d = data === undefined ? null : value(data)
+	if (typeof d !== 'string') return []
+	const { curves } = fromD(d) as unknown as { curves: readonly (Curve & { closed: boolean })[] }
+	if (curves.length === 0 || curves.some(({ vertices }) => vertices.length < 2)) return []
+	const runs = curves.map(upOfCurve)
+	const whole = (calls: readonly (AST | null)[]): AST | null =>
+		calls.some(call => call === null) ? null : calls.length === 1 ? calls[0]! : callOf('compound', calls as AST[])
+	return [whole(runs.map(run => run.anchors)), whole(runs.map(run => run.straight))].filter((call): call is AST => call !== null)
+})
+
+/** A run of a path as anchors, and as a polyline or a polygon if it is only straight lines: null for what it cannot be. */
+function upOfCurve({ vertices, closed }: Curve & { closed: boolean }): { anchors: AST | null; straight: AST | null } {
+	// The first says how the path comes back to it, which only a closed one does.
+	if (vertices.slice(closed ? 0 : 1).some(({ command }) => command !== 'L' && command !== 'C')) return { anchors: null, straight: null }
+	const into = (i: number) => (vertices[i]!.command === 'C' ? (vertices[i]!.args as unknown as [Vec, Vec]) : null)
+	const anchors = vertices.map(({ point }, i) => {
+		const last = i === vertices.length - 1
+		const coming = i > 0 || closed ? into(i) : null
+		const going = !last ? into(i + 1) : closed ? into(0) : null
+		const handles = { ...(coming ? { in: coming[1] } : {}), ...(going ? { out: going[0] } : {}) }
+		return Object.keys(handles).length === 0 ? (point as unknown as Vec) : { at: point as unknown as Vec, ...handles }
+	})
+	// Only straight lines, from one place to the next, as a polyline goes, or a polygon goes round.
+	const straight = vertices.slice(closed ? 0 : 1).every(({ command }) => command === 'L')
+	return {
+		anchors: callOf('anchors', [toAst(anchors, null), ...(closed ? [lit(true)] : [])]),
+		straight: straight ? callOf(closed ? 'polygon' : 'polyline', vertices.map(({ point }) => toAst(point, null))) : null,
+	}
+}
 
 const makeDubinsChain = makeTypedFn(
 	[dubinsStopsType, numberOf(20)],
@@ -2384,6 +2845,7 @@ withMembers(pathType, {
 	dash: withDoc(makeDash, 'The parts of `path` that a line with this `pattern` of dashes and gaps would draw.', 'Dash'),
 	subdivide: withDoc(makeSubdivide, 'The same `path`, with each segment made into `division` of them.', 'Subdivide'),
 	flatten: withDoc(makeFlatten, 'The `path` in straight lines, as close to it as `tolerance`.', 'Flatten'),
+	simplify: withDoc(makeSimplify, 'The `path` with as few points as keep it within `tolerance` of where it was.', 'Simplify'),
 	reverse: withDoc(makeReverse, 'The same `path`, going the other way.', 'Reverse'),
 	trim: withDoc(makeTrim, 'The part of `path` from `start` to `end` of the way along it, by length. On a closed path, from past `end` goes round past its start.', 'Trim'),
 	close: withDoc(makeClose, 'The same `path`, with each of its curves that is open closed by a straight line from its last point back to its first.', 'Close'),
@@ -2391,6 +2853,7 @@ withMembers(pathType, {
 	shadow: withDoc(makeShadow, 'What `path` passes over, going as far as `by`, as a shadow from a far off light.', 'Shadow'),
 	shadowFrom: withDoc(makeShadowFrom, 'The shadow of `path` from a `light` at a place, reaching `scale` times as far from it.', 'Shadow from a Light'),
 	ray: withDoc(makeRay, 'A line `from` a place `through` another, as far as where it first hits `path`.', 'Ray'),
+	compound: withDoc(makeCompound, 'All of them as one path, side by side, with none of them changed: where they overlap, they go on overlapping.', 'Compound Path'),
 	unite: withDoc(makeUnite, 'What is inside of any of them.', 'Unite'),
 	subtract: withDoc(makeSubtract, 'What is inside of `subject`, and not inside of `tool` or any of `tools`.', 'Subtract'),
 	intersect: withDoc(makeIntersect, 'What is inside of all of them.', 'Intersect'),
@@ -2403,11 +2866,18 @@ withMembers(pathType, {
 	circle: withDoc(makeCircle, 'A circle around `center`, as far out as `radius`.', 'Circle'),
 	circleFromDiameter: withDoc(makeCircleFromDiameter, 'The circle with `a` and `b` at either end of a line through its center.', 'Circle from Diameter'),
 	circleThrough: withDoc(makeCircleThrough, 'The circle through `a`, `b` and `c`.', 'Circle through Points'),
+	circleTangent: withDoc(
+		makeCircleTangent,
+		'The circle through `a` and `b` that touches `tangent` at whichever of them is on it, or nearer it. A line between them, for both on it.',
+		'Circle by Points and a Tangent'
+	),
 	ellipseFromFoci: withDoc(makeEllipseFromFoci, 'An ellipse around `focus1` and `focus2`, going `through` a point, which says how large it is, as an ellipse is where the distances to its foci come to the same.', 'Ellipse from Foci'),
 	ellipse: withDoc(makeEllipse, 'An ellipse around `center`, with a `radius` along each of its axes, turned by `angle`, in degrees.', 'Ellipse'),
 	rect: withDoc(makeRect, 'A rectangle from its `origin`, of this `size`.', 'Rectangle'),
 	square: withDoc(makeSquare, 'A square from its `origin`, with sides of this `size`.', 'Square'),
 	qr: withDoc(makeQr, 'The QR code of `text`, from its `origin`, this `size` across.', 'QR Code'),
+	text: withDoc(makeText, 'The outlines of `text`, set from `origin` on its baseline, at this `size`, in `font`, with `letterSpacing` after each character. `kerning` adds before single characters: where each is in the text, and how much, in thousandths of an em.', 'Text'),
+	textBox: withDoc(makeTextBox, 'The outlines of `text` set inside `outline`, at this `size`, in `font`: its lines break to stay inside, and what there is no room for is left out. `kerning` adds before single characters: where each is in the text, and how much, in thousandths of an em.', 'Text Box'),
 	line: withDoc(makeLine, 'A straight line from `start` to `end`.', 'Line'),
 	polyline: withDoc(makePolyline, 'Straight lines through each of the points, in turn.', 'Polyline'),
 	polygon: withDoc(makePolygon, 'Straight lines through each of the points, and back.', 'Polygon'),
@@ -2611,6 +3081,24 @@ export interface Grip {
 	readonly marks?: readonly DimensionMark[]
 	/** What it says to the box that goes around whatever is selected. Nothing if it cannot. */
 	readonly box?: BoxAnswer
+	/** The text it is the outlines of, if it is that, for it to be typed into where it is. */
+	readonly text?: TextGrip
+}
+
+/** Text as a canvas has to know it to type into it. */
+export interface TextGrip {
+	readonly value: string
+	/** Where its line starts, on its baseline. */
+	readonly origin: Vec
+	readonly size: number
+	/** The line as set, from its origin, or null while there is no font to set it in. */
+	readonly glyphs: Glyphs | null
+	/** What is added before single characters of it, by where each is in the text, in thousandths of an em. */
+	readonly kerning: ReadonlyMap<number, number>
+	/** What has to change, for it to say `text`. */
+	set(text: string): readonly Change[]
+	/** What has to change, for it to be the outlines of its letters as a path, and text no more. */
+	expand(): readonly Change[]
 }
 
 /**
@@ -2720,6 +3208,15 @@ export const under = (arg: number, grip: Grip): Grip => {
 		guides: grip.guides,
 		...(grip.sources === undefined ? {} : { sources: grip.sources }),
 		within: grip.within === undefined ? `arg${arg}` : `arg${arg}/${grip.within}`,
+		...(grip.text === undefined
+			? {}
+			: {
+					text: {
+						...grip.text,
+						set: (text: string) => lower(grip.text!.set(text)),
+						expand: () => lower(grip.text!.expand()),
+					},
+				}),
 		...(grip.snaps === undefined ? {} : { snaps: grip.snaps }),
 		...(grip.marks === undefined
 			? {}
@@ -3666,6 +4163,15 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 		},
 	],
 	[
+		makeCircleTangent,
+		(args, inner) => {
+			// Where it goes through, and the tangent as it is taken hold of, if it is.
+			const points = pointsGrip([args[0] as Vec, args[1] as Vec])
+			const tangent = inner(2)
+			return tangent === null ? points : { ...points, handles: [...points.handles, ...tangent.handles], guides: [...points.guides, ...tangent.guides] }
+		},
+	],
+	[
 		makeCircleThrough,
 		args => {
 			const [a, b, c] = args as [Vec, Vec, Vec]
@@ -4562,8 +5068,8 @@ makers.set(makeOffset, outFromPath(1, path => offset(path, 1)))
 makers.set(makeOffsetStroke, outFromPath(1 / 2, () => null))
 
 makers.set(makeBlend, ([a, b, ratio], inner) => {
-	const from = middleOf((a as PathValue).path)
-	const to = middleOf((b as PathValue).path)
+	const from = middleOf(pathOf(a))
+	const to = middleOf(pathOf(b))
 	const t = ratio as number
 	const along = sub(to, from)
 	const length = along[0] * along[0] + along[1] * along[1]
@@ -4595,6 +5101,107 @@ makers.set(makeBlend, ([a, b, ratio], inner) => {
 
 // A QR code is taken hold of as the square it fills.
 makers.set(makeQr, makers.get(makeSquare)!)
+// A box of text is taken by its outline, which is shown, as the text is all that is drawn of it.
+makers.set(makeTextBox, ([outline, text, size, name, spacing, kerning], inner) => {
+	const shape = inner(0) ?? NO_GRIP
+	const value = String(text ?? '')
+	const kerned = kerningOf(kerning)
+	const set = boxLinesOf(pathOf(outline), value, size as number, name as string, (spacing as number) ?? 0, kerned)
+	return {
+		...shape,
+		sources: [pathOf(outline)],
+		text: {
+			value,
+			origin: [0, set?.top ?? 0],
+			size: size as number,
+			glyphs: set?.glyphs ?? null,
+			kerning: kerned,
+			set: next => [change(1, next)],
+			expand: () => [{ route: [], value: new PathValue(set ? outlinesOf(set.glyphs, [0, set.top]) : empty) }],
+		},
+	}
+})
+
+// Text is taken by where it starts, on its baseline. Its size is pulled up from there, as far as
+// its capitals reach, and what is between its characters from the end of the line.
+makers.set(makeText, ([origin, text, size, name, spacing, kerning]) => {
+	const at = origin as Vec
+	const fontSize = size as number
+	const letterSpacing = (spacing as number) ?? 0
+	const move = (delta: Vec): Change[] => [change(0, add(at, delta))]
+	const taken: Handle = { kind: 'translate', name: 'origin', place: 0, at, to: to => [change(0, to)] }
+	const kerned = kerningOf(kerning)
+	const set = lineOf(String(text ?? ''), fontSize, name as string, letterSpacing, kerned)
+	const font = set?.glyphs[0]?.font
+	const typed: TextGrip = {
+		value: String(text ?? ''),
+		origin: at,
+		size: fontSize,
+		glyphs: set,
+		kerning: kerned,
+		set: next => [change(1, next)],
+		expand: () => [{ route: [], value: new PathValue(set ? outlinesOf(set, at) : empty) }],
+	}
+	if (!set || !font || fontSize <= 0) {
+		return { marks: pointMarks([0], at), handles: [taken], guides: [], move, text: typed }
+	}
+
+	const scale = fontSize / font.unitsPerEm
+	const end: Vec = [at[0] + set.width, at[1]]
+	const level = (name: string, up: number) => ({
+		from: [at[0], at[1] - up] as Vec,
+		to: [end[0], at[1] - up] as Vec,
+		name,
+	})
+	const capHeight = font.capHeight * scale
+	const top: Vec = [at[0], at[1] - capHeight]
+	// As many as there are places for it to go: after each character, which a ligature is one of.
+	const gaps = new Set(set.glyphs.map(({ index }) => index)).size
+
+	return {
+		marks: [
+			...pointMarks([0], at, 'below'),
+			{ route: [2], at: top, side: 'left' },
+			...(letterSpacing === 0 ? [] : [{ route: [4], at: end, side: 'right' as const }]),
+		],
+		handles: [
+			taken,
+			{
+				kind: 'arrow',
+				name: 'size',
+				at: top,
+				angle: -90,
+				// The capitals reach to where it is pulled, whatever size that makes of it.
+				to: to => [change(2, Math.max(0, ((at[1] - to[1]) * fontSize) / capHeight))],
+			},
+			{
+				kind: 'arrow',
+				name: 'letter spacing',
+				at: end,
+				angle: 0,
+				fine: true,
+				to: to => (gaps === 0 ? [] : [change(4, letterSpacing + (to[0] - end[0]) / gaps)]),
+			},
+		],
+		// The baseline, and how far the line goes along it.
+		guides: [line(at, end)],
+		move,
+		text: typed,
+		snaps: {
+			points: [
+				{ at, name: 'origin' },
+				{ at: end, name: 'end' },
+			],
+			lines: [
+				{ ...level('baseline', 0), endless: true },
+				level('x-height', font.xHeight * scale),
+				level('cap height', capHeight),
+				level('ascender', font.ascender * scale),
+				level('descender', -font.descender * scale),
+			],
+		},
+	}
+})
 
 // What is around a path shows that path, however else it is taken hold of.
 const transformed = makers.get(makeTransformed)!
@@ -4747,12 +5354,23 @@ makers.set(makeLerp, ([from, to, ratio]) => {
 	}
 })
 // Where it has got to is what says how far, and it goes along with where it is from.
-makers.set(makeNudge, ([from, by]) => {
+// Either end takes the other along, as far apart as they are, and with OPT, the far one says how far.
+makers.set(makePointOffset, ([from, by]) => {
 	const [at, moved] = [from as Vec, by as Vec]
 	const tip = add(at, moved)
 	return {
 		guides: [line(at, tip)],
-		handles: [{ kind: 'translate', name: 'by', at: tip, linesUpWith: at, to: to => [change(1, sub(to, at))] }],
+		handles: [
+			{ ...pointHandle(0, at), linesUpWith: tip },
+			{
+				kind: 'translate',
+				name: 'offset',
+				place: 'self',
+				at: tip,
+				linesUpWith: at,
+				to: (to, _, how) => (how?.symmetric ? [change(1, sub(to, at))] : [change(0, sub(to, moved))]),
+			},
+		],
 		move: delta => [change(0, add(at, delta))],
 	}
 })
@@ -5031,7 +5649,7 @@ const aroundCenter = showingPath(([, center, radius]) => ({
 makers.set(makeTwirl, aroundCenter)
 makers.set(makeBulge, aroundCenter)
 
-for (const fn of [makeZigzag, makeDash, makeSubdivide, makeFlatten, makeReverse, makeClose]) {
+for (const fn of [makeZigzag, makeDash, makeSubdivide, makeFlatten, makeSimplify, makeReverse, makeClose]) {
 	makers.set(fn, showingPath())
 }
 // A wave is measured from a place, which the path would otherwise go through the wave from.
@@ -5157,7 +5775,7 @@ makers.set(makeReplicate, ([path, by], inner) => {
 
 // What is combined shows all that goes into it, and moves as one.
 const isAPath = (arg: unknown): boolean => arg instanceof PathValue || arg instanceof StyledValue
-for (const fn of [makeUnite, makeSubtract, makeIntersect, makeExclude, makeBlendSteps, makeConvexHull, makeRepeatAlong]) {
+for (const fn of [makeCompound, makeUnite, makeSubtract, makeIntersect, makeExclude, makeBlendSteps, makeConvexHull, makeRepeatAlong]) {
 	makers.set(fn, (args, inner) => {
 		const paths = args.filter(isAPath)
 		const shapes = paths.map((_, i) => inner(i))
@@ -5381,6 +5999,13 @@ const acrossAnswer: Asked = (args, inner) => {
  */
 export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>([
 	[makeLineFromPoints, ofPlaces],
+	// Scaled, it stays level or upright, and only the place it goes through moves.
+	...[makeLineHorizontal, makeLineVertical].map(
+		(make): [unknown, Asked] => [
+			make,
+			([through]) => ({ even: false, scaled: (x, y, about) => [change(0, scaledPlace(through as Vec, x, y, about))] }),
+		]
+	),
 	[
 		makeLineAt,
 		([through, angle]) => ({
@@ -5430,9 +6055,9 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 	[makeShadow, inProportion(makeShadow, { vectors: [1] })],
 	[makeShadowFrom, inProportion(makeShadowFrom, { places: [1] })],
 	[makeRay, inProportion(makeRay, { places: [1, 2] })],
-	...[makeSubdivide, makeFlatten, makeReverse, makeClose, makeTrim].map(fn => [fn, asItsPaths([0])] as const),
+	...[makeSubdivide, makeFlatten, makeSimplify, makeReverse, makeClose, makeTrim].map(fn => [fn, asItsPaths([0])] as const),
 	...[makeBlend, makeBlendSteps].map(fn => [fn, asItsPaths([0, 1])] as const),
-	...[makeUnite, makeSubtract, makeIntersect, makeExclude, makeConvexHull].map(fn => [fn, asItsPaths()] as const),
+	...[makeCompound, makeUnite, makeSubtract, makeIntersect, makeExclude, makeConvexHull].map(fn => [fn, asItsPaths()] as const),
 	[makeBounds, (_, inner) => answeredTogether([inner(0)?.box], { keepsAxes: false, turns: false })],
 	[
 		makeRepeatAlong,
@@ -5492,6 +6117,20 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 	[makeRoundRect, fromOrigin],
 	[makeSquare, centerAnd(1)],
 	[makeQr, centerAnd(1)],
+	[makeTextBox, inProportion(makeTextBox, { lengths: [2, 4], keepsAxes: true })],
+	// Text has one scale to go by, which is its size, and what is added between its characters
+	// goes by that too, if there is any.
+	[
+		makeText,
+		args => ({
+			even: true,
+			scaled: (x, y, about) => [
+				change(0, scaledPlace(args[0] as Vec, x, y, about)),
+				change(2, (args[2] as number) * x),
+				...(((args[4] as number) ?? 0) === 0 ? [] : [change(4, (args[4] as number) * x)]),
+			],
+		}),
+	],
 	[makeCircle, args => ({ ...centerAnd(1)(args), ...turningAround()(args), round: true })],
 	[makeEllipse, args => ({ ...alongAxes(args, (args[2] as number | undefined) ?? 0), ...turningAround(2)(args) })],
 	[makeSuperellipse, args => alongAxes(args, 0)],
@@ -5547,6 +6186,26 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 			scaled: (x, y, about) => args.map((at, i) => change(i, scaledPlace(at as Vec, x, y, about))),
 			turned: (degrees, about) => args.map((at, i) => change(i, turnedPlace(at as Vec, degrees, about))),
 		}),
+	],
+	// Its places, and the tangent going through one, which goes on going the way it did unless turned.
+	[
+		makeCircleTangent,
+		([a, b, tangent]) => {
+			const [through, direction] = tangent as StraightLine
+			return {
+				even: true,
+				scaled: (x, y, about) => [
+					change(0, scaledPlace(a as Vec, x, y, about)),
+					change(1, scaledPlace(b as Vec, x, y, about)),
+					change(2, [scaledPlace(through, x, y, about), direction]),
+				],
+				turned: (degrees, about) => [
+					change(0, turnedPlace(a as Vec, degrees, about)),
+					change(1, turnedPlace(b as Vec, degrees, about)),
+					change(2, [turnedPlace(through, degrees, about), turnedPlace(direction, degrees, [0, 0])]),
+				],
+			}
+		},
 	],
 	// Not round, as a circle around its center is: turning it turns the places it goes through.
 	...[makeCircleFromDiameter, makeCircleThrough].map(
