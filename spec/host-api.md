@@ -245,6 +245,14 @@ const pathType: TypeValue = {
 
 `typeFits` goes by it, so that a rect fits wherever a path is wanted, when the program is checked as when it runs. A value stays what it is: `^path r`, of a rect `r`, is `r`.
 
+### A type that narrows another
+
+`refinedType(name, base, meets, nearest?, default?)` is the values of `base` that `meets` is true of, as `(: T pred)` is. With `nearest`, a value of `base` that does not meet it comes to what `nearest` makes of it wherever the type is wanted, with no diagnostic, in place of the default. `intType` and `natType` are made so, and `nearestIn(type, value)` is what a value comes to as one of a type: itself, the nearest, or null for neither.
+
+```ts
+const sides = refinedType('sides', natType, n => n >= 3, n => Math.max(n, 3), 3)
+```
+
 ### Overloads
 
 `new OverloadValue([fn1, fn2])`, bound with `host`, dispatches to the first variant whose parameters fit the arguments. In Glisp, `(overload f g)`. Order the variants from most to least specific.

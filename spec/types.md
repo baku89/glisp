@@ -53,13 +53,15 @@ A type is a set of values, and a type fits another when all its values belong to
 
 `_` is one type with both readings. There is no separate top. `_` as the type of a value means **not known** rather than "anything", so it fits every slot. Only what is known to be wrong is reported, and a value of unknown type is still checked when it arrives at a typed slot at run time. `!` fits everything and nothing else fits it.
 
-A conversion that changes a value is never implicit.
+A conversion that changes a value is never implicit, but for one: a derived type can say which of its values is nearest to a value of the type it narrows, and that is what such a value comes to at a slot of it. See [Derived types](#derived-types).
 
 ## Built-in types
 
 | Type | Inhabitants |
 |---|---|
 | `number` | All numeric values (IEEE 754 double internally) |
+| `int` | The whole numbers. A `number` that is not one comes to the nearest that is |
+| `nat` | The whole numbers that are not below 0, as how many of something there are. A `number` comes to the nearest of them |
 | `string` | All strings |
 | `boolean` | `true`, `false` |
 | `unit` | `()` |
@@ -72,7 +74,7 @@ The top and bottom types are bound in the prelude under their syntactic names (`
 
 ### Naming convention
 
-Built-in primitive type names are **lowercase**: `number`, `string`, `boolean`, `unit`, `vector`. Host-imported types and user-defined types are conventionally **uppercase-initial**: `Date`, `URL`, `JoinType`, `Point`. The convention is not enforced (identifier syntax allows either case) but signals the type's origin at a glance.
+Built-in primitive type names are **lowercase**: `number`, `int`, `nat`, `string`, `boolean`, `unit`, `vector`. Host-imported types and user-defined types are conventionally **uppercase-initial**: `Date`, `URL`, `JoinType`, `Point`. The convention is not enforced (identifier syntax allows either case) but signals the type's origin at a glance.
 
 ## Type constructors
 
@@ -117,6 +119,21 @@ Percent = (: number min: 0 max: 100 suffix: "%")
 ```
 
 A `ColorCode` fits where a `string` is expected, but not the other way around.
+
+`nearest:` is a function from a value of `T` that does not meet a `pred` to the one of the type's own values that is nearest to it. At a slot of the type, such a value comes to that, with no diagnostic, in place of the default: the default is for what is not a `T` at all, or has nothing near it. It is not something said of the values, as the other keys are. `int` and `nat` are such types, so half of an odd number is still a whole number of sides.
+
+<!-- test -->
+```glisp
+Even = (: int #(== 0 (mod % 2)) nearest: #(* 2 (round (/ % 2))))
+
+^int 2.5                              ;; → 3
+^int "a"                              ;; → 0  (default, with a diagnostic)
+^nat -2.5                             ;; → 0
+((=> [n: int]: _ n) (/ (+ 2 3) 2))    ;; → 3
+^Even 3.2                             ;; → 4
+```
+
+A type that narrows one with a `nearest` brings a value into that one first, and then into itself: `^Even 3.2` is the whole number 3, and then 4. One that says no `nearest` of its own takes what that comes to if it meets its `pred`, and otherwise the default: `^(: int #(>= % 1) default: 1) 2.6` is 3, and of `-3` it is 1, with a diagnostic. An expression of the type `T` is not known to be wrong at a slot of a type with a `nearest`, so `(/ n 2)` goes where an `int` is wanted.
 
 When `^T v` is used to coerce, a value that does not fit `T` produces a diagnostic in addition to falling back to the default. This is the same surfacing rule typed function slots use: explicit `^T v` and implicit slot share the diagnostic boundary so type mismatches are never silent.
 
@@ -220,9 +237,10 @@ The rule:
 
 1. `t.fits(v)` succeeds → return `v` unchanged.
 2. `v` is `()` → return `t.default` silently (matches the typed-slot fallback in [Type interpretation at type slots](#type-interpretation-at-type-slots)).
-3. otherwise → return `t.default` and emit a diagnostic.
+3. `t` says which of its values is nearest to `v` → return that, silently (see [Derived types](#derived-types)).
+4. otherwise → return `t.default` and emit a diagnostic.
 
-The host's `coerceTo(t, v)` performs steps (1) and (3) without surfacing diagnostics.
+The host's `coerceTo(t, v)` performs steps (1), (3) and (4) without surfacing diagnostics.
 
 For non-fallback type tests (membership without consuming the default), pattern-match via `?`:
 
@@ -318,7 +336,7 @@ Default substitution happens in any of these situations:
 - **`()` arrives at a typed slot**: function parameter, record field declared with `:`, `^T v`, predicate of `if`, etc. The slot's `default` is used.
   - For required slots: a diagnostic is emitted at the substitution site.
   - A slot of a type that `()` fits, as `(| T unit)`, takes `()` as it is. This is what can be left out: `y?: T` is `y: (| T unit)`. Left out, it takes the default, which is `T`'s, silently. See [Left out](#left-out).
-- **Non-`()` type mismatch at a typed slot**: a diagnostic is emitted and the slot's `default` is used.
+- **Non-`()` type mismatch at a typed slot**: a diagnostic is emitted and the slot's `default` is used, unless the type has a value nearest to what arrived, which is used with no diagnostic.
 - **Static-time**: when the type checker proves an expression will fail, the substitution happens at compile time without waiting for runtime.
 
 ### Left out

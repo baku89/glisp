@@ -243,6 +243,12 @@ export interface TypeValue {
 	readonly typeName: string
 	readonly fits: (v: unknown) => boolean
 	readonly default: unknown
+	/**
+	 * The value of this type that is nearest to one that does not fit, as a whole number is to
+	 * 2.5, or undefined if there is none. What arrives at a slot of the type comes to that, in place
+	 * of the default. See `nearestIn`.
+	 */
+	readonly nearest?: (v: unknown) => unknown
 	/** The expression `default` is what comes of, for what is written where it is wanted. */
 	readonly defaultAst?: AST
 	readonly shape: TypeShape
@@ -306,6 +312,47 @@ export const numberType: TypeValue = makeType(
 	v => typeof v === 'number',
 	0
 )
+
+/**
+ * `v` as a value of `t`: itself if it fits, or else the value of `t` that `t` says is nearest to
+ * it. Null if it does not fit and nothing is near, which is when the default stands in.
+ */
+export function nearestIn(t: TypeValue, v: unknown): { readonly value: unknown } | null {
+	if (t.fits(v)) return { value: v }
+	const near = t.nearest?.(v)
+	return near !== undefined && t.fits(near) ? { value: near } : null
+}
+
+/**
+ * The values of `base` that `meets` is true of, as `(: T pred)` makes. With `nearest`, a value of
+ * `base` that does not meet it comes to what that makes of it, and a value that only comes near
+ * `base` is brought into `base` first: 2.5 to 3 as a whole number, and -2.5 to 0 as one that is
+ * not below nothing.
+ */
+export function refinedType(
+	name: string,
+	base: TypeValue,
+	meets: (v: unknown) => boolean,
+	nearest?: (v: unknown) => unknown,
+	defaultValue: unknown = base.default
+): TypeValue {
+	const type = makeType(name, v => base.fits(v) && meets(v), defaultValue, { kind: 'refine', base })
+	if (nearest === undefined && base.nearest === undefined) return type
+	return {
+		...type,
+		nearest: v => {
+			const inBase = nearestIn(base, v)
+			if (inBase === null) return undefined
+			return meets(inBase.value) ? inBase.value : nearest?.(inBase.value)
+		},
+	}
+}
+
+/** A whole number. A number that is not one comes to the nearest that is. */
+export const intType: TypeValue = refinedType('int', numberType, v => Number.isInteger(v), v => Math.round(v as number))
+
+/** A whole number that is not below nothing, as how many of something there are. */
+export const natType: TypeValue = refinedType('nat', intType, v => (v as number) >= 0, v => Math.max(v as number, 0))
 export const stringType: TypeValue = makeType(
 	'string',
 	v => typeof v === 'string',
@@ -607,7 +654,8 @@ export function isTypeValue(v: unknown): v is TypeValue {
  * (see `evalCoerce` and `callTypedHostFn`).
  */
 export function coerceTo(t: TypeValue, v: unknown): unknown {
-	return t.fits(v) ? v : t.default
+	const near = nearestIn(t, v)
+	return near === null ? t.default : near.value
 }
 
 /**
@@ -713,7 +761,8 @@ function fitsGuarded(
 		)
 	}
 	if (a.kind === 'literal') return expected.fits(a.value)
-	if (a.kind === 'refine' && e.kind !== 'refine') return fits(a.base, expected)
+	// A type that narrows another fits where that does: one that narrows it further, too.
+	if (a.kind === 'refine') return fits(a.base, expected)
 	if (a.kind === 'function' && e.kind === 'function') {
 		if (
 			a.variadicTail === undefined &&
@@ -961,6 +1010,9 @@ export function argFits(
 	expected: TypeValue
 ): boolean {
 	if (typeFits(inferred, expected)) return true
+	// What brings a value of what it narrows to the nearest of its own takes any of those.
+	const taking = unwrapLazy(expected)
+	if (taking.nearest !== undefined && taking.shape.kind === 'refine') return argFits(arg, inferred, taking.shape.base)
 	// What may be any of several is not known to be wrong while one of them would do, and
 	// is checked when it arrives.
 	const shape = unwrapLazy(inferred).shape
@@ -1380,7 +1432,7 @@ function callTypedHostFn(
 		const r = evaluate(argAst, env)
 		push(diagnostics, r.diagnostics)
 		const v = r.value
-		if (v !== UNIT && !paramType.fits(v)) {
+		if (v !== UNIT && nearestIn(paramType, v) === null) {
 			diagnostics.push(
 				diag(
 					argAst,
@@ -1609,7 +1661,7 @@ function evaluateInner(ast: AST, env: Env): EvalResult {
 			// type's default with a runtime diagnostic.
 			if (target.type !== undefined && isTypeValue(target.type)) {
 				const t = target.type
-				if (r.value !== UNIT && !t.fits(r.value)) {
+				if (r.value !== UNIT && nearestIn(t, r.value) === null) {
 					const diagnostics = [
 						...r.diagnostics,
 						diag(
@@ -2356,7 +2408,7 @@ function applyClosure(
 	// degrades silently to "no return cast."
 	const rt = resolveTypeSlot(fnAst.returnType, typeEvalEnv)
 	if (rt !== null && rt.typeName !== '_') {
-		if (r.value !== UNIT && !rt.fits(r.value)) {
+		if (r.value !== UNIT && nearestIn(rt, r.value) === null) {
 			diagnostics.push(
 				diag(
 					fnAst.body,
@@ -2424,7 +2476,9 @@ export function matchValue(value: unknown, pattern: unknown): boolean {
  * `(: T key: value ... pred ...)`: the values of `T` that meet each `pred`, with what is said of
  * them. What a key says is what it comes to, written as a literal, so that it can be read without
  * evaluating anything; `default` is what the type gives where what is wanted does not fit, and
- * has to be one of its values. `(: T)` is `T`.
+ * has to be one of its values. `nearest:` is a function from a value of `T` that does not meet a
+ * `pred` to the one of its own that is nearest, which is what such a value comes to at a slot of
+ * the type, in place of the default. `(: T)` is `T`.
  */
 function evalDerive(ast: CallAST, env: Env): EvalResult {
 	const [baseAst] = ast.args
@@ -2454,17 +2508,21 @@ export function derivedFrom(
 		if (typeof value === 'function') preds.push(value as (v: unknown) => unknown)
 		else diagnostics.push(diag(predAst, env, `(: T ...): what is after the type is a predicate, got ${describeType(value)}`))
 	}
+	// What a value of `T` that does not meet them comes to: not something said of the values, as the rest is.
+	const nearestAst = ast.kwargs?.get('nearest')
+	let nearest: ((v: unknown) => unknown) | undefined
+	if (nearestAst !== undefined) {
+		const { value, diagnostics: found } = evaluate(nearestAst, env)
+		push(diagnostics, found)
+		if (typeof value === 'function') nearest = value as (v: unknown) => unknown
+		else diagnostics.push(diag(nearestAst, env, `(: T ...): nearest: is a function from a value to the nearest of the type, got ${describeType(value)}`))
+	}
 	let type = base
 	if (preds.length > 0) {
-		type = makeType(
-			`(: ${base.typeName} ...)`,
-			v => base.fits(v) && preds.every(pred => Boolean(pred(v))),
-			base.default,
-			{ kind: 'refine', base }
-		)
+		type = refinedType(`(: ${base.typeName} ...)`, base, v => preds.every(pred => Boolean(pred(v))), nearest)
 	}
 
-	const entries = [...(ast.kwargs ?? [])].map(([key, valueAst]): readonly [string, AST] => {
+	const entries = [...(ast.kwargs ?? [])].filter(([key]) => key !== 'nearest').map(([key, valueAst]): readonly [string, AST] => {
 		if (key === 'default' || valueAst.kind === 'lit') return [key, valueAst]
 		const { value, diagnostics: found } = evaluate(valueAst, env)
 		push(diagnostics, found)
@@ -2540,6 +2598,9 @@ function evalCoerce(ast: CallAST, env: Env): EvalResult {
 			}
 		}
 	}
+	// What is near one of its values is that one, with nothing to say of it.
+	const near = nearestIn(t, v)
+	if (near !== null) return { value: near.value, diagnostics }
 	diagnostics.push(
 		diag(
 			ast.args[0]!,

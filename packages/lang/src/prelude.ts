@@ -36,6 +36,8 @@ import {
 	makeTypedFn,
 	makeTypeVar,
 	numberType,
+	intType,
+	natType,
 	OverloadValue,
 	stringType,
 	type TypedHostFn,
@@ -829,6 +831,8 @@ export function buildPrelude(): Env {
 			'The whole numbers from `start` up to, and not including, `end`. It counts down if `end` is lower.',
 			host(makeRange())
 		),
+		int: bind('A whole number. A number that is not one comes to the nearest that is.', host(intType)),
+		nat: bind('A whole number that is not below nothing, as how many of something there are.', host(natType)),
 		seed: bind(
 			'What decides what `random` gives: a number, a string, a boolean, or a vector of them.',
 			host(seedType)

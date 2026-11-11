@@ -1,4 +1,4 @@
-import { type AST, buildPrelude, type Env, evaluate, expandLadder, LetAST, print } from '@glisp/lang'
+import { type AST, buildPrelude, type Env, evaluate, expandLadder, LetAST, print, toAst } from '@glisp/lang'
 import { bound, parse } from './program.testing'
 import { numberOptionsAt, rewritesOf, textOf, viewOf } from '@glisp/tweeq/structure'
 import { reach } from '@glisp/tweeq/rowsClipboard'
@@ -42,14 +42,13 @@ describe('the shapes from pave', () => {
 	it.each([
 		'(path.star [0 0] -1 -1 0)',
 		'(path.star [0 0] 10 5 2.5)',
-		'(path.star [0 0] 10 5 (/ 1 0))',
 		'(path.capsule [0 0] [10 0] -5)',
 		'(path.capsule [5 5] [5 5] 5)',
 		'(path.roundRect [0 0] [0 0] 5)',
 		'(path.roundRect [10 10] [-5 -5] 100)',
 		'(path.grid [0 0] [0 0])',
 		'(path.grid [0 0] [10 10] 0 -3)',
-		'(path.grid [0 0] [10 10] 2.5 (/ 1 0))',
+		'(path.grid [0 0] [10 10] 2.5 -7.5)',
 		'(path.superellipse [0 0] [0 0] 2)',
 		'(path.superellipse [0 0] [10 10] 0)',
 		'(path.superellipse [0 0] [10 10] -2)',
@@ -65,6 +64,26 @@ describe('the shapes from pave', () => {
 	])('%s comes to a path, whatever it is asked for', src => {
 		expect(failures(src)).toEqual([])
 		expect(gripAt(parse(`{c = ${src}}`), env, ROW)).not.toBeNull()
+	})
+
+	it.each([
+		['(path.star [0 0] 10 5 (/ 1 0))', '(path.star [0 0] 10 5 5)'],
+		['(path.grid [0 0] [10 10] 2 (/ 1 0))', '(path.grid [0 0] [10 10] 2 4)'],
+	])('%s has as many as it starts with, as no whole number is near that, and says so', (src, same) => {
+		expect(failures(src)).toHaveLength(1)
+		const written = (source: string) => print(toAst(evaluate(parse(source), env).value, env))
+		expect(written(src)).toBe(written(same))
+	})
+
+	it.each([
+		['(path.ngon [0 0] 10 (/ 7 2))', '(path.ngon [0 0] 10 4)'],
+		['(path.ngon [0 0] 10 1.2)', '(path.ngon [0 0] 10 3)'],
+		['(path.star [0 0] 10 5 2.4)', '(path.star [0 0] 10 5 2)'],
+		['(path.grid [0 0] [10 10] (/ (+ 2 3) 2) 0)', '(path.grid [0 0] [10 10] 3 1)'],
+	])('%s has the nearest whole number of them that it can have, with nothing to say of it', (src, same) => {
+		expect(failures(src)).toEqual([])
+		const written = (source: string) => print(toAst(evaluate(parse(source), env).value, env))
+		expect(written(src)).toBe(written(same))
 	})
 
 	it('goes from a star to its vertices', () => {

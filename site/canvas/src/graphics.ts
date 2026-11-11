@@ -6,6 +6,9 @@
 
 import {
 	type TypedHostFn,
+	intType,
+	natType,
+	refinedType,
 	AS_SOURCE,
 	SAME_AS,
 	type AST,
@@ -301,6 +304,23 @@ const sideType = part([['min', 0]])
 const withDefault = (type: TypeValue, value: unknown): TypeValue => {
 	const plain = Object.create(type.plain ?? type, { default: { value } }) as TypeValue
 	return type.meta ? withTypeMeta(plain, type.meta) : plain
+}
+/**
+ * How many of something there are: a whole number, `least` of them or more, which is `start`
+ * until it is said. A number that is not one comes to the nearest that is, as half of five does.
+ */
+const countType = (start: number, least = 0): TypeValue => {
+	const atLeast =
+		least === 0
+			? natType
+			: refinedType('(: nat ...)', natType, n => (n as number) >= least, n => Math.max(n as number, least), least)
+	return withTypeMeta(
+		withDefault(atLeast, start),
+		new RecordAST([
+			['min', lit(least)],
+			['step', lit(1)],
+		])
+	)
 }
 /**
  * A place moved `by` this much, which comes to a point as well. Taken to a place, it is the point
@@ -876,13 +896,7 @@ const makeLine = withExpansion(
 const finiteAngle = (value: unknown): number => (Number.isFinite(value) ? (value as number) : 0)
 
 /** As many as there can be sides, of which a shape has at least three. */
-const sideCount = withTypeMeta(
-	number,
-	new RecordAST([
-		['min', lit(3)],
-		['step', lit(1)],
-	])
-)
+const sideCount = countType(5, 3)
 
 const makeNgon = withExpansion(
 	withOptional(
@@ -933,13 +947,7 @@ const finite = (value: unknown): number => (Number.isFinite(value) ? (value as n
 const outward = (value: unknown): number => Math.max(0, finite(value))
 const tipCount = (value: unknown): number => Math.max(2, Math.round(finite(value)))
 
-const tipsOf = withTypeMeta(
-	number,
-	new RecordAST([
-		['min', lit(2)],
-		['step', lit(1)],
-	])
-)
+const tipsOf = countType(5, 2)
 
 const makeStar = withExpansion(
 	withOptional(
@@ -984,13 +992,7 @@ const makeRoundRect = makeTypedFn(
 	['origin', 'size', 'radius']
 )
 /** How many cells a grid has one way: a whole number of them, four until it is said. */
-const cellsType = withTypeMeta(
-	withDefault(number, 4),
-	new RecordAST([
-		['min', lit(1)],
-		['step', lit(1)],
-	])
-)
+const cellsType = countType(4, 1)
 /** The most cells a grid has either way, as more lines than that are more than can be told apart. */
 const MOST_CELLS = 1000
 /** How many cells there are one way, whatever is said: a whole number of them, and one at the least. */
@@ -1807,13 +1809,7 @@ const startingAs = (written: string, path: Path): TypeValue => {
 	return pathType.meta ? withTypeMeta(plain, pathType.meta) : plain
 }
 /** How many mirrors meet, which are at least the one. */
-const mirrorCount = withTypeMeta(
-	withDefault(number, 6),
-	new RecordAST([
-		['min', lit(1)],
-		['step', lit(1)],
-	])
-)
+const mirrorCount = countType(6, 1)
 /** The most mirrors, as what is between them gets too thin to see well before that. */
 const MOST_MIRRORS = 180
 const mirrorsOf = (count: unknown): number =>
@@ -2275,7 +2271,7 @@ const makeDash = withOptional(
 /** As many times as a matrix can be applied and still be drawn, either way. */
 const MOST_TIMES = 1000
 const timesType = (times: number): TypeValue =>
-	withTypeMeta(withDefault(number, times), new RecordAST([['step', lit(1)]]))
+	withTypeMeta(withDefault(intType, times), new RecordAST([['step', lit(1)]]))
 /** `path` with `m` applied each whole number of times from `from` to `to`, going back by its inverse. */
 function replicated(path: Path, m: Mat, from: number, to: number): Path {
 	const times = (n: number): number => Math.max(-MOST_TIMES, Math.min(Math.round(n), MOST_TIMES))
@@ -2318,13 +2314,7 @@ const makeBlendSteps = makeTypedFn(
 	[
 		pathType,
 		pathType,
-		withTypeMeta(
-			withDefault(number, 3),
-			new RecordAST([
-				['min', lit(0)],
-				['step', lit(1)],
-			])
-		),
+		countType(3),
 	],
 	pathType,
 	(a, b, steps) => {
@@ -2347,13 +2337,7 @@ const makeRepeatAlong = withOptional(
 		[
 			startingAs('(path.circle [0 0] 100)', circle([0, 0], 100)),
 			startingAs('(path.circle [0 0] 10)', circle([0, 0], 10)),
-			withTypeMeta(
-				withDefault(number, 10),
-				new RecordAST([
-					['min', lit(0)],
-					['step', lit(1)],
-				])
-			),
+			countType(10),
 			withDefault(number, 0),
 			withDefault(booleanType, true),
 			repeatAlignType,
@@ -2438,13 +2422,7 @@ const makeRay = withInitial(
 const makeSubdivide = makeTypedFn(
 	[
 		pathType,
-		withTypeMeta(
-			withDefault(number, 2),
-			new RecordAST([
-				['min', lit(1)],
-				['step', lit(1)],
-			])
-		),
+		countType(2, 1),
 	],
 	pathType,
 	(path, division) => new PathValue(subdivide(pathOf(path), division as number)),
