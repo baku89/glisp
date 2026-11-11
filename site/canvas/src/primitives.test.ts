@@ -1,6 +1,7 @@
 import { type AST, buildPrelude, type Env, evaluate, expandLadder, LetAST, print } from '@glisp/lang'
 import { bound, parse } from './program.testing'
-import { numberOptionsAt, textOf, viewOf } from '@glisp/tweeq/structure'
+import { numberOptionsAt, rewritesOf, textOf, viewOf } from '@glisp/tweeq/structure'
+import { reach } from '@glisp/tweeq/rowsClipboard'
 import { tangent as tangentOf } from 'pave/path/location'
 import { nearest as nearestOn } from 'pave/path/queries'
 import { describe, expect, it } from 'vitest'
@@ -1306,8 +1307,25 @@ describe('a grid', () => {
 		expect(print(next)).toContain('(path.grid [10 20] [100 60] 4 4)')
 	})
 
-	it('goes down to its lines as data', () => {
-		const [, down] = expandLadder(parse('(path.grid [0 0] [10 10] 1 1)'), env)
-		expect(print(down!)).toMatch(/^\(path\.d "M/)
+	it('goes down to the upright lines blended across it, and the level ones blended down it, one over the other', () => {
+		const grid = parse('(path.grid [10 20] [100 60] 4 3)')
+		const [, down] = expandLadder(grid, env)
+		expect(print(down!)).toBe(
+			'(path.compound (path.blendSteps (path.line [10 20] [10 80]) (path.line [110 20] [110 80]) 3) (path.blendSteps (path.line [10 20] [110 20]) (path.line [10 80] [110 80]) 2))'
+		)
+		// Which draws the same lines, from the same ends, in the same order.
+		const ends = (ast: AST) =>
+			(evaluate(ast, env).value as { path: { curves: { vertices: { point: Vec }[] }[] } }).path.curves.map(({ vertices }) => [
+				[...vertices[0]!.point],
+				[...vertices.at(-1)!.point],
+			])
+		expect(ends(down!)).toEqual(ends(grid))
+		expect(ends(grid)).toHaveLength(5 + 4)
+	})
+
+	it('has no other way of being written, as what it goes down to is made of what it is, and not beside it', () => {
+		const root = parse('{c = (path.grid [10 20] [100 60] 4 3)}')
+		const slot = reach(root, env, ROW)!.chain.at(-1)!
+		expect(rewritesOf(slot.ast, slot.env)).toEqual([])
 	})
 })

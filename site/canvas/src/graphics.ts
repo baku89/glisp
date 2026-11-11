@@ -998,7 +998,10 @@ const cellsOf = (cells: unknown): number => Math.min(Math.max(Math.round(finite(
 /** A rectangle with the lines that divide it into cells. */
 const gridOf = (origin: Vec, extent: Vec, columns: unknown, rows: unknown): Path =>
 	grid([origin, add(origin, extent)], [cellsOf(columns), cellsOf(rows)])
-/** Its next rung is all of its lines, as data. */
+/**
+ * Its next rung is what it is made of: the upright lines from its left side to its right, and the
+ * level ones from its top to its bottom, each a blend from one side to the other, one over the other.
+ */
 const makeGrid = withExpansion(
 	withOptional(
 		makeTypedFn(
@@ -1011,8 +1014,16 @@ const makeGrid = withExpansion(
 	),
 	([origin, extent, columns, rows], { value }) => {
 		if (origin === undefined || extent === undefined) return null
-		const said = (cells: AST | undefined): unknown => (cells === undefined ? undefined : value(cells))
-		return callOf('d', [lit(toD(gridOf(value(origin) as Vec, value(extent) as Vec, said(columns), said(rows))))])
+		const [left, top] = value(origin) as Vec
+		const [width, height] = value(extent) as Vec
+		const [right, bottom] = [left + width, top + height]
+		const side = (from: Vec, to: Vec): AST => callOf('line', [toAst(from, null), toAst(to, null)])
+		// As many between its sides as there are cells, less one.
+		const between = (cells: AST | undefined): AST => lit(cellsOf(cells === undefined ? undefined : value(cells)) - 1)
+		return callOf('compound', [
+			callOf('blendSteps', [side([left, top], [left, bottom]), side([right, top], [right, bottom]), between(columns)]),
+			callOf('blendSteps', [side([left, top], [right, top]), side([left, bottom], [right, bottom]), between(rows)]),
+		])
 	}
 )
 /** How far what is worked out can be from what it should be, on the canvas. */
