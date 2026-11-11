@@ -150,11 +150,22 @@ export function fromRootTo(frame: Env): Segments | null {
 	const levels: Array<Segments[number]> = []
 	for (let at = frame; at !== root; at = at.parent) {
 		if (at === null || at.parent === null) return null
-		const level = levelOf(at.parent, at.ast)
+		const level = levelsOf(at.parent, at.ast)
 		if (level === null) return null
-		levels.unshift(level)
+		levels.unshift(...level)
 	}
 	return levels
+}
+
+/**
+ * The names a path from the root goes by to reach `node`, which `holder` is the frame of what
+ * holds, or null if no path reaches it.
+ */
+export function fromRootToNode(holder: Env, node: AST): Segments | null {
+	if (holder === null) return null
+	const above = fromRootTo(holder)
+	const last = levelsOf(holder, withoutMeta(node))
+	return above === null || last === null ? null : [...above, ...last]
 }
 
 /** What a path says to go from the node of `frame` to its child `node`. */
@@ -182,6 +193,21 @@ function levelOf(frame: NonNullable<Env>, node: AST): Segments[number] | null {
 }
 
 /**
+ * The same, as each level it takes: two for one of the rest of a call's arguments, which is
+ * reached by what the rest are called and then where it is among them.
+ */
+function levelsOf(frame: NonNullable<Env>, node: AST): Array<Segments[number]> | null {
+	const level = levelOf(frame, node)
+	if (level !== null) return [level]
+	const holder = withoutMeta(frame.ast)
+	if (holder.kind !== 'call') return null
+	const parameters = callParameters(holder, frame)
+	const index = holder.args.findIndex(child => withoutMeta(child) === node)
+	if (parameters?.variadicName === undefined || index < parameters.names.length) return null
+	return [keySegment(parameters.variadicName), index - parameters.names.length]
+}
+
+/**
  * The frame each node of `root` stands in, where it is written: the frame of what holds it.
  * Not inside a function, which a path cannot go into.
  */
@@ -204,9 +230,15 @@ function framesIn(root: AST, env: Env): Map<AST, Env> {
  * `after`, an edit of `before`, with each path that reached something there reaching it here
  * too, wherever either of them went: by the shortest of a relative path and one from the root.
  * What it reached has to be in `after` still, as the same node. A path that reaches it already,
- * or reached nothing, stays as it is. See host-api.md (Editing).
+ * or reached nothing, stays as it is, as does one that `follows` says is not to be followed.
+ * See host-api.md (Editing).
  */
-export function withPathsFollowed(before: AST, after: AST, env: Env): AST {
+export function withPathsFollowed(
+	before: AST,
+	after: AST,
+	env: Env,
+	follows: (path: PathAST) => boolean = () => true
+): AST {
 	const framesBefore = framesIn(before, env)
 	const framesAfter = framesIn(after, env)
 	const reached = new Map<AST, AST>()
@@ -221,7 +253,7 @@ export function withPathsFollowed(before: AST, after: AST, env: Env): AST {
 	for (const [ast, frame] of framesAfter) {
 		if (ast.kind !== 'path') continue
 		const target = reached.get(ast)
-		if (target === undefined) continue
+		if (target === undefined || !follows(ast)) continue
 		const landsOn = (path: PathAST) => {
 			const landed = pathTarget(path.segments, frame)
 			return !('message' in landed) && withoutMeta(landed.ast) === target
@@ -231,9 +263,9 @@ export function withPathsFollowed(before: AST, after: AST, env: Env): AST {
 		const holder = there === undefined ? undefined : framesAfter.get(there)
 		if (there === undefined || holder === undefined || holder === null) continue
 		const above = fromRootTo(holder)
-		const last = levelOf(holder, target)
+		const last = levelsOf(holder, target)
 		if (above === null || last === null) continue
-		const levels = [...above, last]
+		const levels = [...above, ...last]
 		const candidates: PathAST[] = [new PathAST(['/', ...levels])]
 		let climbs = 0
 		for (let at: Env = frame; at !== null; at = at.parent, climbs++) {

@@ -369,9 +369,6 @@ class Parser {
 		}
 		this.expect('[')
 		const params = this.parseParams()
-		if (params.length === 0) {
-			throw this.error(start, 'a function takes at least one parameter: use what it gives in its place')
-		}
 		// Without a return type, what the body comes to is what is known of it
 		let returnType: AST = UNWRITTEN_RETURN
 		if (this.peek().kind === ':') {

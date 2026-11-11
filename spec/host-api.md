@@ -358,7 +358,7 @@ Either way, a path comes to what it came to: `a/center:` becomes `a/path:/center
 
 A host evaluates what it edits against `session.hostEnv`, not `session.env`, which holds the let-block as it was: there, a path from the root would start at that.
 
-A host making a reference writes the shortest of what reaches it: a name, then a relative path, then a path from the root, the earlier one if they are as short (`shortestPath`). An edit moving a binding to another let-block tells `withPathsMoved(root, env, from, to)`, so that paths from the root go on reaching it. Any edit that moves things around can have every path go on reaching what it reached with `withPathsFollowed(before, after, env)`, where what was reached is the same node in `after`: a path that no longer gets there is written anew, the shortest of a relative path and one from the root.
+A host making a reference writes the shortest of what reaches it: a name, then a relative path, then a path from the root, the earlier one if they are as short (`shortestPath`). An edit moving a binding to another let-block tells `withPathsMoved(root, env, from, to)`, so that paths from the root go on reaching it. Any edit that moves things around can have every path go on reaching what it reached with `withPathsFollowed(before, after, env)`, where what was reached is the same node in `after`: a path that no longer gets there is written anew, the shortest of a relative path and one from the root. What is reached can be one of the rest of a call's arguments, which a path gets to by what the rest are called and then where it is among them (`points:/0`). A fourth argument says which paths to follow, for a host that has only some of them go on.
 
 ## Working backward
 
@@ -367,6 +367,8 @@ solve(root, env, node, value, { held })  // { ast, diagnostics }: `root`, edited
 ```
 
 `node` is somewhere in `root`, which stands in `env`. `value` can have `UNSET` in it for a part that can be whatever it comes to. `held` is a set of nodes that stay as they are for this edit, as `@` would have them: what the host has set already in the same gesture. `ast` is null, with a diagnostic saying where it stopped, if there is no way to the value. See [Working backward](./eval.md#working-backward).
+
+A name or a path that is followed back to itself, from the same place, stops there with the diagnostic `circular reference`, and nothing is edited.
 
 ## Checking and reflection
 

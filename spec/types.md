@@ -263,7 +263,7 @@ When the target type of `^T v` is a function type `(=> [...]: R)` and the input 
 (map [1 2 3] ^(=> [x: number]: number) 20)   ;; → [20 20 20]
 ```
 
-Lifting only happens inside `^T v` against a function type. Outside it a value's identity is unchanged. This rule complements the ban on zero-parameter functions: instead of writing `(=> []: T body)` (which is a syntax error), pass `body` through `^T body` wherever a function is expected.
+Lifting only happens inside `^T v` against a function type. Outside it a value's identity is unchanged.
 
 ## Members
 

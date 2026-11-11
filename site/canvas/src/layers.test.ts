@@ -255,9 +255,16 @@ describe('what is put around what is drawn', () => {
 			expect(problems(next)).toEqual([])
 		})
 
-		it('is nothing if a path climbs out of what is given', () => {
-			const climbing = `[a = ${NGON} b = (path.circle ../a/center: 1)]`
-			expect(on(climbing)('a', 'b')('path.subtract')).toBeNull()
+		it('has a path that climbs out of what is given go on to what it reached', () => {
+			const climbing = `[a = ${NGON} b = (path.circle ../a/center: 1) c = (path.circle [5 5] ../a/radius:)]`
+			const next = on(climbing)('a', 'b')('path.subtract')!
+			expect(print(next)).toContain('b = (path.circle ../a/center: 1)')
+			expect(print(next)).toContain('c = (path.circle [5 5] ../a/a/radius:)')
+			expect(problems(next)).toEqual([])
+			const out = on(climbing)('b', 'c')('path.unite')!
+			expect(print(out)).toContain('b = (path.circle ../../a/center: 1)')
+			expect(print(out)).toContain('c = (path.circle [5 5] ../../a/radius:)')
+			expect(problems(out)).toEqual([])
 		})
 	})
 })

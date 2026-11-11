@@ -321,8 +321,12 @@ describe('parse — functions', () => {
 		expect(() => parse('(=> {} [x: number]: number x)')).toThrow(ParseError)
 		expect(() => parse('(=> {1} [x: number]: number x)')).toThrow(ParseError)
 		expect(() => parse('(=> [x: number: number x)')).toThrow(ParseError)
-		expect(() => parse('(=> []: number 1)')).toThrow(/at least one parameter/)
-		expect(() => parse('(=> []: number)')).toThrow(ParseError)
+	})
+
+	it('can have no parameters', () => {
+		for (const source of ['(=> []: number 1)', '(=> [] 1)', '(=> []: number)', '{f = (=> [] 1) (f)}']) {
+			expect(print(parse(source))).toBe(source)
+		}
 	})
 
 	it('variadic + optional parameters', () => {

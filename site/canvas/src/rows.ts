@@ -465,8 +465,9 @@ function ungroupedIn<B extends Layered>(
 		changed = true
 		// One of them goes on being what it was, for all that refers to it by name.
 		if (made.length === 1 && name !== null) {
-			const [only] = made
-			out.push({ ast: named(name, value.kind === 'meta' ? new MetaAST(value.metadata, only!) : only!), freed: true })
+			// What it was called in there gives way to that, as one thing has one name.
+			const only = unnamed(made[0]!)
+			out.push({ ast: named(name, value.kind === 'meta' ? new MetaAST(value.metadata, only) : only), freed: true })
 			return
 		}
 		if (name !== null) taken.delete(name)

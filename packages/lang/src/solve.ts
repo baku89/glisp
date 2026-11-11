@@ -36,6 +36,7 @@ import {
 	CallAST,
 	type Diagnostic,
 	type Env,
+	type Frame,
 	LetAST,
 	type LitAST,
 	MetaAST,
@@ -55,7 +56,26 @@ export interface Solved {
 type Edits = ReadonlyMap<LitAST, unknown>
 
 const NOTHING: Edits = new Map()
+/** What a reference that is followed back to itself is stopped with, as evaluating it says. */
+const CIRCULAR = 'circular reference: this refers back to itself'
 const MAX_DEPTH = 200
+
+/** Whether a frame is only where a node is, each name in it being read from itself, with no arguments of a call. */
+const isOfNode = (frame: Frame): boolean => {
+	for (const { env } of frame.bindings?.values() ?? []) if (env !== frame) return false
+	return true
+}
+
+/**
+ * Whether two envs are the same place in the tree. A frame is made anew each time a node is
+ * entered, so those of the same nodes are the same; one of a call is itself only.
+ */
+const samePlace = (a: Env, b: Env): boolean => {
+	for (; a !== b; a = a.parent, b = b.parent) {
+		if (a === null || b === null || a.ast !== b.ast || !isOfNode(a) || !isOfNode(b)) return false
+	}
+	return true
+}
 const MAX_STEPS = 10_000
 const TOLERANCE = 1e-9
 const SIGNIFICANT_DIGITS = 12
@@ -108,6 +128,21 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 		return merged
 	}
 
+	/** The references being followed now, each with where it is read from. */
+	const following = new Map<AST, Env[]>()
+	/** What `follow` comes to, unless `ast` in `at` is already being followed, which goes nowhere. */
+	const followed = (ast: AST, at: Env, follow: () => Edits | null): Edits | null => {
+		const from = following.get(ast) ?? []
+		if (from.some(env => samePlace(env, at))) return stop(ast, at, CIRCULAR)
+		following.set(ast, from)
+		from.push(at)
+		try {
+			return follow()
+		} finally {
+			from.pop()
+		}
+	}
+
 	const back = (ast: AST, at: Env, wanted: unknown, depth: number): Edits | null => {
 		if (++steps > MAX_STEPS || depth > MAX_DEPTH) {
 			return stop(ast, at, 'too far to work backward')
@@ -136,7 +171,7 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 				const target = lookupBareName(ast.name, at)
 				return target === null
 					? stop(ast, at, `unresolvable name: ${ast.name}`)
-					: next(target.ast, target.env, wanted)
+					: followed(ast, at, () => next(target.ast, target.env, wanted))
 			}
 			case 'path': {
 				const target = pathTarget(ast.segments, at)
@@ -145,7 +180,7 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 				for (const step of stepsOf(ast.segments, at)) {
 					if (isPinned(step.parent) && step.parent !== target.ast) return stop(step.parent, at, 'locked')
 				}
-				return next(target.ast, target.env, wanted)
+				return followed(ast, at, () => next(target.ast, target.env, wanted))
 			}
 			case 'let':
 				return ast.body === null

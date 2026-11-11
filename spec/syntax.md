@@ -306,7 +306,14 @@ The parameters are in brackets, `[name: Type ...]`, and the names of the types a
 
 A function with a body must name every value parameter. A function type (no body) may omit names, as in `(=> [number number]: number)`. Parameter names are part of each function value's keyword-argument interface (see [Application — keyword arguments](#application--keyword-arguments)) and matter at call sites, but they are **not** part of the function's *type* identity. `(=> [a: number b: number]: number)` and `(=> [x: number y: number]: number)` are the same type. See [types.md — Function-type equality](./types.md#function-type-equality).
 
-A function takes **at least one value parameter**. A zero-parameter function `(=> []: T body)` is a syntax error: in a purely functional language the body's value is fully determined by its lexical context, so "calling" the function is indistinguishable from referencing the body directly — `body` and `((=> []: T body))` are the same expression. Use the body in place. A host has no impure operation to expose as a function: what changes from one moment to the next, such as the time, reaches a program as an `IO` that a host runs, or as a value it writes in.
+A function can have no parameters, `(=> [] body)`, and is called with nothing, `(f)`. It comes to what its body comes to, every time, so it says nothing that the body would not say in its place: what it gives is a name for the body as something to call, which parameters can be added to later. A host has no impure operation to expose as a function: what changes from one moment to the next, such as the time, reaches a program as an `IO` that a host runs, or as a value it writes in.
+
+<!-- test -->
+```glisp
+{a = 2
+ f = (=> [] (* a 3))
+ [(f) (f)]}                  ;; → [6 6]
+```
 
 ### Variadic parameters
 

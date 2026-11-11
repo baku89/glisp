@@ -29,6 +29,7 @@ import {
 	resolveTypeSlot,
 	SymAST,
 	toAst,
+	type PathAST,
 	type TypedHostFn,
 	type TypeValue,
 	unnamed,
@@ -36,6 +37,7 @@ import {
 	withOptional,
 	withoutMeta,
 	withPathsInto,
+	withPathsFollowed,
 	withPathsMoved,
 } from '@glisp/lang'
 
@@ -290,7 +292,7 @@ function combinedBindings(
 	const inside = given.map(ast => (ast.kind === 'meta' ? ast.expr : ast))
 	const refersOut = (ast: AST): boolean => {
 		const refs = freeRefs(ast)
-		return names.some(name => refs.names.has(name)) || refs.paths.some(({ up }) => up !== Infinity)
+		return names.some(name => refs.names.has(name))
 	}
 	if (inside.some(refersOut)) return null
 	// Each goes on being called what it was, in what it is given to now.
@@ -310,15 +312,19 @@ function combinedBindings(
 		const into = levelsWithin(call, made, after)
 		const to = levelsWithin(made, inside[i]!, after)
 		return from && into && to ? withPathsMoved(moved, env, [name, ...from], [as, ...into, ...to]) : moved
-	}, placed) as LetAST
+	}, withPathsFollowed(root, placed, env, fromWhereItIs)) as LetAST
 	return errorsIn(ast, env) > errorsIn(root, env) ? null : ast
 }
+
+/** Whether a path counts levels from where it is, which change when what it is in goes into something. */
+const fromWhereItIs = (path: PathAST): boolean => path.segments[0] !== '/'
 
 /**
  * `root` with the bindings `names` given to `filter`, each as `given` and still called what it
  * was, in place of the last of them and called `as`, or what the first is. A path from the
- * root to what is given goes on to it, there. Null if one is not there, if what is given refers
- * to one by name or climbs out of itself, as neither says the same from there, or if that leaves
+ * root to what is given goes on to it, there, and a path that climbs out of what is given goes
+ * on to what it reached. Null if one is not there, if what is given refers to one by name, as
+ * that does not say the same from there, or if that leaves
  * more wrong than there was: something else needed one that is gone, or what was given is not
  * what it takes. What it comes to goes through `around`, for what else a host has it be.
  */
@@ -340,7 +346,7 @@ export function combined(
 	const inside = given.map(ast => (ast.kind === 'meta' ? ast.expr : ast))
 	const refersOut = (ast: AST): boolean => {
 		const refs = freeRefs(ast)
-		return names.some(name => refs.names.has(name)) || refs.paths.some(({ up }) => up !== Infinity)
+		return names.some(name => refs.names.has(name))
 	}
 	if (inside.some(refersOut)) return null
 	// Each goes on being called what it was, in what it is given to now.
@@ -361,6 +367,6 @@ export function combined(
 		const into = levelsWithin(call, made, after)
 		const to = levelsWithin(made, inside[i]!, after)
 		return from && into && to ? withPathsMoved(moved, env, [...prefix, name, ...from], [...prefix, as, ...into, ...to]) : moved
-	}, placed) as LetAST
+	}, withPathsFollowed(root, placed, env, fromWhereItIs)) as LetAST
 	return errorsIn(ast, env) > errorsIn(root, env) ? null : ast
 }

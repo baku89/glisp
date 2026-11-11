@@ -212,6 +212,17 @@ describe('solve — what cannot add up', () => {
 	})
 })
 
+describe('solve — a reference that comes back to itself', () => {
+	it('stops where it comes back, rather than going round until it is too far', () => {
+		expect(reason('{r = [../r/0 5]}', [3 as number, 5])).toContain('circular reference')
+		expect(reason('{a = b b = a r = a}', 3)).toContain('circular reference')
+	})
+
+	it('changes what is beside it as before', () => {
+		expect(edited('{a = 1 r = [a a]}', [3, 3])).toBe('{a = 3 r = [a a]}')
+	})
+})
+
 describe('solve — in a session', () => {
 	it('edits the let-block that is the session', () => {
 		const session = new Session(env)
