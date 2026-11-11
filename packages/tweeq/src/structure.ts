@@ -8,6 +8,7 @@
  */
 
 import {
+	abstract,
 	isTypedHostFn,
 	type AST,
 	CallAST,
@@ -65,6 +66,8 @@ import {
 	coerce,
 	isCoerce,
 } from '@glisp/lang'
+
+import { choices } from './choices'
 
 /**
  * The slot that `keys` lead to from `ast`, going through those on the way as if they were not
@@ -294,6 +297,8 @@ export type Editor =
 			readonly options: ReadonlyArray<unknown>
 			/** One for each of the options, if its type says. */
 			readonly icons?: readonly string[]
+			/** The list of a host's the options are from, by name, which can be longer by the time it is picked from. */
+			readonly from?: string
 	  }
 	| { readonly kind: 'unit' }
 
@@ -489,6 +494,7 @@ function numberOptionsOf(metadata: MetaAST['metadata'] | null | undefined): Numb
 		...(prefix === null ? {} : { prefix }),
 		...(suffix === null ? {} : { suffix }),
 		...(leftIcon === null ? {} : { leftIcon }),
+		...(textOf(metadata?.get('input')) === 'angle' ? { angle: true as const } : {}),
 	}
 }
 
@@ -657,7 +663,7 @@ export function viewOf(
 		case 'vec':
 			return remembered(ast, env, expected, () => viewOfVec(ast, env, expected))
 		case 'record':
-			return remembered(ast, env, null, () => viewOfRecord(ast, env))
+			return remembered(ast, env, expected, () => viewOfRecord(ast, env, expected))
 		case 'let':
 			return letViewOf(ast, env)
 		case 'meta':
@@ -931,6 +937,12 @@ export function editorOfValue(value: unknown, wanted: TypeValue | null): Editor 
 		return { kind: 'enum', value, options: [...options], ...(icons ? { icons } : {}) }
 	}
 	const expected = membersOf(wanted)?.find(t => t.fits(value)) ?? (membersOf(wanted) ? null : wanted)
+	// A type whose strings a host has a list of is picked from it, with what is written if that is not on it.
+	const from = typeof value === 'string' ? textOf(expected?.meta?.get('choicesFrom')) : null
+	const offered = from === null ? undefined : choices.get(from)
+	if (from !== null && offered !== undefined && offered.length > 0) {
+		return { kind: 'enum', value, options: offered.includes(value as string) ? offered : [value, ...offered], from }
+	}
 	if (typeof value === 'number') {
 		return { kind: 'number', value, ...(expected?.typeName === 'seed' ? { seed: true as const } : {}) }
 	}
@@ -1334,6 +1346,17 @@ function viewOfCall(ast: CallAST, env: Env): NodeView {
 	})
 
 	const variadicName = parameters?.variadicName
+	// One more of those it takes any number of, put at `at` among them: what the function says it
+	// starts as, by what they are, or else what its type does.
+	const added = (at: number): AST => {
+		const index = positional.length + at
+		const fallback = () => addedFor(signature?.(index) ?? null, inside)
+		const start = (evaluate(ast.head, inside).value as { [INSERTED_START]?: InsertedStart } | null)?.[INSERTED_START]
+		if (start === undefined) return fallback()
+		const given = ast.args.slice(positional.length).map(arg => evaluate(arg, inside).value)
+		const value = start(given, at)
+		return value === undefined ? fallback() : toAst(value, inside)
+	}
 	return {
 		...LEAF,
 		title,
@@ -1357,19 +1380,41 @@ function viewOfCall(ast: CallAST, env: Env): NodeView {
 						label: labelOf(variadicName),
 						...docOf(variadicName),
 						add: () =>
-							new CallAST(
-								ast.head,
-								[...ast.args, addedFor(signature?.(ast.args.length) ?? null, inside)],
-								ast.kwargs
-							),
+							new CallAST(ast.head, [...ast.args, added(ast.args.length - positional.length)], ast.kwargs),
 						insert: at => {
 							const index = positional.length + at
 							const args = ast.args.slice()
-							args.splice(index, 0, addedFor(signature?.(index) ?? null, inside))
+							args.splice(index, 0, added(at))
 							return new CallAST(ast.head, args, ast.kwargs)
 						},
 					},
 	}
+}
+
+/**
+ * What one more of what a function takes any number of starts as, put at `at` among `given`, as
+ * their values: as a polygon's new point is halfway between those it goes between. A host says it.
+ */
+export type InsertedStart = (given: readonly unknown[], at: number) => unknown
+const INSERTED_START = Symbol('glisp.insertedStart')
+
+/** Say what one more of what `fn` takes any number of, or a vector of a type has, starts as, where it is put. */
+export function withInsertedStart<F extends object>(fn: F, start: InsertedStart): F {
+	Object.defineProperty(fn, INSERTED_START, { value: start })
+	return fn
+}
+
+/**
+ * What a field that a record may leave out starts as, by what the rest of it is: as a handle starts
+ * a little to the side of where its anchor is. A host says it of the record's type.
+ */
+export type FieldStarts = (record: unknown) => Readonly<Record<string, unknown>>
+const FIELD_STARTS = Symbol('glisp.fieldStarts')
+
+/** Say what the fields of a record of `type`, that may be left out, start as. */
+export function withFieldStarts<T extends TypeValue>(type: T, starts: FieldStarts): T {
+	Object.defineProperty(type, FIELD_STARTS, { value: starts })
+	return type
 }
 
 /** The type of each argument position, where the head says. */
@@ -1392,7 +1437,11 @@ function parameterTypes(
  * The default of what a vector holds: of what its slot says if it says, or else of
  * what its last element is, and never a copy, which an expression would make odd.
  */
-function newElement(ast: VecAST, env: Env, expected: TypeValue | null): AST {
+function newElement(ast: VecAST, env: Env, expected: TypeValue | null, of: TypeValue | null = null, at = ast.elements.length): AST {
+	// What the vector's type says one more starts as, where it is put among what is there.
+	const start = (of as { [INSERTED_START]?: InsertedStart } | null)?.[INSERTED_START]
+	const said = start?.(ast.elements.map(element => evaluate(element, env).value), at)
+	if (said !== undefined) return toAst(said, env)
 	if (expected !== null) return defaultFor(expected, env)
 	const last = ast.elements.at(-1)
 	const type = last === undefined ? null : infer(last, env)
@@ -1451,18 +1500,24 @@ function viewOfVec(
 				? null
 				: {
 						label: 'Element',
-						add: () => new VecAST([...ast.elements, newElement(ast, inside, elementType(count))]),
+						add: () => new VecAST([...ast.elements, newElement(ast, inside, elementType(count), expected)]),
 						insert: at => {
 							const elements = ast.elements.slice()
-							elements.splice(at, 0, newElement(ast, inside, elementType(at)))
+							elements.splice(at, 0, newElement(ast, inside, elementType(at), expected, at))
 							return new VecAST(elements)
 						},
 					},
 	}
 }
 
-function viewOfRecord(ast: RecordAST, env: Env): NodeView {
+function viewOfRecord(ast: RecordAST, env: Env, expected: TypeValue | null = null): NodeView {
 	const inside = enterNode(ast, env)
+	// What each field is wanted as, where it is wanted as a record that says, as a place's `at` is a point.
+	const shape = expected === null ? null : unwrapLazy(expected).shape
+	const fieldType = (name: string): TypeValue | null => (shape?.kind === 'record' ? (shape.fields.get(name) ?? null) : null)
+	// Where each field goes among them, as the type says them, written or not: what it does not say goes after.
+	const keys = shape?.kind === 'record' ? [...shape.fields.keys()] : []
+	const orderOf = (name: string): number | undefined => (keys.includes(name) ? keys.indexOf(name) : undefined)
 	const slots: Slot[] = []
 	ast.fields.forEach((entry, i) => {
 		const isSpread = !Array.isArray(entry)
@@ -1473,9 +1528,11 @@ function viewOfRecord(ast: RecordAST, env: Env): NodeView {
 			key: `field:${name}`,
 			label: name,
 			parameter: name,
+			...(orderOf(name) === undefined ? {} : { order: orderOf(name)! }),
 			ast: child,
 			env: inside,
-			expected: null,
+			expected: fieldType(name),
+			numberOptions: numberOptionsOf(fieldType(name)?.meta),
 			replace: next => {
 				const fields = ast.fields.slice()
 				fields[i] = [name, next] as const
@@ -1485,7 +1542,48 @@ function viewOfRecord(ast: RecordAST, env: Env): NodeView {
 				new RecordAST(ast.fields.filter((_, j) => j !== i), ast.optional),
 		})
 	})
-	return { ...LEAF, slots }
+	// What may be left out and is, is there to be said, as an argument not given is.
+	const said = new Set(ast.fields.flatMap(entry => (Array.isArray(entry) ? [(entry as readonly [string, AST])[0]] : [])))
+	const missing: MissingArgument[] =
+		shape?.kind !== 'record'
+			? []
+			: [...shape.fields.keys()]
+					.filter(name => shape.optional.has(name) && !said.has(name))
+					.map(name => {
+						const type = fieldType(name)
+						// What the type says it starts as, by the rest of what is written, or else what its own type does.
+						const starts = (expected as { [FIELD_STARTS]?: FieldStarts } | null)?.[FIELD_STARTS]
+						const said = starts?.(evaluate(ast, env).value)[name]
+						const start = said === undefined ? defaultFor(type, inside) : toAst(said, inside)
+						// Where the type says it, after those it says before it, as it was before it was cleared.
+						const give = (child: AST): RecordAST => {
+							const before = (entry: (typeof ast.fields)[number]): boolean => {
+								const order = Array.isArray(entry) ? orderOf((entry as readonly [string, AST])[0]) : undefined
+								return order !== undefined && order < orderOf(name)!
+							}
+							const at = ast.fields.reduce((last, entry, i) => (before(entry) ? i + 1 : last), 0)
+							return new RecordAST([...ast.fields.slice(0, at), [name, child] as const, ...ast.fields.slice(at)], ast.optional)
+						}
+						return {
+							name,
+							parameter: name,
+							expected: type,
+							slot: {
+								absent: true,
+								key: `field:${name}`,
+								label: name,
+								parameter: name,
+								order: orderOf(name)!,
+								ast: start,
+								env: inside,
+								expected: type,
+								replace: give,
+							},
+							add: () => give(start),
+							give,
+						}
+					})
+	return { ...LEAF, slots, missing }
 }
 
 /** What a block comes to, which it may have or not. */
@@ -2312,7 +2410,7 @@ export type SlotAction = {
 	/** It adds to what is inside, which then ought to be showing. */
 	readonly opens?: boolean
 	/** Actions of a group go together, in a menu. */
-	readonly group: 'edit' | 'copy' | 'remove'
+	readonly group: 'edit' | 'rewrite' | 'copy' | 'remove'
 } & (
 	| {
 			/** The new parent, after doing it. */
@@ -2514,6 +2612,53 @@ export function actionsOf(slot: Slot): SlotAction[] {
 		actions.push({ ...SLOT_COMMANDS.delete, apply: () => slot.replace(new LitAST(UNIT)) })
 	}
 	return actions
+}
+
+/** Another way of writing a call, which comes to the same: one rung up the ladder, or beside it. */
+export interface Rewrite {
+	/** What it is written as instead, with what was said of what it was. */
+	readonly ast: AST
+	/** What the function it calls is called. */
+	readonly label: string
+	/** The function it calls, as written, for a host to know it by. */
+	readonly head: string
+	readonly way: 'up' | 'across'
+}
+
+/** Which way on the ladder another way of writing it goes. */
+export const REWRITE_ICONS: Readonly<Record<Rewrite['way'], string>> = {
+	up: 'mdi:arrow-up',
+	across: 'mdi:swap-horizontal',
+}
+
+/**
+ * The other ways `ast` can be written, each coming to the same: what it could be one rung up, and
+ * what its next rung down could be one rung up, other than a call to what it calls, as a circle by
+ * its center is also one through three places on it. Not its next rung down, which evaluating a
+ * step is. None for what is not a call.
+ */
+export function rewritesOf(ast: AST, env: Env): Rewrite[] {
+	const bare = ast.kind === 'meta' ? ast.expr : ast
+	if (bare.kind !== 'call') return []
+	const own = print(bare.head)
+	const seen = new Set([print(bare)])
+	const found: Rewrite[] = []
+	const add = (next: AST, way: Rewrite['way']): void => {
+		if (next.kind !== 'call' || seen.has(print(next)) || (way === 'across' && print(next.head) === own)) return
+		seen.add(print(next))
+		found.push({
+			ast: ast.kind === 'meta' ? new MetaAST(ast.metadata, next) : next,
+			label: viewOf(next, env).title ?? print(next.head),
+			head: print(next.head),
+			way,
+		})
+	}
+	// Going down is what evaluating a step does: what it goes down to is only for what is beside it.
+	const down = expand(bare, env)
+	if (down !== bare) seen.add(print(down))
+	for (const up of abstract(bare, env)) add(up, 'up')
+	if (down !== bare) for (const beside of abstract(down, env)) add(beside, 'across')
+	return found
 }
 
 /** Replace a literal, keeping metadata around it. */

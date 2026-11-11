@@ -68,6 +68,8 @@ import {
 	viewOf,
 	slotCommandOfKey,
 	aboutType,
+	rewritesOf,
+	REWRITE_ICONS,
 } from './structure'
 
 const props = defineProps<{
@@ -453,6 +455,18 @@ const inspected = computed(() => {
 
 // What is inspected is locked if it is, or anything it is in is, as its rows would be in a tree.
 if (isInspector.value) provide(LOCKED, () => inspected.value?.chain.some(slot => isPinned(slot.ast)) ?? false)
+
+/** The other ways what is inspected can be written, to be written as instead, from its head. */
+const inspectedRewrites = computed(() => {
+	const at = inspected.value
+	const own = at?.chain.at(-1)
+	if (!at || !own || at.alone) return []
+	return rewritesOf(own.ast, own.env).map(rewrite => ({
+		label: rewrite.label,
+		icon: props.iconOfFunction?.(rewrite.head) ?? REWRITE_ICONS[rewrite.way],
+		perform: () => replaceInspected(rewrite.ast),
+	}))
+})
 
 const inspectedFnIcon = computed(() => {
 	const head = inspected.value?.view.head
@@ -893,6 +907,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 					:label="inspected.label"
 					:doc="inspected.doc"
 					:icon="inspectedFnIcon"
+					:rewrites="inspectedRewrites"
 				/>
 				<ParameterTree name="glisp.inspector" :labelWidth="110">
 					<AstSlots

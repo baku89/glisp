@@ -51,6 +51,7 @@ import {
 	isTranslatable,
 	kindIconOf,
 	memberChoicesOf,
+	memberOf,
 	type Slot,
 	sourceOf,
 	viewOf,
@@ -81,6 +82,8 @@ const selection = inject(SELECTION)!
 const view = computed(() =>
 	viewOf(ast.value, props.entry.env, props.entry.expected)
 )
+/** What it is wanted as, of what it could be, by what it is: a point, of a point or one with handles. */
+const member = computed(() => memberOf(props.entry.expected, ast.value, props.entry.env) ?? props.entry.expected)
 
 const iconOfValue = inject(VALUE_ICON, null)
 const icon = computed(() =>
@@ -88,7 +91,7 @@ const icon = computed(() =>
 		? 'mdi:arrow-down-thin'
 		: (props.entry.icon ??
 			iconOfValue?.(props.read(readByName(ast.value), props.entry.env).value) ??
-			iconOf(ast.value, props.entry.env, props.entry.expected) ??
+			iconOf(ast.value, props.entry.env, member.value) ??
 			undefined)
 )
 
@@ -104,7 +107,7 @@ const problem = computed(() =>
 		: problemOf(ast.value, props.entry.env, props.entry.expected, props.read)
 )
 const hint = computed(
-	() => problem.value ?? props.entry.doc ?? typeHintOf(props.entry.expected) ?? undefined
+	() => problem.value ?? props.entry.doc ?? typeHintOf(member.value) ?? undefined
 )
 
 // A binding's name is edited on its label. What a call calls is an expression, so its
@@ -182,14 +185,14 @@ const shownWhole = inject(SHOWN_WHOLE, [])
 const tree = inject(ParameterTreeContextKey, null)
 /** A point's pad, to take it by, and what is left beside it for its numbers. */
 const translatable = computed(
-	() => isTranslatable(props.entry.expected) && Array.isArray(placeValue.value)
+	() => isTranslatable(member.value) && Array.isArray(placeValue.value)
 )
 const placeValue = computed(
 	() => props.read(readByName(ast.value), props.entry.env).value
 )
 /** An angle's dial, to turn it by, with its number beside it. */
 const turnable = computed(
-	() => isAngleInput(props.entry.expected) && typeof placeValue.value === 'number'
+	() => isAngleInput(member.value) && typeof placeValue.value === 'number'
 )
 const PAD_WIDTH = 26
 
@@ -204,6 +207,18 @@ const showsMember = computed(() => {
 	if (choices === null) return true
 	return choices.current !== null && choices.choices[choices.current]!.kind === 'type'
 })
+/**
+ * A union of something and nothing, as a handle that may not be said: shown as that something, with
+ * a way to clear it, and, cleared, with a way back to it as it starts, rather than going away.
+ */
+const optional = computed(() => {
+	const choices = memberChoices.value
+	if (choices === null || choices.choices.length !== 2) return null
+	const none = choices.choices.findIndex(({ kind }) => kind === 'none')
+	const some = choices.choices.findIndex(({ kind }) => kind === 'type')
+	if (none < 0 || some < 0) return null
+	return { none, some, label: choices.choices[some]!.label, cleared: choices.current === none }
+})
 const choose = (index: number): void => {
 	const choice = memberChoices.value?.choices[index]
 	if (choice !== undefined && !locked.value) emit('change', choice.apply())
@@ -216,7 +231,7 @@ const moveTo = (value: number | readonly [number, number]): void => {
 const valuePicker = inject(VALUE_PICKER, null)
 /** What can be chosen by pointing at it has a way to start doing that. */
 const pointable = computed(
-	() => !isFunction.value && !props.entry.absent && !locked.value && (valuePicker?.wants(props.entry.expected) ?? false)
+	() => !isFunction.value && !props.entry.absent && !locked.value && (valuePicker?.wants(member.value) ?? false)
 )
 /**
  * What can be chosen by pointing at it, however it is written: its mark is pulled onto what it
@@ -228,7 +243,7 @@ const whippable = computed(
 		!locked.value &&
 		valuePicker !== null &&
 		// Any parameter, written as a value or worked out: what it is to be is chosen by what it is pulled onto.
-		(props.entry.parameter !== undefined || valuePicker.wants(props.entry.expected))
+		(props.entry.parameter !== undefined || valuePicker.wants(member.value))
 )
 const PICK_WHIP_ICON = 'ph:spiral'
 const solver = inject(SOLVER, null)
@@ -262,7 +277,7 @@ const inline = computed(
 const sized = computed(() => {
 	const value = placeValue.value
 	return (
-		isSizeInput(props.entry.expected) &&
+		isSizeInput(member.value) &&
 		!isFunction.value &&
 		Array.isArray(value) &&
 		value.length === 2 &&
@@ -273,7 +288,7 @@ const proportional = computed(() => isProportional(ast.value, props.entry.env))
 let kept: KeptRatio | null = null
 const outerKeeper = inject(RATIO_KEEPER, null)
 provide(RATIO_KEEPER, (path, value) => {
-	const index = proportional.value && isSizeInput(props.entry.expected) ? elementAt(props.path, path) : null
+	const index = proportional.value && isSizeInput(member.value) ? elementAt(props.path, path) : null
 	const now = placeValue.value
 	if (index === null || !Array.isArray(now)) return outerKeeper?.(path, value) ?? false
 	kept = keepingRatio(kept, now as number[], index, value)
@@ -661,8 +676,20 @@ watch(
 			:data-takes-drop="pointable ? path : undefined"
 			:data-tq-takes-drag="pointable ? '' : undefined"
 		>
+			<!-- Cleared, it is there to be said again, as what it starts as. -->
+			<button
+				v-if="optional?.cleared"
+				v-tooltip="`Add ${optional.label}`"
+				class="optional-add"
+				type="button"
+				:inert="locked"
+				@click.stop="choose(optional.some)"
+				@dblclick.stop
+			>
+				<Icon icon="mdi:plus" />None
+			</button>
 			<InputDropdown
-				v-if="memberChoices !== null"
+				v-else-if="memberChoices !== null && optional === null"
 				class="member"
 				:class="{ alone: !showsMember }"
 				:modelValue="memberChoices.current ?? -1"
@@ -711,6 +738,18 @@ watch(
 				@select="pick"
 			/>
 			<div v-else ref="$anchor" />
+			<button
+				v-if="optional !== null && !optional.cleared"
+				v-tooltip="'Clear'"
+				class="optional-clear"
+				type="button"
+				aria-label="Clear"
+				:inert="locked"
+				@click.stop="choose(optional.none)"
+				@dblclick.stop
+			>
+				<Icon icon="mdi:close" />
+			</button>
 			<button
 				v-if="sized"
 				class="chain"
@@ -1041,6 +1080,39 @@ watch(
 .pin:hover,
 .kind.reference:hover {
 	opacity: 0.8;
+}
+.optional-add {
+	display: flex;
+	flex: 1;
+	gap: 4px;
+	align-items: center;
+	height: var(--tq-input-height);
+	padding-inline: 6px;
+	border: none;
+	border-radius: var(--tq-radius-input, 4px);
+	background: none;
+	color: var(--tq-color-text-subtle);
+	font: inherit;
+	cursor: pointer;
+}
+.optional-add:hover {
+	background: var(--tq-color-input-hover);
+	color: var(--tq-color-text);
+}
+.value-row > .optional-clear {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: var(--tq-input-height);
+	height: var(--tq-input-height);
+	padding: 0;
+	border: none;
+	background: none;
+	color: var(--tq-color-text-subtle);
+	cursor: pointer;
+}
+.value-row > .optional-clear:hover {
+	color: var(--tq-color-text);
 }
 </style>
 

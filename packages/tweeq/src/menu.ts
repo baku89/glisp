@@ -2,7 +2,7 @@ import type { AST } from '@glisp/lang'
 import type { MenuItem } from 'tweeq/Menu'
 
 import type { Linker } from './selection'
-import { actionsOf, parseSource, type Slot, type SlotAction } from './structure'
+import { actionsOf, parseSource, REWRITE_ICONS, rewritesOf, type Slot, type SlotAction } from './structure'
 
 /** How a value's field goes into editing: `editValue` if it has a number to edit. */
 export function editMenuItems(
@@ -44,7 +44,15 @@ export function slotMenuItems(
 ): MenuItem[] {
 	const items: MenuItem[] = []
 	let group: SlotAction['group'] | null = null
-	const own = actionsOf(slot).filter(({ id }) => commands === undefined || id === undefined)
+	const actions = actionsOf(slot).filter(({ id }) => commands === undefined || id === undefined)
+	// The other ways it can be written go after what changes it in place, worked out only when asked for.
+	const rewrites: SlotAction[] = rewritesOf(slot.ast, slot.env).map(rewrite => ({
+		label: `As ${rewrite.label}`,
+		icon: REWRITE_ICONS[rewrite.way],
+		group: 'rewrite',
+		apply: () => slot.replace(rewrite.ast),
+	}))
+	const own = [...actions.filter(({ group }) => group === 'edit'), ...rewrites, ...actions.filter(({ group }) => group !== 'edit')]
 	for (const action of own) {
 		if (group !== null && group !== action.group) items.push({ separator: true })
 		group = action.group

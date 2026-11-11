@@ -31,6 +31,7 @@ import {
 import { iconOf, iconOfType } from './icons'
 import { reach, withParent } from './rowsClipboard'
 import {
+	aboutType,
 	elementOptionsOf,
 	isExpression,
 	layersOf,
@@ -280,6 +281,11 @@ function inspectValues(root: AST, env: Env, paths: readonly string[]): MultiInsp
 	const values = all.map(slot => evaluate(readByName(slot.ast), slot.env).value)
 	const placesOf = (element: number | null): Place[] => paths.map(path => ({ path, element }))
 	const written = all.every(slot => !isWorkedOut(slot, null))
+	// What they are all wanted as, if they are all wanted as one thing, as the corners of a polygon are points.
+	const types = all.map(slot => aboutType(slot.expected, slot.env))
+	const one = types.every(type => type !== null && type.label === types[0]!.label) ? types[0]! : null
+	const named = (fallback: string): { label: string; arg: string } =>
+		one === null ? { label: fallback, arg: 'Value' } : { label: one.label.endsWith('s') ? one.label : `${one.label}s`, arg: one.label }
 	if (values.every(value => typeof value === 'number')) {
 		const field: MultiField = {
 			places: placesOf(null),
@@ -291,7 +297,8 @@ function inspectValues(root: AST, env: Env, paths: readonly string[]): MultiInsp
 			canExtract: written,
 			workedOut: howWorkedOut(all, null),
 		}
-		return { fn: '', label: 'Numbers', icon: null, doc: null, heads: [], args: [{ label: 'Value', icon: iconOf(all[0]!.ast, all[0]!.env, all[0]!.expected), fields: [field], places: placesOf(null), summary: null, shared: null }] }
+		const { label, arg } = named('Numbers')
+		return { fn: '', label, icon: null, doc: one?.doc ?? null, heads: [], args: [{ label: arg, icon: iconOf(all[0]!.ast, all[0]!.env, all[0]!.expected), fields: [field], places: placesOf(null), summary: null, shared: null }] }
 	}
 	const length = isNumbers(values[0]) ? values[0].length : 0
 	if (length === 0 || !values.every(value => isNumbers(value) && value.length === length)) return null
@@ -306,7 +313,8 @@ function inspectValues(root: AST, env: Env, paths: readonly string[]): MultiInsp
 		canExtract: areWritten,
 		workedOut: howWorkedOut(all, element),
 	}))
-	return { fn: '', label: 'Vectors', icon: null, doc: null, heads: [], args: [{ label: 'Value', icon: iconOf(all[0]!.ast, all[0]!.env, all[0]!.expected), fields, places: placesOf(null), summary: null, shared: null }] }
+	const { label, arg } = named('Vectors')
+	return { fn: '', label, icon: null, doc: one?.doc ?? null, heads: [], args: [{ label: arg, icon: iconOf(all[0]!.ast, all[0]!.env, all[0]!.expected), fields, places: placesOf(null), summary: null, shared: null }] }
 }
 
 function elementTitle(slot: Slot, element: number): string | null {

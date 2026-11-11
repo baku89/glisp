@@ -123,8 +123,9 @@ function onMount(instance: monaco.editor.IStandaloneCodeEditor): void {
 watch(
 	() => props.selected ?? [],
 	rows => {
-		// What is being selected here is not to be taken away, however many times it comes back.
-		if (rowsFromHere !== null && isSame(rows, rowsFromHere)) return
+		// What is being selected here is not to be taken away, however many times it comes back,
+		// nor while the cursor is here, as what is selected for it may be what it is in.
+		if (rowsFromHere !== null && (isSame(rows, rowsFromHere) || editor?.hasTextFocus())) return
 		rowsFromHere = null
 		showRows(rows)
 	}

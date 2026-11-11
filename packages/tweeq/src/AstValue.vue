@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { type AST, type Diagnostic, type Env, infer, isHidden, isPinned, readByName, UNIT, unwrapLazy, UNSET } from '@glisp/lang'
 import { InputColor } from 'tweeq/InputColor'
+import { InputDropdown } from 'tweeq/InputDropdown'
 import { InputEnum } from 'tweeq/InputEnum'
 import { InputGroup } from 'tweeq/InputGroup'
 import { InputNumber } from 'tweeq/InputNumber'
@@ -38,6 +39,7 @@ import {
 	viewOf,
 	withLiteral,
 } from './structure'
+import { choiceRequests } from './choices'
 
 type InputPosition = 'start' | 'middle' | 'end'
 
@@ -397,6 +399,20 @@ const label = (value: unknown): string =>
 			@confirm="confirmExpression"
 			@update:modelValue="onNumberTyped(() => keepRatio?.(path, $event) || update(withLiteral(ast, $event)))"
 		/>
+		<!-- Taking the field is when a host is asked for the rest of its list: a press, or the keyboard coming to it. -->
+		<span
+			v-else-if="solvedEditor?.kind === 'enum' && solvedEditor.from"
+			class="choices"
+			@pointerdown.capture="choiceRequests.get(solvedEditor.from)?.()"
+			@focusin="choiceRequests.get(solvedEditor.from)?.()"
+		>
+			<InputDropdown
+				:modelValue="solvedEditor.value"
+				:options="[...solvedEditor.options]"
+				:labelizer="label"
+				@update:modelValue="solver?.solve(ast, $event, path)"
+			/>
+		</span>
 		<InputEnum
 			v-else-if="solvedEditor?.kind === 'enum'"
 			:modelValue="solvedEditor.value"
@@ -490,6 +506,20 @@ const label = (value: unknown): string =>
 			:multiSelectData="place"
 			@update:modelValue="update(withLiteral(ast, $event))"
 		/>
+		<!-- Taking the field is when a host is asked for the rest of its list: a press, or the keyboard coming to it. -->
+		<span
+			v-else-if="view.editor?.kind === 'enum' && view.editor.from"
+			class="choices"
+			@pointerdown.capture="choiceRequests.get(view.editor.from)?.()"
+			@focusin="choiceRequests.get(view.editor.from)?.()"
+		>
+			<InputDropdown
+				:modelValue="view.editor.value"
+				:options="[...view.editor.options]"
+				:labelizer="label"
+				@update:modelValue="update(withLiteral(ast, $event as never))"
+			/>
+		</span>
 		<InputEnum
 			v-else-if="view.editor?.kind === 'enum'"
 			:modelValue="view.editor.value"
@@ -629,5 +659,9 @@ const label = (value: unknown): string =>
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	pointer-events: none;
+}
+
+.choices {
+	display: contents;
 }
 </style>

@@ -92,7 +92,9 @@ export interface Written {
  * as well. Null for what is not written, which it may only come to by default.
  */
 function writtenOf({ key, ast }: Slot): Written | null {
-	const { source } = ast
+	// What is said of it, as that a row is open, may be put together anew with nothing to say where
+	// it is written, which what it is said of still has.
+	const source = ast.source ?? (ast.kind === 'meta' ? ast.expr.source : undefined)
 	if (source === undefined) return null
 	const from = source.start - OPENING.length
 	const to = source.end - OPENING.length

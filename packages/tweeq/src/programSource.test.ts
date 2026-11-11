@@ -54,6 +54,14 @@ describe('what a row is, in what is written', () => {
 		return rowWritten(program, env, from, from)
 	}
 
+	it('is found in a row that says it is open, as well as in one that does not', () => {
+		const written = 'm = [\n  s = ^{open: true} (+ 1 [2 3])\n]'
+		const open = (readProgram(written) as { ast: LetAST }).ast
+		const from = written.indexOf('[2 3]') + 1
+		expect(rowWritten(open, env, from, from)).toBe('binding:s/arg1/0')
+		expect(rowsAcross(open, env, from, from)).toEqual(['binding:s'])
+	})
+
 	it('is a binding along with its name', () => {
 		expect(textAt('binding:a')).toBe('a = 1')
 		expect(textAt('binding:b')).toBe('b = (+ a [2 3])')
