@@ -340,6 +340,14 @@ sq     = (=> [x: number]: number (* ~x ~x))
 
 A host function has no body, so by default a call to it has no next rung: `expand` returns the same node, and the value comes from `eval`. It can say otherwise with `withExpansion`, which receives the argument expressions as written and a context for working out only those it needs. It returns the next rung, or null for none. `**` uses this, so `(** (+ 1 1) 3)` expands to `(* (+ 1 1) (+ 1 1) (+ 1 1))`, while `(** 2 0.5)` has no next rung. A path in an argument that goes up to the call and down to one of its own arguments, as a corner written by its size does, goes to where that argument is in the next rung: with `(square (origin) side)` expanding to `(rect origin [side side])`, `../size:` in the origin becomes `../size:/0` in its x and `../size:/1` in its y, as the one that is across or down from it. A path going up past the call goes up as much further as its argument now is.
 
+### Going up
+
+Going down from a call is one way, but going up is not: a circle by its center and radius is also the circle through three places on it, or by the two ends of a diameter, and each of those goes down to it. `abstract(AST, Env) → AST[]` gives the calls one rung up that a call could be written as, each coming to the same value. A host function says them with `withAbstraction` (see [host-api.md](./host-api.md#how-it-goes-up)); a call to anything else has none.
+
+- What is passed along from the call is written as it was, from wherever in it, and a relative path in it goes on reaching what it did, however much further in or out it is now: `(pair [../../w ../../w])` going up to `(both ../w)`. A path that refers to something else in the call is written as what that comes to, as there is nothing there for it to refer to: `(pair [3 ./0])` going up to `(both 3)`.
+- One that does not come to the call's value is left out: one that is the same as it, as a value can say what is (see [host-api.md](./host-api.md#a-value-of-your-own)), is kept.
+- What a call could be written as, one rung beside it, is what is one rung up from its next rung, other than calls to the same function.
+
 ### Termination of `expand`
 
 A single call to `expand` always terminates. A `~` that recurses without end leaves the call unexpanded. A host iterating `expand` should stop when the result is the input (fixed point reached); `expandLadder` and `expandAll` do this, with a step limit as a guard against pathologically long ladders.

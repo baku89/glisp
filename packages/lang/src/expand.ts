@@ -21,16 +21,23 @@
  */
 
 import {
+	enterNode,
 	evaluate,
 	type GlispClosure,
+	type HostAbstraction,
 	type HostExpansion,
+	type HostExpansionContext,
 	isGlispClosure,
 	isTypedHostFn,
 	lookupBareName,
 	matchValue,
+	pathTarget,
+	SAME_AS,
 	toAst,
 	type TypedHostFn,
 } from './eval.js'
+import { childrenOf } from './naming.js'
+import { print } from './print.js'
 import { freeRefs } from './resolve.js'
 import {
 	AccessAST,
@@ -134,6 +141,71 @@ function expandName(ast: SymAST, env: Env): AST {
 	})
 }
 
+/**
+ * The calls one rung up the ladder that `ast` could be written as, each coming to the same value:
+ * what the host function it calls says, if it says. A path in what is passed along goes on reaching
+ * what it did, however much further in or out it is now. None, for anything else.
+ */
+export function abstract(ast: AST, env: Env): AST[] {
+	if (ast.kind !== 'call') return []
+	const head = evaluate(ast.head, env).value
+	if (!isTypedHostFn(head) || head.abstraction === undefined) return []
+	try {
+		const value = evaluate(ast, env).value
+		return new Step(env)
+			.abstractHost(head, head.abstraction, ast)
+			.filter(up => sameValue(evaluate(up, env).value, value, env))
+	} catch (e) {
+		if (e instanceof RangeError) return []
+		throw e
+	}
+}
+
+/**
+ * `call`, with each path in it that refers to something else in it written as what that comes to:
+ * as one corner of a polygon is as high as another, which, written as another call, it need not
+ * refer to for that, and has nothing there to refer to.
+ */
+function settledWithin(call: CallAST, env: Env): CallAST {
+	const inside = new Set<AST>()
+	const gather = (node: AST): void => {
+		inside.add(node)
+		childrenOf(node).forEach(gather)
+	}
+	gather(call)
+	const settled = (node: AST, at: Env): AST => {
+		if (node.kind === 'path') {
+			const target = pathTarget(node.segments, at)
+			return !('message' in target) && inside.has(target.ast) ? toAst(evaluate(node, at).value, at) : node
+		}
+		const within = node.kind === 'call' || node.kind === 'vec' || node.kind === 'record' ? enterNode(node, at) : at
+		switch (node.kind) {
+			case 'call':
+				return new CallAST(node.head, node.args.map(arg => settled(arg, within)), mapValues(node.kwargs, value => settled(value, within)))
+			case 'vec':
+				return new VecAST(node.elements.map(element => settled(element, within)))
+			case 'meta':
+				return new MetaAST(node.metadata, settled(node.expr, at))
+			default:
+				return node
+		}
+	}
+	const inCall = enterNode(call, env)
+	const args = call.args.map(arg => settled(arg, inCall))
+	const kwargs = mapValues(call.kwargs, value => settled(value, inCall))
+	return args.every((arg, i) => arg === call.args[i]) && kwargs === call.kwargs ? call : new CallAST(call.head, args, kwargs)
+}
+
+/** Whether two values are the same: written the same, or so by what one of them says of the other. */
+export function sameValue(a: unknown, b: unknown, env: Env): boolean {
+	if (Object.is(a, b)) return true
+	const says = (value: unknown, other: unknown): boolean => {
+		const same = (value as { [SAME_AS]?: unknown } | null | undefined)?.[SAME_AS]
+		return typeof same === 'function' && same.call(value, other) === true
+	}
+	return says(a, b) || says(b, a) || print(toAst(a, env)) === print(toAst(b, env))
+}
+
 /** `name → replacement`, where `null` marks a name bound inside the body. */
 type Subst = ReadonlyMap<string, AST | null>
 
@@ -144,6 +216,8 @@ type Subst = ReadonlyMap<string, AST | null>
  */
 class Step {
 	private readonly passedAlong = new Set<AST>()
+	/** How far in each of what is passed along was from the call, where that is more than a child of it. */
+	private readonly passedFrom = new Map<AST, number>()
 	/** The vectors made here of what was given to a variadic parameter. */
 	private readonly wrapped = new Set<AST>()
 
@@ -164,7 +238,7 @@ class Step {
 	private rebased(rung: AST): AST {
 		const placed = (node: AST, depth: number, spread = false): AST => {
 			if (this.passedAlong.has(node)) {
-				const shift = depth - 1
+				const shift = depth - (this.passedFrom.get(node) ?? 1)
 				const next = this.wrapped.has(node) && node.kind === 'vec'
 					? new VecAST(node.elements.map(element => outward(element, spread ? shift : shift + 1)))
 					: outward(node, shift)
@@ -216,32 +290,54 @@ class Step {
 		return this.resolveTail(this.instantiate(head, ast))
 	}
 
+	/** What a host function's arguments are, in the order of its parameters, and how to work them out. */
+	private hostArgs(fn: TypedHostFn, call: CallAST): { args: Array<AST | undefined>; context: HostExpansionContext } | null {
+		if (call.args.some(arg => arg.kind === 'spread')) return null
+		const args: Array<AST | undefined> = [...call.args]
+		fn.paramNames?.forEach((name, i) => {
+			args[i] ??= call.kwargs?.get(name)
+		})
+		const context: HostExpansionContext = {
+			value: ast => evaluate(ast, this.env).value,
+			call: (name, value, callArgs) => {
+				const target = lookupBareName(name, this.env)
+				const means = target !== null && evaluate(target.ast, target.env).value === value
+				return new CallAST(means ? new SymAST(name) : new HostAST(value), [...callArgs])
+			},
+		}
+		return { args, context }
+	}
+
+	/**
+	 * The calls one rung up that a host function says a call to it could be. All that is in what
+	 * was passed is passed along, from as far in as it was, as a part of an argument can go anywhere.
+	 */
+	abstractHost(fn: TypedHostFn, abstraction: HostAbstraction, call: CallAST): AST[] {
+		const given = this.hostArgs(fn, settledWithin(call, this.env))
+		if (given === null) return []
+		const along = (node: AST, depth: number, spread = false): void => {
+			this.passedAlong.add(node)
+			this.passedFrom.set(node, depth)
+			const level = isLevel(node, spread) ? depth + 1 : depth
+			for (const child of childrenOf(node)) along(child, level, node.kind === 'spread')
+		}
+		for (const arg of given.args) if (arg !== undefined) along(arg, 1)
+		return abstraction(given.args, given.context).map(up => this.rebased(up))
+	}
+
 	/** The next rung that a host function says a call to it has. */
 	private expandHost(
 		fn: TypedHostFn,
 		expansion: HostExpansion,
 		call: CallAST
 	): AST | null {
-		if (call.args.some(arg => arg.kind === 'spread')) return null
-		const args: Array<AST | undefined> = [...call.args]
-		fn.paramNames?.forEach((name, i) => {
-			args[i] ??= call.kwargs?.get(name)
-		})
+		const given = this.hostArgs(fn, call)
+		if (given === null) return null
+		const { args } = given
 		for (const arg of args) {
 			if (arg !== undefined) this.passedAlong.add(arg)
 		}
-		const next = expansion(args, {
-			value: ast => evaluate(ast, this.env).value,
-			call: (name, value, callArgs) => {
-				const target = lookupBareName(name, this.env)
-				const means =
-					target !== null && evaluate(target.ast, target.env).value === value
-				return new CallAST(
-					means ? new SymAST(name) : new HostAST(value),
-					[...callArgs]
-				)
-			},
-		})
+		const next = expansion(args, given.context)
 		if (next === null) return null
 		const along = (from: AST, to: AST) => this.passedAlong.has(from) && this.passedAlong.add(to)
 		// What referred to an argument of the call, from within another, refers to where that is now.

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { enterNode, evaluate } from './eval.js'
-import { expand, expandLadder } from './expand.js'
+import { host } from './build.js'
+import { enterNode, evaluate, makeTupleType, makeTypedFn, type TypeValue, withAbstraction } from './eval.js'
+import { abstract, expand, expandLadder } from './expand.js'
 import { parse } from './parse.js'
 import { buildPrelude } from './prelude.js'
 import { print } from './print.js'
@@ -319,5 +320,45 @@ describe('expand', () => {
 			const loop = scope('{a = a}')
 			expect(expand(self, loop)).toBe(self)
 		})
+	})
+})
+
+describe('abstract', () => {
+	const num = evaluate(parse('number'), buildPrelude()).value as TypeValue
+	const numbers = makeTupleType([num, num])
+	/** `(both x)` is `[x x]`, and `(pair [a b])` is `[a b]`, which is `(both a)` where `a` is `b`. */
+	const both = makeTypedFn([num], numbers, x => [x, x], ['x'])
+	const pair = withAbstraction(
+		makeTypedFn([numbers], numbers, v => v, ['v']),
+		([v], { call }) => {
+			const written = v?.kind === 'vec' ? v.elements : []
+			// One that is not as it says, to be left out for coming to something else.
+			return written.length === 2 ? [call('both', both, [written[0]!]), call('both', both, [new LitAST(99)])] : []
+		}
+	)
+	const env: Env = { ast: new LetAST([], null), parent: buildPrelude(), bindings: new Map([['both', { ast: host(both), env: null }], ['pair', { ast: host(pair), env: null }]]) }
+	const ups = (src: string, row = 'r') => {
+		const root = parse(src) as LetAST
+		const inside = enterNode(root, env)
+		const at = root.bindings.find(([name]) => name === row)![1]
+		return abstract(at, inside).map(print)
+	}
+
+	it('is what the host function says, each that comes to the same', () => {
+		expect(ups('{r = (pair [3 3])}')).toEqual(['(both 3)'])
+		expect(ups('{r = (pair [3 4])}')).toEqual([])
+	})
+
+	it('has a path in what is passed along go on reaching what it did, from where it is now', () => {
+		expect(ups('{w = 3 r = (pair [../../w ../../w])}')).toEqual(['(both ../w)'])
+	})
+
+	it('has what refers to something else in the call be what that comes to, as there is nothing there to refer to', () => {
+		expect(ups('{r = (pair [3 ./0])}')).toEqual(['(both 3)'])
+	})
+
+	it('is nothing for what says nothing of it', () => {
+		expect(ups('{r = (both 3)}')).toEqual([])
+		expect(ups('{r = [3 3]}')).toEqual([])
 	})
 })

@@ -805,6 +805,11 @@ export interface TypedHostFn {
 	 * Without one, its only remaining rung is its value.
 	 */
 	readonly expansion?: HostExpansion
+	/**
+	 * What this call could be written as one level up the abstraction ladder, as a polygon that is
+	 * a rect could be: each a call to another function that comes to the same.
+	 */
+	readonly abstraction?: HostAbstraction
 }
 
 /**
@@ -816,6 +821,16 @@ export type HostExpansion = (
 	args: ReadonlyArray<AST | undefined>,
 	context: HostExpansionContext
 ) => AST | null
+
+/**
+ * The calls one rung up that a call to a host function could be written as, each coming to the
+ * same: `args` as for `HostExpansion`. What is passed along from them is written as it was; what is
+ * worked out is written as its value. None, for nothing.
+ */
+export type HostAbstraction = (
+	args: ReadonlyArray<AST | undefined>,
+	context: HostExpansionContext
+) => readonly AST[]
 
 export interface HostExpansionContext {
 	/** Work out an argument. Whatever is not asked for stays as written. */
@@ -1019,6 +1034,12 @@ export function withExpansion<F extends TypedHostFn>(
 	expansion: HostExpansion
 ): F {
 	Object.defineProperty(fn, 'expansion', { value: expansion })
+	return fn
+}
+
+/** Say what a call to a host function could be written as, one level up the ladder. */
+export function withAbstraction<F extends TypedHostFn>(fn: F, abstraction: HostAbstraction): F {
+	Object.defineProperty(fn, 'abstraction', { value: abstraction })
 	return fn
 }
 
@@ -3019,6 +3040,13 @@ import {
  * a plain record or vector has no source, and goes in as it is.
  */
 export const AS_SOURCE: unique symbol = Symbol.for('glisp.asSource') as never
+
+/**
+ * What a host value has to say what else counts as the same as it, where what is written for
+ * them differs: a closed path drawn from another of its corners, say. Without it, two values are
+ * the same if they are written the same.
+ */
+export const SAME_AS: unique symbol = Symbol.for('glisp.sameAs') as never
 
 export function toAst(value: unknown, env: Env): AST {
 	const written = (value as { [AS_SOURCE]?: unknown } | null | undefined)?.[AS_SOURCE]

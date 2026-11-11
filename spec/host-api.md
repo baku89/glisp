@@ -142,6 +142,20 @@ withExpansion(power, ([base, exp], context) => {
 - `context.value(ast)` works out an argument.
 - `context.call(name, fn, args)` is a call to `fn`, written as `name` if that is what the name means at the call site, and with `fn` itself embedded if the caller has shadowed it.
 
+### How it goes up
+
+`withAbstraction` says what a call to a host function could be written as one rung up: calls to other functions, each coming to the same. It gets what `withExpansion` gets, and returns those calls, or none.
+
+```ts
+withAbstraction(rect, ([origin, size], context) => {
+	const [width, height] = context.value(size)
+	return width === height ? [context.call('square', square, [origin, lit(width)])] : []
+})
+```
+
+- What is in `args`, or a part of it, is written as it was, and the language has a path in it go on reaching what it did.
+- One that does not come to the call's value is left out, so a host can offer what it is not sure of.
+
 ### How it works backward
 
 `withInverse` says what an argument would have to be for a call to give a result, the others staying as they are. It returns `undefined` if nothing would do. See [`solve`](#working-backward).
@@ -207,6 +221,16 @@ class Path {
 ```
 
 What it writes should come to a value the same as itself. It is the last rung of its ladder, and `solve` goes back through it like any other call.
+
+Two values are the same if they are written the same. A value can say that another is the same as it although that is written otherwise, with `SAME_AS`, as a closed path drawn from another of its corners is. [Going up](./eval.md#going-up) goes by this.
+
+```ts
+class Path {
+	[SAME_AS](other: unknown) {
+		return other instanceof Path && sameOutline(this, other)
+	}
+}
+```
 
 ### A type that takes another's values
 
