@@ -10,6 +10,7 @@ import { layerOf, withLayerAdded, withoutBinding } from '@glisp/tweeq/structure'
 
 import { ARTBOARD_PRESETS } from './artboards'
 import { NO_PAINT, type Paint, PathValue } from './graphics'
+import { withPaintRecords } from './styleBefore'
 import { paintAt, SHAPE_ATTRIBUTES, type ShapeAttributes, valueOfRow, withPaint } from './scene'
 
 /** The row of it that says how what is drawn is painted. */
@@ -21,7 +22,7 @@ export const PAINT_ROW = 'binding:paint'
  */
 export const FIRST_PAINT: Paint = { ...NO_PAINT, fill: '#ffffff', stroke: '#000000' }
 
-const FIRST_PAINT_SOURCE = `(style (path.line [0 0] [1 0]) fill: ${JSON.stringify(FIRST_PAINT.fill)} stroke: ${JSON.stringify(FIRST_PAINT.stroke)})`
+const FIRST_PAINT_SOURCE = `(style (path.line [0 0] [1 0]) {fill: ${JSON.stringify(FIRST_PAINT.fill)} stroke: ${JSON.stringify(FIRST_PAINT.stroke)}})`
 
 export const FIRST_SOURCE = `{${Object.entries(SHAPE_ATTRIBUTES)
 	.map(([name, value]) => `${name} = ${JSON.stringify(value)}`)
@@ -111,8 +112,10 @@ export const ATTRIBUTES_OF_TOOL: Readonly<Record<string, readonly AttributeOfToo
  * What was kept, if it can still be what this is, or else what it is at first. A paint that had
  * gone to none of either, which draws nothing, is not kept over a start: it is the first again.
  */
-export function loadedSource(kept: string | null | undefined): string {
-	if (!kept) return FIRST_SOURCE
+export function loadedSource(before: string | null | undefined): string {
+	if (!before) return FIRST_SOURCE
+	// How it paints was said to `style` itself, and is a record it is given.
+	const kept = withPaintRecords(before)
 	try {
 		const ast = parse(kept)
 		if (ast.kind !== 'let' || ast.body?.kind !== 'vec') return FIRST_SOURCE

@@ -99,7 +99,7 @@ const take = (paint: Paint): void =>
 					/>
 				</ParameterTreeItem>
 			</ParameterTree>
-			<PaintControls treeName="glisp.canvas.tool" :labelWidth="140" :document="painted.document" :rows="painted.rows" />
+			<PaintControls swatches treeName="glisp.canvas.tool" :labelWidth="140" :document="painted.document" :rows="painted.rows" />
 		</ScrollArea>
 	</FloatPanel>
 </template>

@@ -25,7 +25,7 @@ export function fromOlderSyntax(source: string, env: Env): string {
 		return keyworded
 	}
 	const edits: Array<{ start: number; end: number; text: string }> = []
-	visit(ast, env, (path, at) => {
+	eachPath(ast, env, (path, at) => {
 		const range = path.source
 		if (range === undefined || range.text !== keyworded) return
 		const segments = withKeys(path.segments, at)
@@ -67,9 +67,9 @@ function applied(source: string, edits: ReadonlyArray<{ start: number; end: numb
 }
 
 /** Each path in `ast`, with the env it starts from: that of the node it is in. Not inside a function. */
-function visit(ast: AST, env: Env, onPath: (path: PathAST, env: Env) => void): void {
+export function eachPath(ast: AST, env: Env, onPath: (path: PathAST, env: Env) => void): void {
 	const node = withoutMeta(ast)
-	const inner = (child: AST) => visit(child, enterNode(node, env), onPath)
+	const inner = (child: AST) => eachPath(child, enterNode(node, env), onPath)
 	switch (node.kind) {
 		case 'path':
 			return onPath(node, env)
@@ -87,9 +87,9 @@ function visit(ast: AST, env: Env, onPath: (path: PathAST, env: Env) => void): v
 			return
 		case 'unquote':
 		case 'spread':
-			return visit(node.expr, env, onPath)
+			return eachPath(node.expr, env, onPath)
 		case 'access':
-			return visit(node.target, env, onPath)
+			return eachPath(node.target, env, onPath)
 		default:
 			return
 	}

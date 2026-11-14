@@ -25,6 +25,8 @@ import {
 	evaluate,
 	type GlispClosure,
 	isGlispClosure,
+	keptInCall,
+	typeContextOf,
 	isOverload,
 	isTypedHostFn,
 	isTypeValue,
@@ -95,11 +97,49 @@ export function joinTypes(types: ReadonlyArray<TypeValue>): TypeValue | null {
 type EnvMemo<T> = WeakMap<AST, WeakMap<object, { readonly value: T }>>
 const ROOT_ENV_KEY = {}
 
+/**
+ * How many times a type has been told from more than types: from what a parameter was given, by
+ * running something in a call, or by coming back to what is still being told. A type told with
+ * none of that between is the same in every call that binds its parameters alike, and is kept
+ * for them all (`TypeContext`). The rest is kept for the one frame.
+ */
+let leaks = 0
+
+/** Says that what is being told is of this call only, if `target` is a parameter of it. */
+export function reads(target: BindingTarget): void {
+	if (target.type !== undefined) leaks++
+}
+
 function memoGet<T>(memo: EnvMemo<T>, ast: AST, env: Env): { readonly value: T } | undefined {
+	const types = typeContextOf(env)
+	if (types !== null) {
+		const shared = types.kept.get(memo)?.get(ast) as { readonly value: T } | undefined
+		if (shared !== undefined) return shared
+	}
+	const kept = keptInCall<{ readonly value: T }>(env, memo, false)
+	if (kept !== null) {
+		const own = kept.get(ast)
+		// What a frame that shares its types keeps for itself is what was of its call only
+		if (own !== undefined && types !== null) leaks++
+		return own
+	}
 	return memo.get(ast)?.get(env ?? ROOT_ENV_KEY)
 }
 
-function memoSet<T>(memo: EnvMemo<T>, ast: AST, env: Env, value: T): void {
+/** Keeps `value`, told since `leaks` was `since`: for every call alike, if nothing was read of this one. */
+function memoSet<T>(memo: EnvMemo<T>, ast: AST, env: Env, value: T, since: number): void {
+	const types = leaks === since ? typeContextOf(env) : null
+	if (types !== null) {
+		let shared = types.kept.get(memo)
+		if (shared === undefined) types.kept.set(memo, (shared = new Map()))
+		shared.set(ast, { value })
+		return
+	}
+	const kept = keptInCall<{ readonly value: T }>(env, memo, true)
+	if (kept !== null) {
+		kept.set(ast, { value })
+		return
+	}
 	let byEnv = memo.get(ast)
 	if (byEnv === undefined) memo.set(ast, (byEnv = new WeakMap()))
 	byEnv.set(env ?? ROOT_ENV_KEY, { value })
@@ -124,8 +164,9 @@ const typeSlotsInProgress = new Map<AST, Map<Env, SlotInProgress>>()
 export function resolveTypeSlot(ast: AST, env: Env): TypeValue | null {
 	const known = memoGet(typeSlotMemo, ast, env)
 	if (known !== undefined) return known.value
+	const since = leaks
 	const result = computeTypeSlot(ast, env)
-	memoSet(typeSlotMemo, ast, env, result)
+	memoSet(typeSlotMemo, ast, env, result, since)
 	return result
 }
 
@@ -148,7 +189,10 @@ function computeTypeSlot(ast: AST, env: Env): TypeValue | null {
 		case 'call':
 			if (ast.head.kind === 'sym' && ast.head.name === ':' && ast.args[0] !== undefined) {
 				const base = resolveTypeSlot(ast.args[0], env)
-				return base === null ? null : derivedFrom(base, ast, env).type
+				if (base === null) return null
+				// What it is held to is run where it is written
+				leaks++
+				return derivedFrom(base, ast, env).type
 			}
 			return applicationSlot(ast, env) ?? typeFromEvaluating(ast, env)
 		default:
@@ -169,6 +213,7 @@ export function paramTypeOf(
 }
 
 function typeFromEvaluating(ast: AST, env: Env): TypeValue | null {
+	leaks++
 	const value = evaluate(ast, env).value
 	return isTypeValue(value) ? value : null
 }
@@ -216,10 +261,12 @@ function recordSlot(ast: RecordAST, env: Env): TypeValue | null {
 function symbolSlot(name: string, env: Env): TypeValue | null {
 	const target = lookupBareName(name, env)
 	if (target === null) return null
+	reads(target)
 	const derives = target.ast.kind === 'call' && target.ast.head.kind === 'sym' && target.ast.head.name === ':'
 	if (!derives && !['vec', 'record', 'meta', 'sym'].includes(target.ast.kind)) return null
 	const reentered = typeSlotsInProgress.get(target.ast)?.get(target.env)
 	if (reentered !== undefined) {
+		leaks++
 		reentered.lazy ??= makeLazyType(name, () => reentered.resolved)
 		return reentered.lazy
 	}
@@ -263,6 +310,7 @@ function constructorAt(head: AST, env: Env): TypedHostFn | null {
 function bareTypeOf(name: string, env: Env): TypeValue | null {
 	const target = lookupBareName(name, env)
 	if (target === null) return null
+	reads(target)
 	const inner = target.ast.kind === 'meta' ? target.ast.expr : target.ast
 	if (inner.kind !== 'host' && inner.kind !== 'lit') return null
 	return isTypeValue(inner.value) ? inner.value : null
@@ -302,6 +350,7 @@ const signatureMemo: EnvMemo<TypeValue> = new WeakMap()
 function functionTypeOfLiteral(fn: FnAST, env: Env): TypeValue {
 	const known = memoGet(signatureMemo, fn, env)
 	if (known !== undefined) return known.value
+	const since = leaks
 	const typeEnv =
 		fn.generics.length === 0 ? env : genericsFrame(fn, env, makeTypeVar)
 	const paramNames: string[] = []
@@ -326,7 +375,7 @@ function functionTypeOfLiteral(fn: FnAST, env: Env): TypeValue {
 		...(variadicName !== undefined ? { variadicName } : {}),
 	}
 	const type = makeFunctionType(paramTypes, declared, options)
-	memoSet(signatureMemo, fn, env, type)
+	memoSet(signatureMemo, fn, env, type, since)
 	if (fn.body === null || declared.typeName !== '_') return type
 	// With a parameter that says nothing, what it is given says what the body comes to
 	if ([...paramTypes, ...(variadicTail === undefined ? [] : [variadicTail])].some(t => t.typeName === '_')) {
@@ -338,7 +387,7 @@ function functionTypeOfLiteral(fn: FnAST, env: Env): TypeValue {
 	const returned = infer(fn.body, bodyFrame(fn, env))
 	if (returned === null || returned.typeName === '_') return type
 	const inferred = makeFunctionType(paramTypes, returned, options)
-	memoSet(signatureMemo, fn, env, inferred)
+	memoSet(signatureMemo, fn, env, inferred, since)
 	return inferred
 }
 
@@ -604,30 +653,44 @@ export function solveClosureGenerics(
 export type CallReporter = (ast: AST, message: string) => void
 
 const inferMemo: EnvMemo<TypeValue | null> = new WeakMap()
-const inProgress = new Map<AST, Set<Env>>()
+/** What is being inferred, in which frame: the frame itself, or all of them if in more than one. */
+const inProgress = new Map<AST, object | Set<object>>()
+
+/** What is being inferred by way of a path, which comes to it in a frame of its own each time. */
+const pathsInProgress = new Map<AST, number>()
 
 /**
  * The type of `ast` in `env`, or `null` if it cannot be determined. Never runs
  * a value expression.
  */
-/** What is being inferred by way of a path, which comes to it in a frame of its own each time. */
-const pathsInProgress = new Map<AST, number>()
-
 export function infer(ast: AST, env: Env): TypeValue | null {
+	// A number, a string or a boolean written out is what it is wherever it is, with nothing to keep
+	if (ast.kind === 'lit') {
+		const value = ast.value
+		if (typeof value === 'number') return numberType
+		if (typeof value === 'string') return stringType
+		if (typeof value === 'boolean') return booleanType
+	}
 	const node = desugar(ast)
 	const known = memoGet(inferMemo, node, env)
 	if (known !== undefined) return known.value
-	let envs = inProgress.get(node)
-	if (envs?.has(env)) return null
-	if (envs === undefined) inProgress.set(node, (envs = new Set()))
-	envs.add(env)
+	const since = leaks
+	const frame: object = env ?? ROOT_ENV_KEY
+	const held = inProgress.get(node)
+	if (held === undefined) inProgress.set(node, frame)
+	else if (held === frame || (held instanceof Set && held.has(frame))) {
+		leaks++
+		return null
+	} else if (held instanceof Set) held.add(frame)
+	else inProgress.set(node, new Set([held, frame]))
 	try {
 		const result = inferNode(node, env)
-		memoSet(inferMemo, node, env, result)
+		memoSet(inferMemo, node, env, result, since)
 		return result
 	} finally {
-		envs.delete(env)
-		if (envs.size === 0) inProgress.delete(node)
+		const left = inProgress.get(node)
+		if (left instanceof Set && left.size > 1) left.delete(frame)
+		else inProgress.delete(node)
 	}
 }
 
@@ -650,6 +713,7 @@ function inferNode(ast: AST, env: Env): TypeValue | null {
 			return infer(target.ast, target.env)
 		}
 		case 'path': {
+			leaks++
 			const target = pathTarget(ast.segments, env)
 			if ('message' in target) return null
 			// Where it goes is found anew each time, in a frame of its own, so what comes back to
@@ -724,6 +788,7 @@ function heldByHost(ast: AST, env: Env): unknown {
 	if (ast.kind === 'sym') {
 		const target = lookupBareName(ast.name, env)
 		if (target === null) return undefined
+		reads(target)
 		const inner = target.ast.kind === 'meta' ? target.ast.expr : target.ast
 		return inner.kind === 'host' ? inner.value : undefined
 	}
@@ -860,6 +925,7 @@ function overloadOf(head: AST, env: Env): OverloadValue | null {
 	if (head.kind === 'sym') {
 		const target = lookupBareName(head.name, env)
 		if (target === null) return null
+		reads(target)
 		inner = target.ast
 	}
 	if (inner.kind === 'meta') inner = inner.expr

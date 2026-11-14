@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { type AST, buildPrelude, LetAST, makeType, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
-import { hasOffer, type Offer, offersOf } from './offers'
+import { hasOffer, numbersAt, numbersOfSnap, type Offer, offersOf } from './offers'
 import {
 	AstEditor,
 	AstMultiInspector,
@@ -11,8 +11,8 @@ import {
 } from '@glisp/tweeq'
 import { combined, type Filter, filtersFor, functionsOfProgram, nameMadeBy, wrappedAt } from '@glisp/tweeq/filters'
 import { copiedBySlotCommand, copiedRows, reach, slotCommandAt, withBlanks, withSlotCommand } from '@glisp/tweeq/rowsClipboard'
-import { MAIN, layersOf, renameBindingAt, withLayerAdded, SLOT_COMMANDS, type SlotCommand, slotCommandOfKey } from '@glisp/tweeq/structure'
-import { useEventListener, useMediaQuery } from '@vueuse/core'
+import { MAIN, MAIN_ROW, layersOf, renameBindingAt, withLayerAdded, SLOT_COMMANDS, type SlotCommand, slotCommandOfKey } from '@glisp/tweeq/structure'
+import { useCssVar, useEventListener, useMediaQuery } from '@vueuse/core'
 import type { mat2d } from 'linearly'
 import { App as TqApp } from 'tweeq/App'
 import { Icon } from 'tweeq/Icon'
@@ -24,7 +24,7 @@ import { Popover } from 'tweeq/Popover'
 import { InputNumber, scaledBy } from 'tweeq/InputNumber'
 import { TitleBar } from 'tweeq/TitleBar'
 import { useToastStore } from 'tweeq/Toast'
-import { choiceRequests, choices, useHostDelete } from '@glisp/tweeq'
+import { choiceRequests, choices, type RowMark, useHostDelete } from '@glisp/tweeq'
 import { vTooltip } from 'tweeq/Tooltip'
 import { initTweeq } from 'tweeq/useTweeq'
 import { computed, nextTick, provide, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
@@ -41,15 +41,16 @@ import { useFileTabs } from './useFileTabs'
 import FloatPanel from './FloatPanel.vue'
 import { iconOfFunction, SHAPE_ICONS } from './functionIcons'
 import QuickAdd, { type QuickAddItem } from './QuickAdd.vue'
-import { addablesIn, fillersAt, withAdded, withFilled } from './quickAdd'
+import { addablesIn, areGuides, concerning, fillersAt, withAdded, withFilled } from './quickAdd'
 import { flippedRelation, relationOf } from './relations'
-import { ARTBOARD_ICON, AXES_ICON, type ArtboardValue, isArtboard, iconOfPath, inkOn, isStyled, lineType, type Path, PathValue, RAY_ICON, rayType, rectType, SHOWN_WHOLE, STRAIGHT_LINE_ICON, withGraphics, isRect, type RectValue, type Vec } from './graphics'
+import { ARTBOARD_ICON, AXES_ICON, type ArtboardValue, isArtboard, iconOfPath, inkOn, isStyled, lineType, pointCloudType, type Path, PathValue, RAY_ICON, rayType, rectType, SHOWN_WHOLE, STRAIGHT_LINE_ICON, withGraphics, isRect, type RectValue, type Vec } from './graphics'
 import PaintControls from './PaintControls.vue'
 import ToolPanel from './ToolPanel.vue'
 import { alone, type Place } from './panelLayout'
 import { PANEL_DOCK, usePanelLayout } from './usePanelLayout'
-import { withPaintsSwapped } from './paintArguments'
-import { loadedSource, PAINT_ROW, paintOfAttributes, shapeAttributesOf, sourceOfAttributes, withAttribute, withPaintAdded } from './toolAttributes'
+import { withPaintCopied, withPaintReferred, withPaintsSwapped } from './paintArguments'
+import { switchPaintFront } from './paintFront'
+import { loadedSource, PAINT_ROW, paintOfAttributes, shapeAttributesOf, sourceOfAttributes, withAttribute, withPaintAdded, withPaintTaken } from './toolAttributes'
 import { checkWork, onWorkDone } from './heavy'
 import { startHeavyWork } from './heavyRunner'
 import IsolationBar from './IsolationBar.vue'
@@ -62,6 +63,7 @@ import {
 	crumbsOf,
 	boundsOfRows,
 	exportedRows,
+	generalizedRows,
 	grouped,
 	nameOfRow,
 	rowCalled,
@@ -73,7 +75,7 @@ import {
 	withAxesToggled,
 	withGraphPaperToggled,
 } from './rows'
-import { solidOf, canIsolate, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded, nearestCallOf, isArtboardRow } from './scene'
+import { solidOf, canIsolate, isDrawnAt, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withoutUnfitStyle, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded, nearestCallOf, isArtboardRow } from './scene'
 import { boardOf, withLayerOnto } from './artboards'
 import {
 	actionTypesOver,
@@ -90,6 +92,7 @@ import {
 	valueTextOf,
 } from './selection'
 import { bindingsOfSvg, programInFile, svgOfProgram, svgOfRows } from './svg'
+import { styledByRecord } from './styleBefore'
 import ToolBar from './ToolBar.vue'
 import WorkStatus from './WorkStatus.vue'
 import { arranged as arrangedTools, barPanel, type FirstTools, MAIN_BAR } from './toolbar'
@@ -127,16 +130,16 @@ const NEW_SKETCH = `{
   main = [
     ; A vector with names in it is a group, which goes on the canvas as one.
     marks = [
-      left = (style (path.circle [-60 0] 16) fill: "#ffffff")
-      right = (style (path.circle [60 0] 16) fill: "#ffffff")
+      left = (style (path.circle [-60 0] 16) {fill: "#ffffff"})
+      right = (style (path.circle [60 0] 16) {fill: "#ffffff"})
     ]
 
     ; Made from what is named above, which itself draws nothing.
-    disc = (style ring fill: "#1473e6")
-    halo = (style (path.offset ring gap) stroke: "#1473e6" width: 2)
+    disc = (style ring {fill: "#1473e6"})
+    halo = (style (path.offset ring gap) {stroke: "#1473e6" width: 2})
 
     ; A name lets the rest of it refer to this, by its name in here, or by a path from anywhere.
-    plate = (style (path.rect [-200 -200] [400 400]) fill: "#f0ece2")
+    plate = (style (path.rect [-200 -200] [400 400]) {fill: "#f0ece2"})
 
     ; These are layers like the rest: moved to the front, they cover what is behind.
     axes1 = (axes)
@@ -150,12 +153,12 @@ const STORAGE_KEY = 'glisp.canvas.source'
 
 /**
  * A program as written now, from what was written before: `style` was once a member of
- * `path`, what a rectangle starts from was once its `topLeft`, and what was drawn went by
- * the order of its bindings.
+ * `path`, what a rectangle starts from was once its `topLeft`, what was drawn went by the
+ * order of its bindings, and how a path is drawn was said to `style` itself.
  */
 const graphicsEnv = withGraphics(buildPrelude())
 function fromBefore(source: string): string {
-	const written = writtenAsNow(source)
+	const written = styledByRecord(writtenAsNow(source), graphicsEnv)
 	try {
 		return print(withLayersFromOrder(parse(written), graphicsEnv))
 	} catch {
@@ -230,10 +233,12 @@ const NOT_FILTERS: ReadonlySet<string> = new Set(['style', 'solid'])
 const TOOLS = [
 	{ name: 'select', label: 'Select', key: 'v', icon: 'ph:cursor-fill' },
 	{ name: 'points', label: 'Edit Points', key: 'a', icon: 'ph:cursor' },
+	{ name: 'eyedropper', label: 'Eyedropper', key: 'i', icon: 'ph:eyedropper' },
 	{ name: 'pen', label: 'Pen', key: 'p', icon: 'ph:pen-nib' },
 	{ name: 'pencil', label: 'Pencil', key: 'b', icon: 'ph:pencil-simple' },
 	{ name: 'text', label: 'Text', key: 't', icon: 'ph:text-t' },
 	{ name: 'artboard', label: 'Artboard', key: 'f', icon: ARTBOARD_ICON },
+	{ name: 'guide', label: 'Guide', key: 'g', icon: 'ph:crosshair-simple' },
 	{ name: 'rect', label: 'Rectangle', key: 'r', icon: SHAPE_ICONS.rect },
 	{ name: 'ellipse', label: 'Ellipse', key: 'o', icon: SHAPE_ICONS.circle },
 	{ name: 'ngon', label: 'Polygon', key: 'n', icon: SHAPE_ICONS.ngon },
@@ -255,7 +260,7 @@ const tool = ref<(typeof TOOLS)[number]['name']>('select')
 
 /** What is on the bar at first: the rest is there behind its dots, until it is wanted. */
 const FIRST_TOOLS: FirstTools = {
-	shown: ['select', 'artboard', 'points', 'pen', 'pencil', 'text', 'rect', 'ellipse', 'ngon'],
+	shown: ['select', 'artboard', 'points', 'eyedropper', 'pen', 'pencil', 'text', 'rect', 'ellipse', 'ngon', 'guide'],
 	stowed: [
 		'star',
 		'roundRect',
@@ -274,7 +279,10 @@ const FIRST_TOOLS: FirstTools = {
 }
 const toolsKept = useAppConfigStore().ref<unknown>('glisp.canvas.tools', null)
 const toolArrangement = computed(() => arrangedTools(toolsKept.value, FIRST_TOOLS))
-const drawing = computed(() => (tool.value === 'select' || tool.value === 'points' ? null : tool.value))
+/** The tool, if it is one that draws: the others point at what is there. */
+const drawing = computed(() =>
+	tool.value === 'select' || tool.value === 'points' || tool.value === 'eyedropper' ? null : tool.value
+)
 
 /** What tools make things from, which stays with the app whatever the program is. */
 const toolSource = useAppConfigStore().ref<string | null>('glisp.canvas.tool.attributes', null)
@@ -348,6 +356,12 @@ const toolInHand = computed(() => TOOLS.find(({ name }) => name === tool.value)!
 
 /** A drag says its numbers exactly, and they can be typed once it is let go of. */
 const dimensionsOn = useAppConfigStore().ref('glisp.canvas.dimensions', false)
+
+/** Rulers along the top and the left edge of the window, which the panels float over. */
+const rulersOn = useAppConfigStore().ref('glisp.canvas.rulers', true)
+const titleBarHeight = useCssVar('--titlebar-area-height', $stage)
+/** Where they go on the canvas, which goes on up under the title bar. */
+const rulers = computed(() => (rulersOn.value ? { left: 0, top: parseFloat(titleBarHeight.value ?? '') || 0 } : null))
 
 /** A drag or a drawing goes to what it comes near. */
 const snappingOn = useAppConfigStore().ref('glisp.canvas.snapping', true)
@@ -550,6 +564,13 @@ function group(): void {
 	if (result) setProgram(result.ast, [result.row])
 }
 
+/** What is selected becomes calls to one function, which says what they have in common. */
+function generalize(): void {
+	const root = programOf(document.root.value)
+	const result = root && generalizedRows(root, document.env.value, selected.value)
+	if (result) setProgram(result.ast, selected.value)
+}
+
 /** The text selected becomes the outlines of its letters, to be worked on as any path is. */
 function expandText(): void {
 	const next = withTextExpanded(document.root.value, document.env.value, selected.value)
@@ -631,6 +652,31 @@ watch(
 		if (board !== null && !isArtboardRow(root, document.env.value, board)) activeBoard.value = null
 	}
 )
+/**
+ * What the project says of an artboard: that it is the one being worked on, which pressing has be
+ * none of them, and the whole canvas instead, or that it could be, which pressing has it be.
+ */
+function markOfRow(row: string): RowMark | null {
+	// All the program draws, which is the canvas with no end to it, is worked on when no artboard is.
+	if (row === MAIN_ROW) {
+		const on = activeBoard.value === null
+		return {
+			icon: on ? 'mdi:target' : 'mdi:circle-outline',
+			label: on ? 'Working on the Whole Canvas' : 'Work on the Whole Canvas',
+			on,
+			perform: () => (activeBoard.value = null),
+		}
+	}
+	if (!isArtboardRow(document.root.value, document.env.value, row)) return null
+	const on = activeBoard.value === row
+	return {
+		icon: on ? 'mdi:target' : 'mdi:circle-outline',
+		label: on ? 'Stop Working on This Artboard' : 'Work on This Artboard',
+		on,
+		perform: () => (activeBoard.value = on ? null : row),
+	}
+}
+
 /**
  * Puts what is selected onto the artboard at `board`, or off of any for null, wherever it is:
  * it stays where it is on the canvas, and is cut off by the edge of what it is put onto.
@@ -737,7 +783,7 @@ const $canvas = useTemplateRef<{
 	leaveIsolated(): void
 	diveInto(row: string): boolean
 	hover(row: string | null): void
-	snapForPick(source: string, at: readonly [number, number] | null, lines?: boolean): SnapPoint | null
+	snapForPick(source: string, at: readonly [number, number] | null, lines?: boolean, itsOwn?: boolean): SnapPoint | null
 	size(): readonly [number, number]
 }>('$canvas')
 const zoom = computed(() => $canvas.value?.zoom() ?? 1)
@@ -962,7 +1008,7 @@ const wraps = computed(() => {
 			const item = {
 				id: `wrap_${filter.name}`,
 				label: filter.label,
-				keywords: ['Wrap'],
+				keywords: ['Wrap', ...(filter.aliases ?? [])],
 				tag: 'Wrap',
 				icon: iconOfFunction(filter.name) ?? 'mdi:function-variant',
 			}
@@ -980,7 +1026,9 @@ const wraps = computed(() => {
 					},
 				]
 			}
-			const done = together ? all(filter, rows) : wrappedAt(root, env, paintedRow(root, env, rows[0]!), filter, nameOfRow(rows[0]!))
+			const around = together ? null : wrappedAt(root, env, paintedRow(root, env, rows[0]!), filter, nameOfRow(rows[0]!))
+			// What it becomes may be nothing to draw with a style, which is then left off.
+			const done = together ? all(filter, rows) : around && withoutUnfitStyle(root, around, env, rows[0]!)
 			if (!(done instanceof LetAST)) return []
 			// What is around it now is called what it is.
 			const perform = (): void => {
@@ -1264,6 +1312,7 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 					id: `fill_${filler.value ? 'value_' : ''}${filler.name}`,
 					name: filler.name,
 					label: filler.label,
+					...(filler.aliases ? { aliases: filler.aliases } : {}),
 					group: filler.group,
 					icon: filler.value ? 'mdi:at' : (iconOfFunction(filler.name) ?? 'mdi:function-variant'),
 					action: filler.group === 'Wrap' ? ('wrap' as const) : ('replace' as const),
@@ -1275,12 +1324,21 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 	}
 	const env = document.env.value
 	const root = program
-	const addable = root === null ? [] : addablesIn(root, env)
+	// Points chosen within a shape stand for it, as a vertex picked with the white arrow does.
+	const parts = chosenParts.value
+	const given = [...selected.value.filter(row => !parts.some(part => part === row || part.startsWith(`${row}/`))), ...parts]
+	const every = root === null ? [] : addablesIn(root, env)
+	// With something selected, only what has to do with it: what takes one of its kind, or gives one.
+	const addable = root === null ? [] : concerning(root, env, every, given)
 	const drawn = new Set(addable.filter(({ alone }) => !alone).map(({ name }) => name))
-	const taken = wraps.value.filter(({ id }) => drawn.has(id.slice('wrap_'.length))).map(item => ({
+	// Points and other guides stay where they are, referred to by what is made of them.
+	const referred = root !== null && areGuides(root, env, selected.value)
+	const taken = (referred ? [] : wraps.value).filter(({ id }) => drawn.has(id.slice('wrap_'.length))).map(item => ({
 		id: item.id,
 		name: item.id.slice('wrap_'.length),
 		label: item.label,
+		// All but the first is what else it is known as, which it is searched for by here too.
+		...(item.keywords.length > 1 ? { aliases: item.keywords.slice(1) } : {}),
 		group: 'Selected',
 		icon: item.icon,
 		action: 'wrap' as const,
@@ -1292,20 +1350,15 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 		...taken,
 		...addable
 			.filter(({ name }) => !already.has(name))
-			.map(({ name, label, group, quiet }) => ({
+			.map(({ name, label, aliases, group, quiet }) => ({
 				id: `add_${name}`,
 				name,
 				label,
+				...(aliases ? { aliases } : {}),
 				group,
 				...(quiet ? { quiet } : {}),
 				icon: iconOfFunction(name) ?? 'mdi:function-variant',
 				perform() {
-					// Points chosen within a shape stand for it, as a vertex picked with the white arrow does.
-					const parts = chosenParts.value
-					const given = [
-						...selected.value.filter(row => !parts.some(part => part === row || part.startsWith(`${row}/`))),
-						...parts,
-					]
 					// What is selected is drawn with a style of its own, so it cannot be referred to as the path
 					// this takes: it goes around what is drawn, inside the style, as wrapping it does.
 					const styled = root !== null && parts.length === 0 && selected.value.some(row => paintedRow(root, env, row) !== row)
@@ -1489,6 +1542,7 @@ actions.register([
 			{ id: 'object_isolate', label: 'Isolate', icon: 'mdi:target', params: [rowsParam], perform: onRows(() => isolateRow(selected.value[0]!)) },
 			{ id: 'object_exit_isolation', label: 'Exit Isolation', icon: 'mdi:arrow-collapse-up', perform: () => $canvas.value?.leaveIsolated() },
 			{ id: 'object_swap_paint', label: 'Swap Fill and Stroke', icon: 'mdi:swap-horizontal', bind: 'shift+x', perform: swapPaints },
+			{ id: 'object_switch_paint_front', label: 'Switch Between Fill and Stroke', icon: 'ph:intersect-square', bind: 'x', perform: switchPaintFront },
 			{ id: 'object_expand_text', label: 'Expand Text to Outlines', icon: 'ph:text-outdent', bind: 'command+e', params: [rowsParam], perform: onRows(() => expandText()) },
 			{ id: 'object_flip_relation', label: 'Flip Relation', icon: 'ph:arrows-left-right', params: [rowsParam], perform: onRows(() => flipRelation()) },
 			{
@@ -1512,6 +1566,7 @@ actions.register([
 			},
 			{ id: 'object_off_artboard', label: 'Take off Artboard', icon: 'mdi:tray-arrow-up', params: [rowsParam], perform: onRows(() => putOnto(null)) },
 			{ id: 'object_group', label: 'Group', icon: 'mdi:group', bind: 'command+g', params: [rowsParam], perform: onRows(() => group()) },
+			{ id: 'object_generalize', label: 'Make into a Function', icon: 'mdi:function-variant', params: [rowsParam], perform: onRows(() => generalize()) },
 			{ id: 'object_ungroup', label: 'Ungroup', icon: 'mdi:ungroup', bind: 'command+shift+g', params: [{ name: 'groups', type: ungroupableType, many: true }], perform: onRows(ungroup) },
 		],
 	},
@@ -1537,6 +1592,7 @@ actions.register([
 			{ id: 'view_inspector', label: 'Toggle Inspector', icon: 'ph:sliders-horizontal', perform: () => panels.toggle(INSPECTOR_PANEL) },
 			{ id: 'view_tool', label: 'Toggle Tool Options', icon: 'ph:palette', perform: () => panels.toggle('glisp.canvas.tool') },
 			{ id: 'view_dimensions', label: 'Toggle Dimensions', icon: 'ph:ruler', bind: 'd', perform: () => (dimensionsOn.value = !dimensionsOn.value) },
+			{ id: 'view_rulers', label: 'Toggle Rulers', icon: 'mdi:ruler-square', bind: 'shift+r', perform: () => (rulersOn.value = !rulersOn.value) },
 			{ id: 'view_snapping', label: 'Toggle Snapping', icon: 'ph:magnet', bind: 'command+u', perform: () => (snappingOn.value = !snappingOn.value) },
 			{ id: 'view_referring', label: 'Toggle References', icon: 'ph:link-simple', bind: 'l', perform: () => (referringOn.value = !referringOn.value) },
 			{ id: 'view_snapping_beyond', label: 'Toggle Snapping Beyond Lines', icon: 'ph:line-segments', perform: () => (snappingBeyond.value = !snappingBeyond.value) },
@@ -1571,12 +1627,16 @@ const pickingFor = ref<string | null>(null)
 const pickListAt = ref<readonly [number, number] | null>(null)
 const PICK_LIST_WIDTH = 280
 /** What is drawn as itself, and so can be chosen by pointing at it, where one is asked for. */
-const POINTED_AT: readonly TypeValue[] = [pathType, lineType, rayType, rectType]
-const isPointedAt = (expected: TypeValue | null | undefined): expected is TypeValue =>
-	expected != null &&
-	POINTED_AT.some(
+const POINTED_AT: readonly TypeValue[] = [pathType, lineType, rayType, rectType, pointCloudType]
+const isPointedAt = (expected: TypeValue | null | undefined): expected is TypeValue => {
+	if (expected == null) return false
+	// What may be any of several things is pointed at if any of them is, as what a hull goes around is.
+	const { shape } = unwrapLazy(expected)
+	if (shape.kind === 'union') return shape.members.some(isPointedAt)
+	return POINTED_AT.some(
 		type => type === expected || (type.typeName === expected.typeName && typeFits(type, expected) && typeFits(expected, type))
 	)
+}
 /** What is asked for at the row `path`, if it is a parameter. */
 const expectedAt = (path: string): TypeValue | null =>
 	reach(document.root.value, document.env.value, path)?.chain.at(-1)?.expected ?? null
@@ -1605,22 +1665,31 @@ const isNumbers = (expected: TypeValue | null | undefined): boolean => {
 const offerMenu = ref<{ readonly at: readonly [number, number]; readonly items: MenuItem[] } | null>(null)
 function offer(source: string, row: string, at: readonly [number, number]): boolean {
 	const expected = expectedAt(source)
-	const program = document.root.value
 	if (expected === null) return false
+	return offerAll(offersOf(document.root.value, document.env.value, source, row, expected), at)
+}
+/** What is worked out from the program is told by the color an expression is shown in. */
+const EXPRESSION_COLOR = 'var(--tq-color-info)'
+function offerAll(offers: readonly Offer[], at: readonly [number, number]): boolean {
 	const asItems = (offers: readonly Offer[]): MenuItem[] =>
-		offers.map(({ label, written, children }) =>
-			children !== undefined
-				? { label, children: asItems(children) }
+		offers.map(({ label, icon, detail, expression, written, children }) => {
+			const shown = {
+				label,
+				...(icon === undefined ? {} : { icon }),
+				...(detail === undefined ? {} : { detail }),
+				...(expression ? { color: EXPRESSION_COLOR } : {}),
+			}
+			return children !== undefined
+				? { ...shown, children: asItems(children) }
 				: {
-						label,
+						...shown,
 						perform() {
 							if (written instanceof LetAST) setProgram(written)
 							pickingFor.value = null
 							pickListAt.value = null
 						},
 					}
-		)
-	const offers = offersOf(program, document.env.value, source, row, expected)
+		})
 	if (!hasOffer(offers)) return false
 	// Once what pointed at it has been let go, as that would otherwise be a press outside of it.
 	const open = () => setTimeout(() => (offerMenu.value = { at, items: asItems(offers) }), OFFER_AFTER_MS)
@@ -1638,8 +1707,16 @@ useEventListener(window, 'pointerup', () => (pointerHeld = false), { capture: tr
 let pickedSnap: SnapPoint | null = null
 /** What is said to be under the pointer, while that is what it is over. */
 const PICKED_SNAP = '\0snap'
+/** A place in the inspector, while a number is pulled over it, to choose one of its numbers from. */
+let pickedPlace: string | null = null
+const PICKED_PLACE = '\0place'
 /** Whether what is asked for is a place, as two numbers are. */
 const isPlaceAsked = (expected: TypeValue | null): boolean => isNumbers(expected) && expected!.typeName !== 'number'
+/** Whether what is asked for is one number, which either number of a place can be. */
+const isNumberAsked = (expected: TypeValue | null): expected is TypeValue => isNumbers(expected) && expected!.typeName === 'number'
+/** The part of the program shown in a list at a place on the screen, if it is one. */
+const listedSlotAt = ([x, y]: readonly [number, number]): string | null =>
+	window.document.elementFromPoint(x, y)?.closest('[data-row-path]')?.getAttribute('data-row-path') ?? null
 /** Whether what is asked for is a line, as it is to reflect across. */
 const isLineAsked = (expected: TypeValue): boolean =>
 	expected === lineType || (expected.typeName === lineType.typeName && typeFits(lineType, expected) && typeFits(expected, lineType))
@@ -1658,8 +1735,22 @@ const valuePicker = {
 		// and a line onto a line, as the axes are, which are not drawn as anything to point at.
 		const expected = expectedAt(path)
 		const lineAsked = expected !== null && isLineAsked(expected)
-		if (isPlaceAsked(expected) || lineAsked) {
-			const snap = $canvas.value?.snapForPick(path, at, lineAsked) ?? null
+		// A number goes onto a place, listed or drawn, for which of its numbers to be chosen when let go.
+		const numberAsked = isNumberAsked(expected)
+		if (numberAsked && at !== null) {
+			const place = listedSlotAt(at)
+			if (place !== null && numbersAt(document.root.value, document.env.value, path, place, expected).length > 0) {
+				pickedPlace = place
+				$canvas.value?.snapForPick(path, null)
+				$canvas.value?.hover(null)
+				return PICKED_PLACE
+			}
+		}
+		if (isPlaceAsked(expected) || lineAsked || numberAsked) {
+			let snap = $canvas.value?.snapForPick(path, at, lineAsked, numberAsked) ?? null
+			if (snap !== null && numberAsked && numbersOfSnap(document.root.value, document.env.value, path, snap, expected).length === 0) {
+				snap = $canvas.value?.snapForPick(path, null) ?? null
+			}
 			// Let go of, it is still what it was over, until it is picked.
 			if (at !== null) pickedSnap = snap
 			if (snap !== null) {
@@ -1673,10 +1764,20 @@ const valuePicker = {
 		return row
 	},
 	pick(path: string, row: string): boolean {
+		const expected = expectedAt(path)
+		const { root, env } = { root: document.root.value, env: document.env.value }
+		if (row === PICKED_PLACE) {
+			const place = pickedPlace
+			pickedPlace = null
+			return place !== null && isNumberAsked(expected) && pointerAt !== null && offerAll(numbersAt(root, env, path, place, expected), pointerAt)
+		}
 		if (row === PICKED_SNAP) {
 			const snap = pickedSnap
 			pickedSnap = null
-			const next = snap === null ? null : referredOnto(document.root.value, document.env.value, path, snap)
+			if (snap !== null && isNumberAsked(expected)) {
+				return pointerAt !== null && offerAll(numbersOfSnap(root, env, path, snap, expected), pointerAt)
+			}
+			const next = snap === null ? null : referredOnto(root, env, path, snap)
 			if (!(next instanceof LetAST)) return false
 			setProgram(next)
 			return true
@@ -1764,6 +1865,36 @@ watch(selected, () => {
 	pickingFor.value = null
 	pickListAt.value = null
 })
+
+/**
+ * Takes how the row at `row` is drawn, as an eyedropper does: for what is selected, or with
+ * nothing selected, for what is drawn from here on. What is selected has a copy of it, or with
+ * `referring`, refers to it where it can, so that they go on being drawn alike.
+ */
+function takeStyleOf(row: string, referring: boolean): void {
+	const env = document.env.value
+	const root = document.root.value
+	const paint = paintAt(root, env, row)
+	if (paint === null) return
+	const onto = paintable.value.filter(other => other !== row)
+	if (onto.length === 0) {
+		const next = withPaintTaken(toolDocument.root.value, toolDocument.env.value, paint)
+		toolDocument.setRoot(next)
+		return
+	}
+	const next = onto.reduce<AST>(
+		(program, other) =>
+			(referring ? withPaintReferred(program, env, other, row) : null) ?? withPaintCopied(program, env, other, paint),
+		root
+	)
+	setProgram(programOf(next), selected.value)
+}
+
+/** What pointing at a row on the canvas is for: what is being asked for, or else the tool in hand. */
+function pickedOnCanvas(row: string, referring: boolean): void {
+	if (pickingFor.value !== null) picked(row)
+	else if (tool.value === 'eyedropper') takeStyleOf(row, referring)
+}
 useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 	if (event.key === 'Escape') pickingFor.value = null
 })
@@ -1832,10 +1963,10 @@ function selectInTree(row: string | null): void {
 				<CanvasView
 					ref="$canvas"
 					class="canvas"
-					@pick="picked"
+					@pick="pickedOnCanvas"
 					:document="document"
 					:selected="selected"
-					:picking="pickingFor !== null"
+					:picking="pickingFor !== null || tool === 'eyedropper'"
 					:origin="origin"
 					:drawing="drawing"
 					:byPoints="tool === 'points'"
@@ -1844,6 +1975,7 @@ function selectInTree(row: string | null): void {
 					:snapping="snappingOn"
 					:snappingBeyond="snappingBeyond"
 					:referring="referringOn"
+					:rulers="rulers"
 					:addingAt="quickAddAt !== null && quickFillAt === null ? quickAddPlace : null"
 					v-model:keptRow="keptRow"
 					v-model:isolation="isolation"
@@ -1910,6 +2042,9 @@ function selectInTree(row: string | null): void {
 							:shownWhole="SHOWN_WHOLE"
 							:pickRow="pickInTree"
 							:diveInto="diveIntoRow"
+							:markOf="markOfRow"
+							:faint="row => !isDrawnAt(document.root.value, document.env.value, row)"
+							mainIcon="ph:infinity"
 							:copyAs="rows => svgOfRows(document.root.value, document.env.value, rows)"
 							:pasteAs="bindingsOfSvg"
 							@select="selectInTree"

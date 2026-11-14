@@ -296,6 +296,7 @@ expand:  (AST, Env) → AST           ;; one step, returns the next rung
 
 - `eval` produces the final value. `~` is transparent to it.
 - `expand` performs one step. Repeated `expand` calls climb down the ladder.
+- Metadata stays on what it is on: `^{open: true} (circle [0 0] 10)` steps to `^{open: true} (ellipse [0 0] [10 10])`.
 
 Both operations agree on the final value: `eval(AST, env)` equals `eval(expand(AST, env), env)`.
 
@@ -342,11 +343,46 @@ A host function has no body, so by default a call to it has no next rung: `expan
 
 ### Going up
 
-Going down from a call is one way, but going up is not: a circle by its center and radius is also the circle through three places on it, or by the two ends of a diameter, and each of those goes down to it. `abstract(AST, Env) → AST[]` gives the calls one rung up that a call could be written as, each coming to the same value. A host function says them with `withAbstraction` (see [host-api.md](./host-api.md#how-it-goes-up)); a call to anything else has none.
+Going down from a call is one way, but going up is not: a circle by its center and radius is also the circle through three places on it, or by the two ends of a diameter, and each of those goes down to it. `abstract(AST, Env) → AST[]` gives the calls one rung up that a call could be written as, each coming to the same value. A host function says them with `withAbstraction` (see [host-api.md](./host-api.md#how-it-goes-up)); a call to anything else has none. Several expressions [go up together](#going-up-from-several) to a function of their own.
 
 - What is passed along from the call is written as it was, from wherever in it, and a relative path in it goes on reaching what it did, however much further in or out it is now: `(pair [../../w ../../w])` going up to `(both ../w)`. A path that refers to something else in the call is written as what that comes to, as there is nothing there for it to refer to: `(pair [3 ./0])` going up to `(both 3)`.
 - One that does not come to the call's value is left out: one that is the same as it, as a value can say what is (see [host-api.md](./host-api.md#a-value-of-your-own)), is kept.
 - What a call could be written as, one rung beside it, is what is one rung up from its next rung, other than calls to the same function.
+
+### Going up from several
+
+Several expressions that say much the same go up together, to a function that none of them was a call to: `generalized(root, env, nodes, name) → AST` binds it in `root`, and has each of them be a call to it.
+
+<!-- test -->
+```clojure
+{a = (+ (* 2 3) 1)
+ b = (+ (* 2 5) 1)}
+;; goes up to
+{f = (=> [value: number] (+ (* 2 value) 1))
+ a = (f 3)
+ b = (f 5)
+ [a b]}                          ;; → [7 11]
+```
+
+- What they all say is the body, and what they say differently are the parameters, each named for the slot it was in, or `value` where that has no name, and typed as that slot is. Where nothing of a vector, a record or a call is in common, it is one parameter as a whole.
+- Each call goes down to the expression it was, so it comes to the same.
+- A name or a path goes to the body only if it means the same there. A name that means something else where the function is bound, a path that is relative, and what binds names for something that differs, stay in the arguments.
+- A path goes on reaching what it reached. What it reached in an argument is in the argument still. What it reached in what is now the body is bound beside the function, for the body and the path to refer to by name: `fRadius = 5`. If that has a parameter in it, it is a parameter as a whole instead.
+- There is no function to go up to where they say nothing in common, or nothing differently.
+
+One expression alone goes up to a function of no parameters, whose body is the expression as it is written:
+
+<!-- test -->
+```clojure
+{a = (+ (* 2 3) 1)}
+;; goes up to
+{f = (=> [] (+ (* 2 3) 1))
+ a = (f)
+ a}                              ;; → 7
+```
+
+- A path in it that reaches something in it stays as it is. One that climbs out of it goes from the root there, as the body is somewhere else.
+- There is no function to go up to if a name in it means something else where the function is bound, or if a path from outside of it reaches into it, as none goes into a function.
 
 ### Termination of `expand`
 
@@ -434,7 +470,7 @@ It goes down from the node to a literal, the only thing it changes:
 - A name goes to what it is bound to, and a path to what it lands on. Neither goes outside the root, so the prelude stays as it is.
 - A vector or a record goes into each element or field whose value differs, and `a.x` into `a`. The shape has to stay the same.
 - A let-block goes to what it gives. `^T v` and `~` go to what they hold.
-- A call to a closure goes through its body, and a parameter leads to the argument as written. The literals of a function stay, since other calls share them.
+- A call to a closure goes through its body, and a parameter leads to the argument as written. The literals of a function stay, since other calls share them, unless a host says it has gone into that function, where a change is meant for every call.
 - A call to a host function asks its inverse what an argument would have to be. See [Which argument changes](#which-argument-changes).
 
 It stops at `@`, including a path that goes through something locked to what is in it, and a node it is asked to change that is inside something locked, at a node the host holds for this edit (`held`), at a host function with no inverse, and for now at `?`, `|>` and `overload`. An inverse gets the arguments as the function would, what failed being the type's default, and one that throws has no way back: like evaluation, `solve` gives a diagnostic, and does not throw for an error in the program.

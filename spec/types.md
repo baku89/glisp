@@ -310,6 +310,18 @@ Every key goes along, `doc`, `label` and `icon` as much as `min`. A name is the 
 
 Only what is written as a literal can be read back from `^{...}`, as `^{max: a}` cannot be without running `a`. `(: T max: a)` evaluates `a`, as any type expression is evaluated, and keeps what it comes to. A `default` can be any expression whose value is of the type, and one that is not is a diagnostic and has no effect. A host that writes a default into a program, such as for an argument being added, writes that expression, so that `(: mat2d default: (mat2d.trs [50 0]))` starts as something that can be read, or what it comes to if it would not come to the same there.
 
+### What a type was made of
+
+A type made by saying more of another is made of it, and that one of what it was made of in turn, back to a type that says nothing but which values it has. A host reads this as what a type means, more than which values it has: where several things fit, what means what is wanted is nearest, then what it was made of, the nearest first, and what was made into something else is furthest.
+
+```glisp
+Width = (: number min: 0)
+StrokeWidth = (: Width label: "Stroke Width")   ;; a width, which is a number
+Percent = (: number suffix: "%")                ;; a number, and no width
+```
+
+Where a `StrokeWidth` is wanted, a `StrokeWidth` is nearest, then a `Width`, then a number, then a `Percent`. All of them fit, as they hold the same values, or more: this says nothing of what fits what.
+
 ### Reserved metadata keys
 
 The language core assigns semantic meaning only to:

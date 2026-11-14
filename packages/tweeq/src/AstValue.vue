@@ -36,6 +36,7 @@ import {
 	type Slot,
 	sourceOf,
 	summaryOf,
+	countOf,
 	viewOf,
 	withLiteral,
 } from './structure'
@@ -122,8 +123,11 @@ const onlyRefers = computed(
 const shown = computed(() => {
 	if (props.entry.display !== undefined) return props.entry.display
 	if (onlyRefers.value) return sourceOf(ast.value)
-	if (summary.value !== null) return summary.value
 	const value = result.value?.value
+	// What holds many of what is not to be read on a row says how many, and of what.
+	const count = countOf(value, props.entry.expected)
+	if (count !== null) return count
+	if (summary.value !== null) return summary.value
 	if (result.value === null || typeof value === 'function') {
 		return sourceOf(ast.value)
 	}

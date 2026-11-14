@@ -478,3 +478,27 @@ describe('metadata on a type', () => {
 		expect(() => check(parse('{p = q q = p ^p 1}'), env)).not.toThrow()
 	})
 })
+
+describe('the types in a function called more than once', () => {
+	it('are told once for calls that bind its parameters alike, and each comes to its own', () => {
+		expect(value('{f = (=> [a: number] {g = (=> [b: number] (+ a b)) (g 1)}) [(f 1) (f 10) (f 100)]}')).toEqual([2, 11, 101])
+		expect(value('{f = (=> [p: [number number] k: number] [(* p.0 k) (* p.1 k)]) [(f [1 2] 2) (f [3 4] 10)]}')).toEqual([
+			[2, 4],
+			[30, 40],
+		])
+	})
+
+	it('are not those of a call given what does not fit, or less than it takes', () => {
+		expect(value('{f = (=> [a: number b?: number] [a b]) [(f 1 2) (f "x" 2) (f 3) (f 4 5)]}')).toEqual([
+			[1, 2],
+			[0, 2],
+			[3, 0],
+			[4, 5],
+		])
+	})
+
+	it('are of the call alone where they come from what it was given', () => {
+		expect(value('{f = (=> [g: (=> [number]: _) x: number] (g x)) [(f #(+ % 1) 1) (f #[% %] 1) (f #(+ % 1) 5)]}')).toEqual([2, [1, 1], 6])
+		expect(value('{f = (=> [x: _ y: number] [x y]) [(f 1 2) (f "a" 2) (f [1] 3)]}')).toEqual([[1, 2], ['a', 2], [[1], 3]])
+	})
+})

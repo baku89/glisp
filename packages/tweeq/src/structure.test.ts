@@ -2,7 +2,7 @@ import { type AST, buildPrelude, check, type Env, evaluate, host, isPinned, LetA
 import { describe, expect, it } from 'vitest'
 
 import { iconOf, withIcons } from './icons'
-import { isOpenRow, withOpenRow, holdsRows, slotAlong, slotCommandOfKey, actionsOf, rowsWithAbsent, canSolve, elementAt, keepingRatio, numberOptionsAt, referenceAt, writtenReference, missingReferringTo, missingWritten, editorOfValue, defaultFor, hasValue, isExpression, isGroup, isProportional, withProportional, expressionForNumber, expressionFromField, canStack, fitsInline, typeHintOf, numbersFit, kindIconOf, literalOf, moveBetween, moveBinding, readableDoc, referenceTargetOf, renameBindingAt, parseSource, problemOf, viewOf, withLiteral } from './structure'
+import { isOpenRow, withOpenRow, holdsRows, countOf, slotAlong, slotCommandOfKey, actionsOf, rowsWithAbsent, canSolve, elementAt, keepingRatio, numberOptionsAt, referenceAt, writtenReference, missingReferringTo, missingWritten, editorOfValue, defaultFor, hasValue, isExpression, isGroup, isProportional, withProportional, expressionForNumber, expressionFromField, canStack, fitsInline, typeHintOf, numbersFit, kindIconOf, literalOf, moveBetween, moveBinding, readableDoc, referenceTargetOf, renameBindingAt, parseSource, problemOf, viewOf, withLiteral } from './structure'
 
 const env = withIcons(buildPrelude())
 const view = (src: string) => viewOf(parse(src), env)
@@ -143,11 +143,17 @@ describe('viewOf', () => {
 	})
 
 	it('leaves names, paths and functions to be edited as source', () => {
-		for (const src of ['x', './a', '(=> [x: number]: number x)']) {
+		for (const src of ['x', './a', '(=> [] 1)']) {
 			const v = view(src)
 			expect(v.editor, src).toBeNull()
 			expect(v.slots, src).toEqual([])
 		}
+	})
+
+	it('has a row for each parameter of a function, which is edited as source all the same', () => {
+		const v = view('(=> [x: number]: number x)')
+		expect(v.editor).toBeNull()
+		expect(v.slots.map(({ key, label }) => [key, label])).toEqual([['param0', 'x']])
 	})
 
 	it('does not name arguments it cannot place', () => {
@@ -1333,6 +1339,13 @@ describe('referenceAt', () => {
 		expect(evaluate(next, env).value).toBe(7)
 	})
 
+	it('is not open, as what was there may have been', () => {
+		const next = referenceAt(parse('{a = [1 2] q = ^{open: true label: "Q"} [3 4] q}'), env, 'binding:q', 'binding:a')!
+		expect(print(next)).toContain('q = ^{label: "Q"} a')
+		const bare = referenceAt(parse('{a = [1 2] q = ^{open: true} [3 4] q}'), env, 'binding:q', 'binding:a')!
+		expect(print(bare)).toContain('q = a')
+	})
+
 	it('keeps metadata', () => {
 		expect(linked('{a = 1 b = ^{label: "B"} 2}', 'binding:b', 'binding:a')).toBe('{a = 1 b = ^{label: "B"} a}')
 	})
@@ -1434,6 +1447,11 @@ describe('writtenReference', () => {
 	it('is a path from the top to anything further in', () => {
 		expect(written('{a = [1 2]}', 'binding:a/1')).toBe('/a/1')
 		expect(written('{f = (=> [p: _]: _ p) a = (f [3 4])}', 'binding:a/arg0/1')).toBe('/a/p:/1')
+	})
+
+	it('is of what is drawn by its name, and there is none of what has no name', () => {
+		expect(written('{main = [a = 1 2]}', 'binding:a')).toBe('/main/a')
+		expect(written('{main = [a = 1 2]}', 'element:1')).toBeNull()
 	})
 
 	it('comes to it, as code at the top of the program', () => {
@@ -1655,6 +1673,19 @@ describe('holdsRows', () => {
 		expect(holdsRows([[0, 0], [1, 1]])).toBe(true)
 		expect(holdsRows([0, 90])).toBe(false)
 		expect(holdsRows(3)).toBe(false)
+		expect(holdsRows([{ fill: 'red' }, { fill: 'blue' }])).toBe(true)
+		expect(holdsRows(['a', 'b'])).toBe(false)
+	})
+})
+
+describe('countOf', () => {
+	it('says how many a vector holds, of what its type calls one', () => {
+		const number = evaluate(parse('number'), env).value as TypeValue
+		const shapes = withTypeMeta(makeTupleType([], number), parse('{item: "shape"}') as RecordAST)
+		expect(countOf([{}, {}], shapes)).toBe('2 shapes')
+		expect(countOf([{}], shapes)).toBe('1 shape')
+		expect(countOf([[0, 0], [1, 1]], null)).toBe('2 items')
+		expect(countOf([1, 2], shapes)).toBeNull()
 	})
 })
 
@@ -1679,5 +1710,14 @@ describe('a row that is open', () => {
 	it('is the same row, with the same slots, open or not', () => {
 		const labelsOf = (src: string) => viewOf(parse(src), env).slots.map(s => s.label)
 		expect(labelsOf('^{open: true} {x: 1 y: 2}')).toEqual(labelsOf('{x: 1 y: 2}'))
+	})
+})
+
+describe('a number that is cast', () => {
+	it('is kept to what the type it is cast to says, as one a parameter takes is', () => {
+		const root = parse('{Width = (: number min: 0) w = ^Width 14}')
+		const [, w] = viewOf(root, env).slots
+		const [value] = viewOf(w!.ast, w!.env).slots
+		expect(numberOptionsAt(value!)).toEqual({ min: 0 })
 	})
 })

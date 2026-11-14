@@ -111,7 +111,7 @@ describe('ungrouped, of what a path is made from', () => {
 	})
 
 	it('has what it was made by and what it was drawn by go on', () => {
-		expect(print(of(`[c = (style (path.offset ${R} 5) fill: "#ff0000")]`)!.ast)).toBe(`{main = [c = (style ${R} fill: "#ff0000")]}`)
+		expect(print(of(`[c = (style (path.offset ${R} 5) {fill: "#ff0000"})]`)!.ast)).toBe(`{main = [c = (style ${R} {fill: "#ff0000"})]}`)
 	})
 
 	it('lets all of what is united go, where it was, each by what it is', () => {
@@ -121,20 +121,20 @@ describe('ungrouped, of what a path is made from', () => {
 	})
 
 	it('has what had a name in there keep it, under its style too', () => {
-		const result = of(`[c = (style (path.unite a = ${R} b = ${C}) stroke: "#000000")]`)!
-		expect(print(result.ast)).toBe(`{main = [a = (style ${R} stroke: "#000000") b = (style ${C} stroke: "#000000")]}`)
+		const result = of(`[c = (style (path.unite a = ${R} b = ${C}) {stroke: "#000000"})]`)!
+		expect(print(result.ast)).toBe(`{main = [a = (style ${R} {stroke: "#000000"}) b = (style ${C} {stroke: "#000000"})]}`)
 		expect(result.rows).toEqual(['binding:a', 'binding:b'])
 	})
 
 	it('has each of them drawn by what the whole was', () => {
-		expect(print(of(`[c = (style (path.subtract ${R} ${C}) fill: "#ff0000")]`)!.ast)).toBe(
-			`{main = [rect1 = (style ${R} fill: "#ff0000") circle1 = (style ${C} fill: "#ff0000")]}`
+		expect(print(of(`[c = (style (path.subtract ${R} ${C}) {fill: "#ff0000"})]`)!.ast)).toBe(
+			`{main = [rect1 = (style ${R} {fill: "#ff0000"}) circle1 = (style ${C} {fill: "#ff0000"})]}`
 		)
 	})
 
 	it('goes for a style that is around what is in it, as that had nothing to say', () => {
-		expect(print(of(`[c = (style (path.offset (style ${R} fill: "#00ff00") 5) fill: "#ff0000")]`)!.ast)).toBe(
-			`{main = [c = (style ${R} fill: "#ff0000")]}`
+		expect(print(of(`[c = (style (path.offset (style ${R} {fill: "#00ff00"}) 5) {fill: "#ff0000"})]`)!.ast)).toBe(
+			`{main = [c = (style ${R} {fill: "#ff0000"})]}`
 		)
 	})
 
@@ -162,7 +162,7 @@ describe('ungrouped, of what a path is made from', () => {
 
 	it('is nothing, for what is made from no path', () => {
 		expect(of(`[c = ${R}]`)).toBeNull()
-		expect(of(`[c = (style ${R} fill: "#ff0000")]`)).toBeNull()
+		expect(of(`[c = (style ${R} {fill: "#ff0000"})]`)).toBeNull()
 		expect(of('[c = (+ 1 2)]')).toBeNull()
 		expect(of(`[c = (path.bounds ${R})]`)).toBeNull()
 	})

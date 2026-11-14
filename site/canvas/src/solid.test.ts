@@ -128,7 +128,7 @@ describe('what was written before', () => {
 
 	it('has lines out from a center come to a group of them, each styled as the whole was', () => {
 		expect(writtenAsNow('(path.radial [10 20] [[0 5 15] [90 0 10]])')).toBe('[line1 = (path.line [15 20] [25 20]) line2 = (path.line [10 20] [10 30])]')
-		expect(writtenAsNow('(style (path.radial [0 0] [[0 1 2]]) stroke: "#fff" width: 3)')).toBe('[line1 = (style (path.line [1 0] [2 0]) stroke: "#fff" width: 3)]')
+		expect(writtenAsNow('(style (path.radial [0 0] [[0 1 2]]) {stroke: "#fff" width: 3})')).toBe('[line1 = (style (path.line [1 0] [2 0]) {stroke: "#fff" width: 3})]')
 		const worked = '(path.radial [0 0] (map (range 0 3) f))'
 		expect(writtenAsNow(worked)).toBe(worked)
 	})

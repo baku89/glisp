@@ -29,6 +29,7 @@ import {
 	layersOf,
 	layersVectorOf,
 	type Slot,
+	slotCalled,
 	viewOf,
 	type SlotAction,
 	type SlotCommand,
@@ -52,8 +53,7 @@ export function reach(root: AST, env: Env, path: string): Reached | null {
 	let parent = root
 	let expected: TypeValue | null = null
 	for (const key of path.split('/')) {
-		const slots: readonly Slot[] = viewOf(node, nodeEnv, expected).slots
-		const slot = slots.find(s => s.key === key)
+		const slot = slotCalled(viewOf(node, nodeEnv, expected), key)
 		if (slot === undefined) return null
 		chain.push(slot)
 		parent = node

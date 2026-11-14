@@ -1,6 +1,6 @@
 import { type AST, buildPrelude, check, evaluate, infer, LetAST, parse as expression, print, typeFits, type TypeValue } from '@glisp/lang'
 import { combined, filtersFor, nameMadeBy, wrappedAt } from '@glisp/tweeq/filters'
-import { layersOf, moveBinding, renameBindingAt, viewOf, withLayerAdded, withOpenRow } from '@glisp/tweeq/structure'
+import { isOpenListed, layersOf, moveBinding, renameBindingAt, viewOf, withLayerAdded, withOpenListed, withOpenRow } from '@glisp/tweeq/structure'
 import { pastedRows, reach, withoutRows } from '@glisp/tweeq/rowsClipboard'
 import { keptReferences } from '@glisp/tweeq/keptReferences'
 import { bound, parse } from './program.testing'
@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { withGraphics } from './graphics'
 import { allPaintedRows, arranged, crumbsOf, grouped, ungrouped, withSolid, withGraphPaperToggled } from './rows'
 import { svgOfRows } from './svg'
-import { canIsolate, changed, diveAt, diveIntoRow, hasRow, gripAt, isGroupRow, isOutside, labelOfRow, paintAt, rowsListedIn, rowInGroup, rowsPaintedBy, rowsToTake, rowTakenAt, sceneOf, valueOfRow, paintedRow, withLayersFromOrder, withPaint, withPaintOfRows } from './scene'
+import { canIsolate, isDrawnAt, changed, diveAt, diveIntoRow, hasRow, gripAt, isGroupRow, isOutside, labelOfRow, paintAt, rowsListedIn, rowInGroup, rowsPaintedBy, rowsToTake, rowTakenAt, sceneOf, valueOfRow, paintedRow, withLayersFromOrder, withPaint, withPaintOfRows } from './scene'
 import { bounds } from 'pave/path/metrics'
 import type { Path } from './graphics'
 
@@ -226,8 +226,8 @@ describe('what is put around what is drawn', () => {
 		}
 		const problems = (ast: AST) => evaluate(ast, env).diagnostics.map(({ message }) => message)
 		const styled = `[
-			ngon = (style ${NGON} fill: "#000000")
-			dots = (style (path.unite (path.circle /ngon/path:/center: 10) (path.circle [/ngon/path:/radius: 0] 10)) fill: "#000000")
+			ngon = (style ${NGON} {fill: "#000000"})
+			dots = (style (path.unite (path.circle /ngon/path:/center: 10) (path.circle [/ngon/path:/radius: 0] 10)) {fill: "#000000"})
 			other = (path.circle /dots/path:/a:/center: 1)
 		]`
 
@@ -265,6 +265,27 @@ describe('what is put around what is drawn', () => {
 			expect(print(out)).toContain('b = (path.circle ../../a/center: 1)')
 			expect(print(out)).toContain('c = (path.circle [5 5] ../../a/radius:)')
 			expect(problems(out)).toEqual([])
+		})
+
+		it('fuses an arc with the polyline whose ends it goes by, as one closed path, either way round', () => {
+			const linked = `[
+				arc = ^{open: true} (style (path.arcThrough ../../line/path:/points:/0 [../../../axes1/origin:/0 -50] ../../line/path:/points:/3) {stroke: "#000000" width: 7})
+				line = (style (path.polyline [-70 ../../../axes1/origin:/1] [-30 80] [(negate ../../points:/1/0) ../points:/1/1] [(negate ../../points:/0/0) ../points:/0/1]) {stroke: "#000000" width: 7})
+				axes1 = (axes @[0 0])
+			]`
+			for (const names of [['line', 'arc'], ['arc', 'line']]) {
+				const next = on(linked)(...names)('path.fuse')!
+				expect(next).not.toBeNull()
+				expect(problems(next)).toEqual([])
+				expect(print(next)).toContain('(path.arcThrough ../line/points:/0 ')
+				expect(layersOf(next)).toEqual([names[0], 'axes1'])
+				const [shape] = sceneOf(next, env)
+				const { curves } = shape!.value as { curves: { closed: boolean; vertices: unknown[] }[] }
+				expect(curves).toHaveLength(1)
+				expect(curves[0]!.closed).toBe(true)
+				expect(curves[0]!.vertices).toHaveLength(4)
+				expect(shape!.paint?.width).toBe(7)
+			}
 		})
 	})
 })
@@ -344,7 +365,7 @@ describe('how a group is drawn', () => {
 })
 
 describe('going into something, as a double click does', () => {
-	const source = `[a = ${P(1)} g = [b = ${P(2)} h = [c = ${P(3)}]] m = (style (path.offset (path.offset ${P(4)} 1) 2) fill: "#000000")]`
+	const source = `[a = ${P(1)} g = [b = ${P(2)} h = [c = ${P(3)}]] m = (style (path.offset (path.offset ${P(4)} 1) 2) {fill: "#000000"})]`
 	const root = parse(source)
 	const [G, H, B, C] = ['binding:g', 'binding:g/binding:h', 'binding:g/binding:b', 'binding:g/binding:h/binding:c']
 	const M = 'binding:m/arg0'
@@ -389,7 +410,7 @@ describe('going into something, as a double click does', () => {
 })
 
 describe('a vector of what is drawn, with no names, as a spray comes to', () => {
-	const circle = (x: number) => `(style (path.d "M ${x + 1} 0 A 1 1 0 0 1 ${x - 1} 0 A 1 1 0 0 1 ${x + 1} 0 Z") fill: "#000000")`
+	const circle = (x: number) => `(style (path.d "M ${x + 1} 0 A 1 1 0 0 1 ${x - 1} 0 A 1 1 0 0 1 ${x + 1} 0 Z") {fill: "#000000"})`
 	const source = `[o = ${P(100)} s = [${circle(0)} ${circle(10)} ${circle(20)}] n = [1 2] v = [[1 2] [3 4]]]`
 	const root = parse(source)
 	const [S, FIRST] = ['binding:s', 'binding:s/0']
@@ -448,6 +469,19 @@ describe('a vector of what is drawn, with no names, as a spray comes to', () => 
 		expect(ungrouped(unheld, env, [S])).toBeNull()
 	})
 
+	it('has the one thing a call was made from go by the name of the row, not by its own as well', () => {
+		const held = parse(`[
+			transform1 = ^{open: true} (style (path.transform fuse1 = ^{open: true} (path.fuse line = (path.polyline [-50 /main/axes1/origin:/1] [0 40] [(negate ../../points:/0/0) ../points:/0/1]) arc = (path.arcThrough ../line/points:/2 [0 -30] ../line/points:/0)) (mat2d.translate [60 20])) {stroke: "#a17ec0" width: 9})
+			axes1 = (axes @[0 0])
+		]`) as LetAST
+		const result = ungrouped(held, env, ['binding:transform1'])!
+		const source = print(result.ast)
+		expect(source).toContain('transform1 = ^{open: true} (style ^{open: true} (path.fuse line = ')
+		expect(source).not.toContain('fuse1 =')
+		expect(print(parse(source))).toBe(source)
+		expect(evaluate(result.ast, env).diagnostics).toEqual([])
+	})
+
 	it('is left as it is, if something still refers to it', () => {
 		const used = parse(`[s = [${circle(0)} ${circle(10)}] t = s]`) as LetAST
 		const result = ungrouped(used, env, [S])
@@ -457,7 +491,7 @@ describe('a vector of what is drawn, with no names, as a spray comes to', () => 
 
 describe('going into what goes by a name', () => {
 	const C = '(path.circle [0 0] 10)'
-	const root = parse(`{r = (path.offset ${C} 1) [m = (style r fill: "#000000") n = r o = (path.offset r 2) p = ${P(9)}]}`)
+	const root = parse(`{r = (path.offset ${C} 1) [m = (style r {fill: "#000000"}) n = r o = (path.offset r 2) p = ${P(9)}]}`)
 	const [R, M, N, O] = ['binding:r', 'binding:m', 'binding:n', 'binding:o']
 
 	it('goes to where it is written, past a style', () => {
@@ -481,20 +515,20 @@ describe('going into what goes by a name', () => {
 	})
 
 	it('has nothing to go into in what is made from nothing, however it is named', () => {
-		const plain = parse(`{r = ${C} [m = (style r fill: "#000000")]}`)
+		const plain = parse(`{r = ${C} [m = (style r {fill: "#000000"})]}`)
 		expect(canIsolate(plain, env, 'binding:m')).toBe(false)
 	})
 })
 
 describe('what is listed in a row that is not a group', () => {
 	const root = parse(`{r = ${P(0)} [
-		u = (style (path.unite ${P(1)} ${P(2)} ${P(3)}) fill: "#000000")
+		u = (style (path.unite ${P(1)} ${P(2)} ${P(3)}) {fill: "#000000"})
 		h = (path.convexHull ${P(4)})
 		n = (path.offset (path.offset ${P(5)} 1) 2)
 		o = (path.offset r 2)
-		c = (style r fill: "#000000")
+		c = (style r {fill: "#000000"})
 		p = ${P(6)}
-		s = [(style ${P(7)} fill: "#000000") ${P(8)}]
+		s = [(style ${P(7)} {fill: "#000000"}) ${P(8)}]
 		v = [1 2]
 	]}`)
 	const listed = (row: string) => rowsListedIn(root, env, `binding:${row}`).map(it => it.replace(`binding:${row}/`, ''))
@@ -548,7 +582,7 @@ describe('a sketch', () => {
 
 	it('is a vector of what is drawn, of sketches among them, however deep', () => {
 		expect(fits('[]')).toBe(true)
-		expect(fits(`[${P(1)} (style ${P(2)} fill: "#000000") [1 2] (artboard (rect [0 0] [1 1]) [])]`)).toBe(true)
+		expect(fits(`[${P(1)} (style ${P(2)} {fill: "#000000"}) [1 2] (artboard (rect [0 0] [1 1]) [])]`)).toBe(true)
 		expect(fits(`[[${P(1)} [${P(2)}]]]`)).toBe(true)
 	})
 
@@ -557,17 +591,18 @@ describe('a sketch', () => {
 		expect(fits(`[${P(1)} "a"]`)).toBe(false)
 	})
 
-	it('is what an artboard holds', () => {
+	it('is what an artboard holds, along with anything else, which it does not draw', () => {
 		expect(check(expression(`(artboard (rect [0 0] [1 1]) [${P(1)}])`), env)).toEqual([])
-		expect(check(expression('(artboard (rect [0 0] [1 1]) ["a"])'), env)).not.toEqual([])
+		expect(check(expression('(artboard (rect [0 0] [1 1]) ["a"])'), env)).toEqual([])
+		expect(check(expression('(artboard (rect [0 0] [1 1]) "a")'), env)).not.toEqual([])
 	})
 })
 
 describe('the levels gone into', () => {
 	const root = parse(`{r = (path.offset ${P(0)} 1) [
 		g = [h = [a = ${P(1)}]]
-		n = (style (path.offset (path.offset ${P(2)} 1) 2) fill: "#000000")
-		m = (style r fill: "#000000")
+		n = (style (path.offset (path.offset ${P(2)} 1) 2) {fill: "#000000"})
+		m = (style r {fill: "#000000"})
 		o = (path.offset r 2)
 	]}`)
 	const crumbs = (gone: string[]) => crumbsOf(root, env, gone).map(({ label }) => label)
@@ -633,7 +668,7 @@ describe('what is taken away, that something was drawn by', () => {
 
 	it('leaves what a point is between, and how far, as it was: only the end it lost is what it came to', () => {
 		const before = parse(
-			'[point2 = ^point (vec2.lerp [-222.6 -583.9] ../../line5/path:/end: 0.493) line5 = (style (path.line [-428 -498] [-142.1 -938.8]) stroke: "#32db86" width: 11)]'
+			'[point2 = ^point (vec2.lerp [-222.6 -583.9] ../../line5/path:/end: 0.493) line5 = (style (path.line [-428 -498] [-142.1 -938.8]) {stroke: "#32db86" width: 11})]'
 		)
 		const { ast } = keptReferences(before, withoutRows(before, env, ['binding:line5']), env)
 		expect(print(ast)).toBe('{main = [point2 = ^point (vec2.lerp [-222.6 -583.9] [-142.1 -938.8] 0.493)]}')
@@ -698,5 +733,45 @@ describe('a double click on a row in a list', () => {
 	it('goes nowhere it is already, or that is not there', () => {
 		expect(dive('binding:r', ['binding:r'])).toBeNull()
 		expect(dive('binding:nothing')).toBeNull()
+	})
+})
+
+describe('a row among layers that is open', () => {
+	const styled = expression('(style (path.offset c = (path.circle [0 0] 10) 5) {stroke: "red"})')
+
+	it('says so on what it lists, which a style only holds, and not on the style', () => {
+		const open = withOpenListed(styled, env, true)
+		expect(print(open)).toBe('(style ^{open: true} (path.offset c = (path.circle [0 0] 10) 5) {stroke: "red"})')
+		expect(isOpenListed(open, env)).toBe(true)
+		expect(print(withOpenListed(open, env, false))).toBe(print(styled))
+	})
+
+	it('is not open for what is said of the style around it, which is taken off once it says', () => {
+		const around = expression('^{open: true} (style (path.offset c = (path.circle [0 0] 10) 5) {stroke: "red"})')
+		expect(isOpenListed(around, env)).toBe(false)
+		expect(print(withOpenListed(around, env, true))).toBe('(style ^{open: true} (path.offset c = (path.circle [0 0] 10) 5) {stroke: "red"})')
+	})
+
+	it('says so on itself, where it holds nothing else', () => {
+		expect(print(withOpenListed(expression('(path.offset c = (path.circle [0 0] 10) 5)'), env, true))).toBe(
+			'^{open: true} (path.offset c = (path.circle [0 0] 10) 5)'
+		)
+	})
+})
+
+describe('what has to do with what is drawn', () => {
+	const root = parse(`{w = 3 [g = [n = 2 a = ${P(1)}] s = (style ${P(2)} {fill: "#000000"})]}`)
+	const drawn = (row: string) => isDrawnAt(root, env, row)
+
+	it('is what is drawn, what holds it, and what it is made of', () => {
+		expect(drawn('binding:g')).toBe(true)
+		expect(drawn('binding:g/binding:a')).toBe(true)
+		expect(drawn('binding:s')).toBe(true)
+		expect(drawn('binding:s/arg0')).toBe(true)
+	})
+
+	it('is not a number among layers, or one that is only bound', () => {
+		expect(drawn('binding:g/binding:n')).toBe(false)
+		expect(drawn('binding:w')).toBe(false)
 	})
 })

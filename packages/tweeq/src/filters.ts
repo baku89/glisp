@@ -63,6 +63,8 @@ export interface Filter {
 	/** As it is written, like `path.offset`. */
 	readonly name: string
 	readonly label: string
+	/** What else it is known as, for finding it by. */
+	readonly aliases?: readonly string[]
 	readonly fn: TypedHostFn
 	/** The parameters left that want another like what it was given, so that is to be asked for. */
 	readonly more: readonly { readonly name: string; readonly type: TypeValue }[]
@@ -98,12 +100,29 @@ function wanted(fn: TypedHostFn, values: readonly unknown[]): number | null {
 const titled = (name: string, fn: TypedHostFn): string =>
 	(fn as { label?: string }).label ?? name.split('.').at(-1)!
 
+/**
+ * What else something is known as: what `withDoc` said of a function a host gave, and what is
+ * written as `^{aliases: [...]}` where it is bound.
+ */
+function aliasesOf(value: unknown, bound?: AST): { readonly aliases?: readonly string[] } {
+	const given = (value as { aliases?: readonly string[] } | null)?.aliases ?? []
+	const said = bound?.kind === 'meta' ? bound.metadata.get('aliases') : undefined
+	const written =
+		said?.kind === 'vec'
+			? said.elements.flatMap(element =>
+					element.kind === 'lit' && typeof element.value === 'string' ? [element.value] : []
+				)
+			: []
+	const aliases = [...given, ...written]
+	return aliases.length > 0 ? { aliases } : {}
+}
+
 /** What is bound in `env` that can be called, members of a type included, nearest first. */
 export function functionsIn(env: Env): Filter[] {
 	const found = new Map<string, Filter>()
-	const add = (name: string, value: unknown): void => {
+	const add = (name: string, value: unknown, bound?: AST): void => {
 		if (!found.has(name) && isTypedHostFn(value)) {
-			found.set(name, { name, label: titled(name, value), fn: value, more: [] })
+			found.set(name, { name, label: titled(name, value), ...aliasesOf(value, bound), fn: value, more: [] })
 		}
 	}
 	for (let frame = env; frame !== null; frame = frame.parent) {
@@ -112,10 +131,10 @@ export function functionsIn(env: Env): Filter[] {
 			const { value } = evaluate(inner, bound)
 			// What a prelude writes in Glisp is there as much as what is given to it.
 			if (isGlispClosure(value) && !found.has(name)) {
-				found.set(name, { name, label: name, fn: asHostFn(value), more: [] })
+				found.set(name, { name, label: name, ...aliasesOf(null, ast), fn: asHostFn(value), more: [] })
 			}
 			if (inner.kind !== 'host') continue
-			add(name, value)
+			add(name, value, ast)
 			const { members } = (value ?? {}) as Partial<TypeValue>
 			for (const [member, of] of Object.entries(members ?? {})) add(`${name}.${member}`, of)
 		}
@@ -149,7 +168,7 @@ export function functionsOfProgram(root: LetAST, env: Env): Filter[] {
 	const frame = pushLetFrame(root, env)
 	return [...(frame?.bindings ?? [])].flatMap(([name, { ast, env: bound }]): Filter[] => {
 		const { value } = evaluate(ast, bound)
-		return isGlispClosure(value) ? [{ name, label: name, fn: asHostFn(value), more: [] }] : []
+		return isGlispClosure(value) ? [{ name, label: name, ...aliasesOf(null, ast), fn: asHostFn(value), more: [] }] : []
 	})
 }
 

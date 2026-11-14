@@ -26,6 +26,10 @@ import {
 	toAst,
 	typeFits,
 	type TypeValue,
+	infer,
+	distanceBetween,
+	isOmittable,
+	withoutUnit,
 	unwrapLazy,
 	VecAST,
 	withoutMeta,
@@ -43,6 +47,8 @@ export interface Addable {
 	/** As it is written, like `path.circle`. */
 	readonly name: string
 	readonly label: string
+	/** What else it is known as, which it is found by as well. */
+	readonly aliases?: readonly string[]
 	readonly group: string
 	/** It is there to be asked for, and is not listed with nothing asked. */
 	readonly quiet?: boolean
@@ -67,8 +73,8 @@ const SHAPES: Readonly<Record<string, (x: number, y: number) => string>> = {
 	'path.rect': (x, y) => `[${x - 50} ${y - 50}] [100 100]`,
 	'path.square': (x, y) => `[${x - 50} ${y - 50}] 100`,
 	'path.qr': (x, y) => `[${x - 50} ${y - 50}] 100 "https://glisp.app"`,
-	'path.text': (x, y) => `[${x - 50} ${y}] "Text" 48`,
-	'path.textBox': (x, y) => `(path.rect [${x - 100} ${y - 60}] [200 120]) "Text in a box" 24`,
+	'path.text': (x, y) => `[${x - 50} ${y}] "Text" {size: 48}`,
+	'path.textBox': (x, y) => `(path.rect [${x - 100} ${y - 60}] [200 120]) "Text in a box" {size: 24}`,
 	'path.grid': (x, y) => `[${x - 50} ${y - 50}] [100 100]`,
 	'path.roundRect': (x, y) => `[${x - 50} ${y - 50}] [100 100] 12`,
 	'path.superellipse': (x, y) => `[${x} ${y}] [50 50] 2`,
@@ -160,6 +166,9 @@ const GUIDES: Readonly<
 			given === 0 ? `(ray.fromPoints [${x} ${y}] [${x + 100} ${y}])` : `(ray.fromPoints [${x} ${y}] [${x} ${y}])`,
 	},
 	'ray.at': { label: 'Ray at an Angle', stem: 'ray', places: 1, code: (x, y) => `(ray.at [${x} ${y}] 0)` },
+	// A matrix starts where it was asked for, doing nothing else, for its handles to be there.
+	'mat2d.trs': { label: 'Translate, Rotate, Scale', stem: 'matrix', code: (x, y) => `(mat2d.trs [${x} ${y}])` },
+	'mat2d.fromPoints': { label: 'From Points', stem: 'matrix', code: (x, y) => `(mat2d.fromPoints [[${x} ${y}] [${x} ${y}]])` },
 	rect: {
 		label: 'Rect',
 		stem: 'rect',
@@ -184,6 +193,15 @@ function pointsSelected(root: LetAST, env: Env, selected: readonly string[]): st
 	return selected.filter(path => points.has(path) || (!rows.has(path) && isPoint(path)))
 }
 
+/**
+ * Whether what is at `rows` is all there to see by and to refer to, as points are, and nothing
+ * drawn: what is made of those refers to them where they are, and does not take them into itself.
+ */
+export function areGuides(root: LetAST, env: Env, rows: readonly string[]): boolean {
+	const draws = new Map(paintedIn(root, env).map(({ row, draw }) => [row, draw]))
+	return rows.length > 0 && rows.every(row => GUIDE_DRAWS.has(draws.get(row) ?? ''))
+}
+
 function withReferences(root: LetAST, env: Env, row: string, given: ReadonlyMap<number, string>): LetAST {
 	return [...given].reduce<LetAST>((ast, [i, of]) => {
 		const next = referredTo(ast, env, `${row}/arg${i}`, of) ?? (i === 0 ? castReferring(ast, env, row, of) : null)
@@ -195,7 +213,7 @@ function withReferences(root: LetAST, env: Env, row: string, given: ReadonlyMap<
  * `root` with the row at `row`, a value cast as something, as `^point [x y]` is, being what is at
  * `of` cast as that: what it is cast as can only be referred through as a whole.
  */
-function castReferring(root: LetAST, env: Env, row: string, of: string): AST | null {
+export function castReferring(root: LetAST, env: Env, row: string, of: string): AST | null {
 	const written = reach(root, env, row)?.chain.at(-1)?.ast
 	const cast = written?.kind === 'meta' ? written.expr : written
 	if (!(cast instanceof CallAST) || cast.head.kind !== 'sym' || cast.head.name !== '^') return null
@@ -212,6 +230,10 @@ function castReferring(root: LetAST, env: Env, row: string, of: string): AST | n
 	return inPlace(referred, env, row, new CallAST(cast.head, [within, ...rest], cast.kwargs))
 }
 
+/** Whether `type` says what it is of, as a place. How far something moves is not where something is, though both are two numbers. */
+const says = (type: TypeValue | undefined): type is TypeValue =>
+	type !== undefined && type.typeName !== '_' && textOf(type.meta?.get('name')) !== 'translation'
+
 /**
  * Of what is selected, what goes in which argument of `fn`: each in the first one left of its
  * type, so that of several of a type, the one selected first comes first. Where every argument
@@ -225,18 +247,20 @@ function selectionFor(
 	fn: TypedHostFn,
 	selected: readonly string[]
 ): { given: ReadonlyMap<number, string>; into: string | null } {
-	// How far something moves is not where something is, though both are two numbers.
-	const says = (type: TypeValue | undefined): type is TypeValue =>
-		type !== undefined && type.typeName !== '_' && textOf(type.meta?.get('name')) !== 'translation'
 	const values = selected.flatMap(path => {
 		const value = valueAt(root, env, path)
 		return value === undefined ? [] : [{ path, value }]
 	})
 	const given = new Map<number, string>()
 	const left: typeof values = []
+	// Only where every argument before those is written, so that each is where it is counted to be.
+	const tail = (fn.optional?.size ?? 0) === 0 ? fn.variadicTail : undefined
+	let more = 0
 	for (const one of values) {
 		const arg = fn.paramTypes.findIndex((type, j) => !given.has(j) && says(type) && type.fits(one.value))
 		if (arg >= 0) given.set(arg, one.path)
+		// What takes as many as there are takes it after the rest, as a hull does all that is selected.
+		else if (says(tail) && tail.fits(one.value)) given.set(fn.paramTypes.length + more++, one.path)
 		else left.push(one)
 	}
 	// What none of it could be, as a ratio is not a point, starts as it would.
@@ -482,17 +506,19 @@ function keptAsImage(root: AST, env: Env, path: string, name: string, was: unkno
 /** A call of a function the program has, starting where it says it is, or else as it would. */
 function callOfClosure(name: string, closure: GlispClosure, env: Env, at: Vec): CallAST {
 	const given = closure.ast.params.filter(({ optional, variadic }) => !optional && !variadic)
+	// Each place after the first is further across, for what goes from one to another to be seen.
+	let places = 0
 	return new CallAST(
 		new SymAST(name),
 		given.map(({ type }) => {
 			const resolved = resolveTypeSlot(type, closure.capturedEnv)
-			return isPlace(resolved) ? toAst(at, env) : defaultFor(resolved, env)
+			return isPlace(resolved) ? toAst([at[0] + APART * places++, at[1]], env) : defaultFor(resolved, env)
 		})
 	)
 }
 
 /** What is drawn as a row of its own, there to see by and to refer to, rather than as a shape. */
-const GUIDE_DRAWS: ReadonlySet<string> = new Set(['point', 'line', 'ray', 'frame'])
+const GUIDE_DRAWS: ReadonlySet<string> = new Set(['point', 'line', 'ray', 'frame', 'matrix'])
 
 /**
  * How what `filter` gives is drawn, by what its type says: `path` for a shape, or one of
@@ -503,10 +529,32 @@ function drawnBy(filter: Filter, root: LetAST, env: Env): string | null {
 	const type = filter.fn.returnType
 	const draw = drawOf(type)
 	if (draw !== null) return draw === 'path' || GUIDE_DRAWS.has(draw) ? draw : null
+	// Several things that are drawn, as places scattered are, are drawn as much as one is.
+	const many = drawnAs(type)
+	if (many !== null) return many
 	if (type?.typeName !== '_') return null
-	const { value } = evaluate(callOf(filter, [], env), pushLetFrame(root, env))
+	// What does not say is known by what a call of it would be, where that can be told without running
+	// it: several things drawn, as a sketch is, are drawn as much as one is.
+	const within = pushLetFrame(root, env)
+	const call = callOf(filter, [], env)
+	const told = drawnAs(infer(call, within))
+	if (told !== null) return told
+	const { value } = evaluate(call, within)
 	return isPath(value) || isStyled(value) ? 'path' : null
 }
+
+/** How what is of `type` is drawn: as its type says, or as a shape if it is only made of what is drawn. */
+function drawnAs(type: TypeValue | null): string | null {
+	const draw = drawOf(type)
+	if (draw !== null) return draw === 'path' || GUIDE_DRAWS.has(draw) ? draw : null
+	if (type === null) return null
+	const { shape } = unwrapLazy(type)
+	const parts = shape.kind === 'tuple' ? [...shape.elements, ...(shape.rest ? [shape.rest] : [])] : shape.kind === 'vector' ? [shape.element] : []
+	return parts.length > 0 && parts.every(part => drawnAs(part) !== null) ? 'path' : null
+}
+
+/** What else `filter` is known as, to say of what is listed for it, if it is known as anything. */
+const known = ({ aliases }: Filter): Pick<Addable, 'aliases'> => (aliases === undefined ? {} : { aliases })
 
 /**
  * All that can be called from `root` in `env` that gives something drawn, by group, in the
@@ -518,7 +566,7 @@ export function addablesIn(root: LetAST, env: Env): readonly Addable[] {
 	const mine = own.flatMap((filter): Addable[] => {
 		const draw = drawnBy(filter, root, env)
 		if (draw === null) return []
-		return [{ name: filter.name, label: filter.label, group: 'Project', ...(draw === 'path' ? {} : { alone: true }) }]
+		return [{ name: filter.name, label: filter.label, ...known(filter), group: 'Project', ...(draw === 'path' ? {} : { alone: true }) }]
 	})
 	// Whatever the program can see that gives something drawn, by what it says it gives.
 	const found = functionsIn(env)
@@ -531,14 +579,17 @@ export function addablesIn(root: LetAST, env: Env): readonly Addable[] {
 		.filter(({ draw }) => draw === 'path')
 		.map(({ filter }): Addable => {
 			const group = groupOf(filter)
-			return { name: filter.name, label: filter.label, group, ...(group === 'Shapes' ? {} : { quiet: true }) }
+			return { name: filter.name, label: filter.label, ...known(filter), group, ...(group === 'Shapes' ? {} : { quiet: true }) }
 		})
 	// What is said of how some are put down comes first, in that order, then the rest as found.
-	const ofGuides = new Map(found.filter(({ draw }) => draw !== 'path').map(({ filter }) => [filter.name, filter.label]))
+	const ofGuides = new Map(found.filter(({ draw }) => draw !== 'path').map(({ filter }) => [filter.name, filter]))
 	const guides = [
 		...Object.keys(GUIDES).filter(name => !seen.has(name) && (ofGuides.has(name) || !functionsIn(env).some(f => f.name === name))),
 		...[...ofGuides.keys()].filter(name => !(name in GUIDES)),
-	].map((name): Addable => ({ name, label: GUIDES[name]?.label ?? ofGuides.get(name)!, group: 'Guides', alone: true }))
+	].map((name): Addable => {
+		const filter = ofGuides.get(name)
+		return { name, label: GUIDES[name]?.label ?? filter!.label, ...(filter ? known(filter) : {}), group: 'Guides', alone: true }
+	})
 	const ofCanvas = OF_CANVAS.filter(({ name }) => !seen.has(name))
 	return [...mine, ...given, ...guides, ...ofCanvas]
 		.map((item, i) => [item, i] as const)
@@ -546,14 +597,46 @@ export function addablesIn(root: LetAST, env: Env): readonly Addable[] {
 		.map(([item]) => item)
 }
 
+/**
+ * Of `items`, those that have to do with what is selected: what takes something of the kind that one
+ * of those is, or gives it, as an offset of a path has nothing to do with a point. What does not say
+ * what it takes or gives may be of any kind, and what is of the canvas is of no function. With
+ * nothing selected, all of them.
+ */
+export function concerning(root: LetAST, env: Env, items: readonly Addable[], selected: readonly string[]): readonly Addable[] {
+	// What is drawn with a style is also the path it is drawn of, which is what goes around it takes.
+	const values = selected.flatMap(path => {
+		const value = valueAt(root, env, path)
+		return value === undefined ? [] : isStyled(value) ? [value, value.path] : [value]
+	})
+	if (values.length === 0) return items
+	const ofCanvas = new Set(OF_CANVAS.map(({ name }) => name))
+	const own = functionsOfProgram(root, env)
+	const fns = new Map([...functionsIn(env), ...own].map(({ name, fn }) => [name, fn]))
+	const isOf = (type: TypeValue | undefined): boolean =>
+		type !== undefined && (type.typeName === '_' || type.shape.kind === 'var' || (says(type) && values.some(value => type.fits(value))))
+	return items.filter(({ name }) => {
+		const fn = own.some(other => other.name === name) || !ofCanvas.has(name) ? fns.get(name) : undefined
+		if (fn !== undefined) return [...fn.paramTypes, fn.variadicTail, fn.returnType].some(isOf)
+		// What is put down by its places, and is no function, takes a place.
+		const guide = GUIDES[name]
+		return guide === undefined || ((guide.places ?? 0) > 0 && values.some(isVec))
+	})
+}
+
 /** How well `query` goes with something, lower being better, or null if it does not. */
-function fit({ label, name }: Pick<Addable, 'label' | 'name'>, query: string): number | null {
+function fit({ label, name, aliases = [] }: Pick<Addable, 'label' | 'name' | 'aliases'>, query: string): number | null {
 	const said = label.toLowerCase()
 	const written = name.toLowerCase()
+	const also = aliases.map(alias => alias.toLowerCase())
 	if (said.startsWith(query)) return 0
 	if (written.slice(written.lastIndexOf('.') + 1).startsWith(query)) return 1
+	// What else it is known as finds it as its name does, as `union` is `unite`.
+	if (also.some(alias => alias.startsWith(query))) return 1
 	if (said.split(/\s+/).some(word => word.startsWith(query))) return 2
+	if (also.some(alias => alias.split(/\s+/).some(word => word.startsWith(query)))) return 2
 	if (said.includes(query) || written.includes(query)) return 3
+	if (also.some(alias => alias.includes(query))) return 3
 	// In order, with others between, as `rr` is a round rectangle.
 	let at = 0
 	for (const letter of written) if (letter === query[at]) at++
@@ -564,7 +647,7 @@ function fit({ label, name }: Pick<Addable, 'label' | 'name'>, query: string): n
  * Of `items`, those that go with `query`, the best first, with what is drawn before what
  * is not, of those alike. With nothing asked, what is not quiet, as it is.
  */
-export function matching<T extends Pick<Addable, 'label' | 'name' | 'quiet'>>(
+export function matching<T extends Pick<Addable, 'label' | 'name' | 'aliases' | 'quiet'>>(
 	items: readonly T[],
 	query: string
 ): readonly T[] {
@@ -629,7 +712,7 @@ export function withAdded(
 				? parse(guide.code(x, y, given.size))
 				: shape
 					? parse(`(${name} ${shape(x, y)})`)
-					: placed(callOf(filter!, [], env))
+					: withRoomFor(placed(callOf(filter!, [], env)), given)
 	if (into !== null) {
 		const kept = keepingWhereItIs(name, call, root, env, given, into)
 		const next = workedOutAt(into) !== null ? withCallOnto(root, env, into, kept, given) : withCallInto(root, env, into, kept, given)
@@ -637,6 +720,14 @@ export function withAdded(
 	}
 	const called = freeName(root, guide?.stem ?? stemOf(name))
 	return { ast: withReferences(withLayerAdded(root, called, call) as LetAST, env, `binding:${called}`, given), row: `binding:${called}` }
+}
+
+/** `call`, with nothing yet at each argument that `given` is to go in, past what it has. */
+function withRoomFor(call: CallAST, given: ReadonlyMap<number, string>): CallAST {
+	const most = Math.max(-1, ...given.keys())
+	if (most < call.args.length) return call
+	const room = Array.from({ length: most + 1 - call.args.length }, () => parse('()'))
+	return new CallAST(call.head, [...call.args, ...room], call.kwargs)
 }
 
 /** Something that can go in a place that wants a value: a function, or what is already there to refer to. */
@@ -683,6 +774,9 @@ export function fillersAt(root: LetAST, env: Env, path: string): readonly Filler
 	const before = errorsIn(root, env)
 	const seen = new Set<string>()
 	const values: Filler[] = []
+	// What is wanted there, past that it may be left out, which is what a value is near to or far from.
+	const meant = expected === null ? null : isOmittable(expected) ? withoutUnit(expected) : expected
+	const far = new Map<string, number>()
 	const where = path.startsWith('binding:') ? pushLetFrame(root, env) : env
 	for (let frame: Env = where; frame !== null; frame = frame.parent) {
 		// What a host gave that is not a function is a type or a constant, of which only some will do.
@@ -700,8 +794,14 @@ export function fillersAt(root: LetAST, env: Env, path: string): readonly Filler
 				if (diagnostics.some(({ level }) => level === 'error')) continue
 			}
 			values.push({ name, label: name, group: 'Values', value: true })
+			const type = meant === null ? null : infer(bound, at)
+			if (type !== null && meant !== null) far.set(name, distanceBetween(type, meant))
 		}
 	}
+	// What means what is wanted comes first, then what means less than that, the nearest first, and
+	// last what means something else: among those as near as each other, as they were found.
+	const farOf = (name: string): number => far.get(name) ?? Infinity
+	values.sort((a, b) => farOf(a.name) - farOf(b.name))
 	const own = functionsOfProgram(root, env)
 	const taken = new Set(own.map(({ name }) => name))
 	const wrapping = new Set(filtersFor([current], env, own).map(({ name }) => name))
@@ -711,6 +811,7 @@ export function fillersAt(root: LetAST, env: Env, path: string): readonly Filler
 			(filter): Filler => ({
 				name: filter.name,
 				label: filter.label,
+				...known(filter),
 				group: wrapping.has(filter.name) ? 'Wrap' : taken.has(filter.name) ? 'Project' : groupOf(filter),
 			})
 		)

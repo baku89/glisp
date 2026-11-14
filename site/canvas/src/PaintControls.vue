@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import type { AST } from '@glisp/lang'
 import { useEventListener } from '@vueuse/core'
+import { InputButton } from 'tweeq/InputButton'
+import { InputColor } from 'tweeq/InputColor'
 import { InputDropdown } from 'tweeq/InputDropdown'
 import { InputEnum } from 'tweeq/InputEnum'
 import { InputNumberList } from 'tweeq/InputNumberList'
-import { type MenuItem } from 'tweeq/Menu'
+import { Menu, type MenuItem } from 'tweeq/Menu'
 import { ParameterTree, ParameterTreeItem } from 'tweeq/ParameterGrid'
-import { computed, inject, ref, watch } from 'vue'
+import { Popover } from 'tweeq/Popover'
+import { useAppConfigStore } from 'tweeq/stores/appConfig'
+import { computed, inject, nextTick, ref, useTemplateRef, watch } from 'vue'
 
 import { type GlispDocument, LINKER, MixedNumber, SELECTION } from '@glisp/tweeq'
 import { isMixed } from '@glisp/tweeq/multiRows'
@@ -14,8 +18,9 @@ import { capitalCase, enumIconsOf, parseSource } from '@glisp/tweeq/structure'
 
 import { DASH_ICONS, DASH_KINDS, type DashKind, dashKindOf, dashOf } from './dashes'
 import { LINE_CAPS, LINE_JOINS, lineCapType, lineJoinType, NO_PAINT, type Paint } from './graphics'
+import PaintRowEnd from './PaintRowEnd.vue'
 import PaintSwatches from './PaintSwatches.vue'
-import { paintArgument, paintReferringTo, paintSource, paintWritten, strokeWithWidth, withPaintsSwapped, withPaintThrough } from './paintArguments'
+import { paintArgument, paintExtracted, paintMarked, paintReferringTo, paintSaid, paintSource, paintWholeExtracted, paintWritten, strokeWithWidth, withPaintsSwapped, withPaintThrough } from './paintArguments'
 import { paintAt, withPaint } from './scene'
 
 const props = withDefaults(
@@ -26,8 +31,14 @@ const props = withDefaults(
 		/** The tree it lines up with, in the panel it is in. */
 		treeName?: string
 		labelWidth?: number
+		/**
+		 * The two colors as squares one over the other, as a toolbox has them, for a tool in hand.
+		 * Without it they are rows like any other, each with its color, as an inspector has what
+		 * it is about.
+		 */
+		swatches?: boolean
 	}>(),
-	{ treeName: 'glisp.inspector', labelWidth: 110 }
+	{ treeName: 'glisp.inspector', labelWidth: 110, swatches: false }
 )
 
 const paints = computed<ReadonlyArray<{ row: string; paint: Paint }>>(() =>
@@ -39,6 +50,11 @@ const paints = computed<ReadonlyArray<{ row: string; paint: Paint }>>(() =>
 
 /** Only those with a line have anything to say of how it goes. */
 const lined = computed(() => paints.value.filter(({ paint }) => paint.stroke !== 'none'))
+/**
+ * With no line, how one would go is still there to see, as what it would be, and has no part in
+ * anything: its fields are as one that has no part is, and not as one left as it is by default.
+ */
+const unlined = computed(() => lined.value.length === 0)
 
 /** What to show of them: the first, and the first color of any that has one. */
 const paint = computed<Paint>(() => ({
@@ -47,13 +63,16 @@ const paint = computed<Paint>(() => ({
 }))
 
 const paintsOf = (key: keyof Paint) =>
-	key === 'fill' || key === 'stroke' ? paints.value : lined.value
+	key === 'fill' || key === 'stroke' || unlined.value ? paints.value : lined.value
 
 const valuesOf = <K extends keyof Paint>(key: K): Array<Paint[K]> =>
 	paintsOf(key).map(({ paint }) => paint[key])
 
 const mixed = (key: keyof Paint): boolean =>
 	isMixed(valuesOf(key).map(value => (Array.isArray(value) ? value.join() : value)))
+
+/** Each color there is among them, once, where they differ, for all of them to be seen side by side. */
+const mixedColors = (key: 'fill' | 'stroke'): string[] | undefined => (mixed(key) ? [...new Set(valuesOf(key))] : undefined)
 
 /**
  * What `part` says of each row, with `partOf` having what differs from one to the next.
@@ -66,7 +85,12 @@ function setEach(
 ): void {
 	const { root, env } = props.document
 	const next = rows.reduce(
-		(program, row, i) => write(program, env.value, row, partOf(i)),
+		(program, row, i) => {
+			const part = partOf(i)
+			// What is locked stays as it is, whatever is asked of it from here.
+			const locked = (Object.keys(part) as Array<keyof Paint>).some(key => paintSaid(program, env.value, row, key).pinned)
+			return locked ? program : write(program, env.value, row, part)
+		},
 		root.value as Parameters<typeof withPaint>[0]
 	)
 	setProgram(next)
@@ -103,8 +127,11 @@ const addBy = (event: MouseEvent, add: () => void): void => {
 const capIcons = enumIconsOf(lineCapType) ?? undefined
 const joinIcons = enumIconsOf(lineJoinType) ?? undefined
 
-/** Whether all there is to a line is out. Most of the time its color and width will do. */
-const lineOpen = ref(false)
+/**
+ * Whether all there is to a line is out. Most of the time its color and width will do. It is the
+ * app's rather than a row's, so the inspector and Tool Options show the same, and it is kept.
+ */
+const lineOpen = useAppConfigStore().ref('glisp.canvas.paint.lineOpen', false)
 
 /**
  * Whether the lengths of the dash, and where it begins, are out. They are a dash's own, under
@@ -147,6 +174,41 @@ const linker = inject(LINKER, null)
 
 /** One at a time: a reference is to one place, and these can be saying it of several. */
 const only = computed(() => (linker !== null && props.rows.length === 1 ? props.rows[0]! : null))
+
+/** How the one row says `key`, as the end of a parameter's row shows: locked, hidden, worked out. */
+const saidOf = (key: keyof Paint) =>
+	paintSaid(props.document.root.value, props.document.env.value, only.value ?? '', key)
+
+/** Locked or hidden, or no longer, which says it first where it is not said. */
+const mark = (key: keyof Paint, as: 'pin' | 'hide'): void => {
+	if (only.value === null) return
+	setProgram(paintMarked(props.document.root.value, props.document.env.value, only.value, key, as))
+}
+
+/** Which of them is being written as code, and the code as it is being typed. */
+const expressionOf = ref<keyof Paint | null>(null)
+const expressionText = ref('')
+const $expression = useTemplateRef<HTMLInputElement>('$expression')
+
+function editExpression(key: keyof Paint): void {
+	if (only.value === null || saidOf(key).pinned) return
+	expressionText.value = sourceOf(key) ?? ''
+	expressionOf.value = key
+	void nextTick(() => {
+		$expression.value?.focus()
+		$expression.value?.select()
+	})
+}
+
+/** What was typed is what it says, if it reads as code: anything else leaves it as it was. */
+function commitExpression(): void {
+	const key = expressionOf.value
+	expressionOf.value = null
+	const code = parseSource(expressionText.value)
+	if (key === null || code === null || only.value === null) return
+	if (expressionText.value === sourceOf(key)) return
+	setProgram(paintWritten(props.document.root.value, props.document.env.value, only.value, key, code))
+}
 
 const argumentOf = (key: keyof Paint): string | null =>
 	only.value && paintArgument(props.document.root.value, props.document.env.value, only.value, key)
@@ -230,6 +292,10 @@ const copySource = (key: keyof Paint): void => {
 	if (source !== null) void navigator.clipboard.writeText(source)
 }
 
+/** What they all say of one, given a name of its own that they refer to, if it can be. */
+const extracted = (key: keyof Paint) =>
+	paintExtracted(props.document.root.value, props.document.env.value, props.rows, key)
+
 const menuOf = (key: keyof Paint): MenuItem[] => [
 	{
 		label: 'Copy',
@@ -238,8 +304,40 @@ const menuOf = (key: keyof Paint): MenuItem[] => [
 		perform: () => copySource(key),
 	},
 	...referenceMenuOf(key),
+	...(only.value === null
+		? []
+		: [
+				{ label: 'Edit Expression', icon: 'mdi:code-parentheses', perform: () => editExpression(key) },
+				{ label: saidOf(key).pinned ? 'Unlock' : 'Lock', icon: 'mdi:lock', perform: () => mark(key, 'pin') },
+				{ label: saidOf(key).hidden ? 'Show' : 'Hide', icon: 'mdi:eye-off-outline', perform: () => mark(key, 'hide') },
+			]),
+	...(extracted(key) === null
+		? []
+		: [{ label: 'Extract Parameter', icon: 'mdi:variable', perform: () => void setProgram(extracted(key)?.ast ?? null) }]),
 	{ label: 'Delete', icon: 'mdi:delete-outline', bindIcon: ['⌫'], perform: () => remove(key) },
 ]
+
+/** All that they say of how they are drawn, given a name of its own that they refer to, if it can be. */
+const extractedWhole = () => paintWholeExtracted(props.document.root.value, props.document.env.value, props.rows)
+
+/** What can be done of the style as a whole, from what it is headed by. */
+const headingMenu = (): MenuItem[] =>
+	extractedWhole() === null
+		? []
+		: [{ label: 'Extract Parameter', icon: 'mdi:variable', perform: () => void setProgram(extractedWhole()?.ast ?? null) }]
+
+const $heading = useTemplateRef<HTMLElement>('$heading')
+const headingMenuAt = ref<[number, number] | null>(null)
+// What the menu has in it, made once it is opened.
+const headingItems = ref<MenuItem[]>([])
+
+function onHeadingMenu(event: MouseEvent): void {
+	const items = headingMenu()
+	if (items.length === 0) return
+	event.preventDefault()
+	headingItems.value = items
+	headingMenuAt.value = [event.clientX, event.clientY]
+}
 
 function deselect(): void {
 	if (ownSelection()) selection.value = null
@@ -300,8 +398,19 @@ useEventListener(
 <template>
 	<div class="PaintControls" data-selects-rows>
 		<div class="head">
-			<h3 class="heading">Style</h3>
+			<h3 ref="$heading" class="heading" @contextmenu="onHeadingMenu">Style</h3>
+			<Popover
+				v-if="headingMenuAt"
+				:reference="$heading"
+				:placement="headingMenuAt"
+				:open="true"
+				teleport=".TqViewport"
+				@update:open="$event || (headingMenuAt = null)"
+			>
+				<Menu :items="headingItems" @close="headingMenuAt = null" />
+			</Popover>
 			<PaintSwatches
+				v-if="swatches"
 				:fill="paint.fill"
 				:stroke="paint.stroke"
 				:mixedFill="mixed('fill')"
@@ -311,37 +420,93 @@ useEventListener(
 				@swap="swap"
 			/>
 		</div>
+		<!-- What one of them says, written as code, in place of the value it would be given below. -->
+		<label v-if="expressionOf !== null" class="expression">
+			<span class="of">{{ capitalCase(expressionOf) }}</span>
+			<input
+				ref="$expression"
+				v-model="expressionText"
+				spellcheck="false"
+				@keydown.enter.prevent="commitExpression"
+				@keydown.esc.prevent.stop="expressionOf = null"
+				@blur="commitExpression"
+			/>
+		</label>
 		<ParameterTree :name="treeName" :labelWidth="labelWidth">
 			<ParameterTreeItem
-				v-if="paint.stroke !== 'none'"
+				v-if="!swatches"
+				label="Fill"
+				:selected="isSelected('fill')"
+				:menuItems="() => menuOf('fill')"
+				@select="select('fill')"
+			>
+				<template v-if="only !== null" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('fill')" @pin="mark('fill', 'pin')" @hide="mark('fill', 'hide')" @expression="editExpression('fill')" />
+				</template>
+				<div class="color" data-takes-reference @focusin="select('fill')">
+					<InputColor alpha :modelValue="paint.fill" :mixed="mixedColors('fill')" :menuItems="() => menuOf('fill')" @update:modelValue="set({ fill: $event })" />
+					<InputButton
+						v-if="paint.fill !== 'none'"
+						ghost
+						narrow
+						icon="mdi:minus"
+						tooltip="No Fill"
+						@click="set({ fill: 'none' })"
+					/>
+				</div>
+			</ParameterTreeItem>
+			<ParameterTreeItem
 				v-model:open="lineOpen"
 				label="Stroke"
-				icon="ph:sliders-horizontal"
+				:icon="swatches ? 'ph:sliders-horizontal' : undefined"
 				expandable
-				:menuItems="menuOf('width')"
-				@select="addBy($event, () => (lineOpen = !lineOpen))"
+				:selected="!swatches && isSelected('stroke')"
+				:menuItems="() => menuOf(swatches ? 'width' : 'stroke')"
+				@select="swatches ? addBy($event, () => (lineOpen = !lineOpen)) : select('stroke')"
 			>
-				<div class="width" data-takes-reference @focusin="select('width')">
+				<template v-if="only !== null && !swatches" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('stroke')" @pin="mark('stroke', 'pin')" @hide="mark('stroke', 'hide')" @expression="editExpression('stroke')" />
+				</template>
+				<!-- Its color, where the two are not squares above, and how wide it is beside that. -->
+				<div class="line">
+				<div v-if="!swatches" class="color" data-takes-reference @focusin="select('stroke')">
+					<InputColor alpha :modelValue="paint.stroke" :mixed="mixedColors('stroke')" :menuItems="() => menuOf('stroke')" @update:modelValue="setStroke" />
+				</div>
+				<div class="width" :class="{ beside: !swatches }" data-takes-reference @focusin="select('width')">
 					<MixedNumber
 						leftIcon="mdi:format-line-weight"
 						:values="valuesOf('width')"
 						:items="menuOf('width')"
 						:min="0"
+						:disabled="unlined"
 						@update:values="setNumbers('width', $event)"
 					/>
+				</div>
+				<InputButton
+					v-if="!swatches && paint.stroke !== 'none'"
+					ghost
+					narrow
+					icon="mdi:minus"
+					tooltip="No Stroke"
+					@click="setStroke('none')"
+				/>
 				</div>
 				<template #children>
 					<ParameterTreeItem
 						label="Cap"
 						:selected="isSelected('cap')"
-						:menuItems="menuOf('cap')"
+						:menuItems="() => menuOf('cap')"
 						@select="select('cap')"
 					>
+				<template v-if="only !== null" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('cap')" @pin="mark('cap', 'pin')" @hide="mark('cap', 'hide')" @expression="editExpression('cap')" />
+				</template>
 						<div data-takes-reference @focusin="select('cap')">
 							<InputEnum
 								:modelValue="(mixed('cap') ? null : paint.cap) as Paint['cap']"
 								:options="[...LINE_CAPS]"
 								:icons="capIcons"
+								:disabled="unlined"
 								:labelizer="capitalCase"
 								@update:modelValue="set({ cap: $event })"
 							/>
@@ -350,14 +515,18 @@ useEventListener(
 					<ParameterTreeItem
 						label="Join"
 						:selected="isSelected('join')"
-						:menuItems="menuOf('join')"
+						:menuItems="() => menuOf('join')"
 						@select="select('join')"
 					>
+				<template v-if="only !== null" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('join')" @pin="mark('join', 'pin')" @hide="mark('join', 'hide')" @expression="editExpression('join')" />
+				</template>
 						<div data-takes-reference @focusin="select('join')">
 							<InputEnum
 								:modelValue="(mixed('join') ? null : paint.join) as Paint['join']"
 								:options="[...LINE_JOINS]"
 								:icons="joinIcons"
+								:disabled="unlined"
 								:labelizer="capitalCase"
 								@update:modelValue="set({ join: $event })"
 							/>
@@ -367,14 +536,17 @@ useEventListener(
 					<ParameterTreeItem
 						label="Miter"
 						:selected="isSelected('miterLimit')"
-						:menuItems="menuOf('miterLimit')"
+						:menuItems="() => menuOf('miterLimit')"
 						@select="select('miterLimit')"
 					>
+				<template v-if="only !== null" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('miterLimit')" @pin="mark('miterLimit', 'pin')" @hide="mark('miterLimit', 'hide')" @expression="editExpression('miterLimit')" />
+				</template>
 						<div data-takes-reference @focusin="select('miterLimit')">
 							<MixedNumber
 								:values="valuesOf('miterLimit')"
 								:min="1"
-								:disabled="!valuesOf('join').includes('miter')"
+								:disabled="unlined || !valuesOf('join').includes('miter')"
 								@update:values="setNumbers('miterLimit', $event)"
 							/>
 						</div>
@@ -384,15 +556,19 @@ useEventListener(
 						label="Dash"
 						expandable
 						:selected="isSelected('dash')"
-						:menuItems="menuOf('dash')"
+						:menuItems="() => menuOf('dash')"
 						@select="select('dash')"
 					>
+				<template v-if="only !== null" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('dash')" @pin="mark('dash', 'pin')" @hide="mark('dash', 'hide')" @expression="editExpression('dash')" />
+				</template>
 						<div data-takes-reference @focusin="select('dash')">
 							<!-- A list, since five kinds with their pictures do not fit in a row. -->
 							<InputDropdown
 								:modelValue="dashKind as DashKind"
 								:options="[...DASH_KINDS]"
 								:icons="dashIcons"
+								:disabled="unlined"
 								:labelizer="capitalCase"
 								@update:modelValue="setDashKind"
 							/>
@@ -408,15 +584,18 @@ useEventListener(
 							label="Pattern"
 							:hint="{ title: 'Pattern', description: 'How long a dash is, then a gap, and so on in turn.' }"
 							:selected="isSelected('dash')"
-							:menuItems="menuOf('dash')"
+							:menuItems="() => menuOf('dash')"
 							@select="select('dash')"
 						>
+				<template v-if="only !== null" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('dash')" @pin="mark('dash', 'pin')" @hide="mark('dash', 'hide')" @expression="editExpression('dash')" />
+				</template>
 							<div data-takes-reference @focusin="select('dash')">
 								<InputNumberList
 									:modelValue="mixed('dash') ? [] : paint.dash"
 									:min="0"
 									:atLeast="1"
-									:disabled="mixed('dash') || paint.dash.length === 0"
+									:disabled="unlined || mixed('dash') || paint.dash.length === 0"
 									@update:modelValue="set({ dash: $event })"
 								/>
 							</div>
@@ -424,13 +603,16 @@ useEventListener(
 						<ParameterTreeItem
 							label="Offset"
 							:selected="isSelected('dashOffset')"
-							:menuItems="menuOf('dashOffset')"
+							:menuItems="() => menuOf('dashOffset')"
 							@select="select('dashOffset')"
 						>
+				<template v-if="only !== null" #labelEnd>
+					<PaintRowEnd v-bind="saidOf('dashOffset')" @pin="mark('dashOffset', 'pin')" @hide="mark('dashOffset', 'hide')" @expression="editExpression('dashOffset')" />
+				</template>
 							<div data-takes-reference @focusin="select('dashOffset')">
 								<MixedNumber
 									:values="valuesOf('dashOffset')"
-									:disabled="valuesOf('dash').every(dash => dash.length === 0)"
+									:disabled="unlined || valuesOf('dash').every(dash => dash.length === 0)"
 									@update:values="setNumbers('dashOffset', $event)"
 								/>
 							</div>
@@ -462,5 +644,58 @@ useEventListener(
 	font: inherit;
 	/* A part of what is in the panel, as its parameters are, and not a title of the panel. */
 	color: var(--tq-color-text-mute);
+}
+/* A color, or that there is none, and what takes it away at the end. */
+.color {
+	display: flex;
+	flex: 1;
+	gap: var(--tq-gap-related);
+	align-items: center;
+	min-width: 0;
+}
+.color > :deep(.TqInputColor) {
+	flex: 1;
+	min-width: 0;
+}
+/* Code for what one of them says, across the panel, as it is longer than a value. */
+.expression {
+	display: flex;
+	gap: var(--tq-gap-related);
+	align-items: center;
+	margin-bottom: var(--tq-gap-related);
+}
+.expression > .of {
+	flex: none;
+	padding-inline: 3px;
+	color: var(--tq-color-text-mute);
+}
+.expression > input {
+	flex: 1;
+	min-width: 0;
+	height: var(--tq-input-height);
+	padding-inline: 0.5em;
+	border: 0;
+	border-radius: var(--tq-radius-input);
+	outline: 1px solid var(--tq-color-accent);
+	background: var(--tq-color-input);
+	color: var(--tq-color-text);
+	font-family: var(--tq-font-code);
+	font-size: inherit;
+}
+/* What is said of a line on its row, side by side. */
+.line {
+	display: flex;
+	gap: var(--tq-gap-related);
+	align-items: center;
+	min-width: 0;
+}
+.width {
+	flex: 1;
+	min-width: 0;
+}
+/* Beside the color of the line, no wider than a width needs. */
+.width.beside {
+	flex: none;
+	width: 5.5em;
 }
 </style>

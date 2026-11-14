@@ -1,4 +1,4 @@
-import { ARTBOARD_ICON, AXES_ICON, POINT_ICON, RAY_ICON, STRAIGHT_LINE_ICON } from './graphics'
+import { ARTBOARD_ICON, AXES_ICON, MATRIX_ICON, POINT_CLOUD_ICON, POINT_ICON, RAY_ICON, STRAIGHT_LINE_ICON } from './graphics'
 
 /** A straight line going across, and one going up and down, as the diagonal one is any other way. */
 const HORIZONTAL_LINE_ICON = 'stroke:M1 12H23'
@@ -23,10 +23,14 @@ export const SHAPE_ICONS = {
 
 const FUNCTION_ICONS: Readonly<Record<string, string>> = {
 	'path.unite': 'mdi:vector-union',
+	'path.fuse': 'mdi:vector-polyline-plus',
 	'path.roundCorners': 'tabler:border-radius',
 	'path.mirror': 'mdi:reflect-horizontal',
 	'path.repeatAlong': 'ph:dots-three-circle',
 	'path.shadow': 'mdi:box-shadow',
+	'path.scatter': POINT_CLOUD_ICON,
+	'path.voronoi': 'tabler:hexagons',
+	'path.delaunay': 'tabler:triangles',
 	'path.shadowFrom': 'ph:lamp',
 	'path.ray': 'ph:arrow-up-right',
 	'path.convexHull': 'ph:polygon',
@@ -88,7 +92,9 @@ const FUNCTION_ICONS: Readonly<Record<string, string>> = {
 	'mat2d.rotate': 'ph:arrow-clockwise',
 	'mat2d.scale': 'ph:arrows-out',
 	'mat2d.trs': 'ph:bounding-box',
-	'mat2d.mul': 'mdi:matrix',
+	// A place, and an arrow from another to where it goes.
+	'mat2d.fromPoints': 'stroke:M5 19L19 5M19 5h-5M19 5v5M4 9l5 5',
+	'mat2d.mul': MATRIX_ICON,
 	'color.rgb': 'ph:palette',
 	'color.hsl': 'ph:palette',
 	'color.gray': 'ph:circle-half',

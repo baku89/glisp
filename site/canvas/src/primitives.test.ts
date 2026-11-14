@@ -278,8 +278,8 @@ describe('which way a polygon or a star faces', () => {
 	})
 
 	it('says it inside a style too', () => {
-		const src = '(style (path.ngon [0 0] 20 5) fill: "red")'
-		expect(pull(src, 0, [0, 30])).toBe('(style (path.ngon [0 0] 30 5 90) fill: "red")')
+		const src = '(style (path.ngon [0 0] 20 5) {fill: "red"})'
+		expect(pull(src, 0, [0, 30])).toBe('(style (path.ngon [0 0] 30 5 90) {fill: "red"})')
 	})
 
 	it('goes by 45 degrees with Shift', () => {
@@ -745,7 +745,7 @@ describe('the part of a row that a handle is', () => {
 		expect(of('(path.ngon [0 0] 20 5 30)', 0)).toEqual(['binding:c/arg1', 'binding:c/arg3'])
 		expect(of('(path.star [0 0] 20 10 5 30)', 0)).toEqual(['binding:c/arg1', 'binding:c/arg4'])
 		expect(of('(path.spiral [0 0] 0 20 3)', 1)).toEqual(['binding:c/arg2', 'binding:c/arg3'])
-		expect(of('(style (path.ngon [0 0] 20 5 30) fill: "red")', 0)).toEqual(['binding:c/arg0/arg1', 'binding:c/arg0/arg3'])
+		expect(of('(style (path.ngon [0 0] 20 5 30) {fill: "red"})', 0)).toEqual(['binding:c/arg0/arg1', 'binding:c/arg0/arg3'])
 	})
 
 	it('is only as far out, if which way is not written', () => {
@@ -764,8 +764,8 @@ describe('the part of a row that a handle is', () => {
 	})
 
 	it('goes inside what is around it', () => {
-		expect(of('(style (path.circle [0 0] 20) fill: "red")', 0)).toBe('binding:c/arg0/arg1')
-		expect(of('(style (path.circle [0 0] 20) fill: "red")', 1)).toBe('binding:c/arg0/arg0')
+		expect(of('(style (path.circle [0 0] 20) {fill: "red"})', 0)).toBe('binding:c/arg0/arg1')
+		expect(of('(style (path.circle [0 0] 20) {fill: "red"})', 1)).toBe('binding:c/arg0/arg0')
 	})
 })
 
@@ -1346,5 +1346,25 @@ describe('a grid', () => {
 		const root = parse('{c = (path.grid [10 20] [100 60] 4 3)}')
 		const slot = reach(root, env, ROW)!.chain.at(-1)!
 		expect(rewritesOf(slot.ast, slot.env)).toEqual([])
+	})
+})
+
+describe('how much of something a path is', () => {
+	const of = (source: string) => evaluate(parse(source), env).value as number
+
+	it('is its area, whichever way round it goes, and a styled one as much', () => {
+		expect(of('(path.area (path.rect [0 0] [100 50]))')).toBeCloseTo(5000)
+		expect(of('(path.area (path.reverse (path.rect [0 0] [100 50])))')).toBeCloseTo(5000)
+		expect(of('(path.area (path.circle [0 0] 10))')).toBeCloseTo(Math.PI * 100, 0)
+		expect(of('(path.area (path.line [0 0] [10 0]))')).toBe(0)
+	})
+
+	it('is its length, along all of it', () => {
+		expect(of('(path.length (path.rect [0 0] [100 50]))')).toBeCloseTo(300)
+		expect(of('(path.length (path.line [0 0] [30 40]))')).toBeCloseTo(50)
+	})
+
+	it('can be written, as text', () => {
+		expect(evaluate(parse('(++ (show (path.area (path.rect [0 0] [10 10]))) " px²")'), env).value).toBe('100 px²')
 	})
 })

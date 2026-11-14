@@ -32,6 +32,7 @@ import {
 	type EvalResult,
 	type EvalStore,
 	type TypeValue,
+	isInCall,
 	lookupBareName,
 	ownFrame,
 	pathTarget,
@@ -172,7 +173,8 @@ class SignatureStore implements EvalStore {
 	private readonly contentIds = new WeakMap<AST, number>()
 	private readonly hostIds = new WeakMap<object, number>()
 	private readonly signatures = new WeakMap<AST, WeakMap<object, number>>()
-	private readonly transient = new WeakMap<object, boolean>()
+	/** What has once taken long to work out inside a call. */
+	private readonly heavy = new WeakSet<AST>()
 	/** Signatures whose value depends on where a cycle was entered. */
 	private readonly unstable = new Set<number>()
 
@@ -199,13 +201,21 @@ class SignatureStore implements EvalStore {
 
 	memoize(ast: AST, env: Env, compute: () => EvalResult): EvalResult {
 		if (isLeaf(ast)) return compute()
-		const signature = this.signatureOf(ast, env)
-		if (this.unstable.has(signature)) return compute()
-		const hit = this.entries.get(signature)
-		if (hit !== undefined) {
-			this.hits++
-			this.link(hit)
-			return hit.result
+		// Inside a call, a frame will not recur, and what tells a result apart takes longer to find
+		// than most of what is worked out there. So it is found there only for what has once taken
+		// long, which is all that is kept of a call.
+		const inCall = env !== null && isInCall(env)
+		const light = inCall && !this.heavy.has(ast)
+		let signature = 0
+		if (!light) {
+			signature = this.signatureOf(ast, env)
+			if (this.unstable.has(signature)) return compute()
+			const hit = this.entries.get(signature)
+			if (hit !== undefined) {
+				this.hits++
+				this.link(hit)
+				return hit.result
+			}
 		}
 
 		const computation: Computation = { children: [] }
@@ -228,7 +238,13 @@ class SignatureStore implements EvalStore {
 			return result
 		}
 
-		if (!this.isTransient(env) || cost >= this.heavyMs) {
+		let kept = !inCall || cost >= this.heavyMs
+		if (kept && light) {
+			this.heavy.add(ast)
+			signature = this.signatureOf(ast, env)
+			kept = !this.unstable.has(signature)
+		}
+		if (kept) {
 			const entry: Entry = {
 				result,
 				cost,
@@ -279,16 +295,6 @@ class SignatureStore implements EvalStore {
 				this.unstable.delete(id)
 			}
 		}
-	}
-
-	/** Whether `env` is inside a function call, so its frames will not recur. */
-	private isTransient(env: Env): boolean {
-		if (env === null) return false
-		const known = this.transient.get(env)
-		if (known !== undefined) return known
-		const result = env.ast.kind === 'fn' || this.isTransient(env.parent)
-		this.transient.set(env, result)
-		return result
 	}
 
 	// --- Interning ------------------------------------------------------------

@@ -27,7 +27,7 @@ import { iconOf } from './icons'
 import { editMenuItems, missingMenuItems, referenceMenuItems, slotMenuItems, withCopyItems } from './menu'
 import {
 	COMMANDS_FOR,
-	HOST_KEY, ALSO_SELECTED, ISOLATED, LAYERS, LINKER, LOCKED, VALUE_PICKER, ROW_PICKER, ROW_DIVER, OPEN_ROW, QUIETLY, RATIO_KEEPER, RENAMER, REVEALER, SELECTION, SHOWN_WHOLE, SOLVER, TITLED, VALUE_ICON } from './selection'
+	HOST_KEY, ALSO_SELECTED, ISOLATED, LAYERS, LINKER, LOCKED, VALUE_PICKER, ROW_PICKER, ROW_DIVER, ROW_MARK, ROW_FAINT, OPEN_ROW, led, QUIETLY, RATIO_KEEPER, RENAMER, REVEALER, SELECTION, SHOWN_WHOLE, SOLVER, TITLED, VALUE_ICON } from './selection'
 import {
 	actionsOf,
 	slotAlong,
@@ -37,6 +37,7 @@ import {
 	holdsRows,
 	numbersFit,
 	type NumbersFit,
+	isOpenListed,
 	isOpenRow,
 	isProportional,
 	layerLabelOf,
@@ -55,8 +56,10 @@ import {
 	type Slot,
 	sourceOf,
 	viewOf,
+	withOpenListed,
 	withOpenRow,
 	withProportional,
+	parameterAt,
 } from './structure'
 
 const props = defineProps<{
@@ -97,6 +100,8 @@ const icon = computed(() =>
 
 // A row listed from further in, as what is on an artboard is, goes by the last of its keys.
 const isBinding = computed(() => props.entry.key.split('/').at(-1)!.startsWith('binding:'))
+/** A parameter of a function, whose name is what it is called in the body and by each call. */
+const isParameter = computed(() => parameterAt(props.entry.key.split('/').at(-1)!) !== null)
 const isFunction = computed(() => props.entry.role === 'function')
 
 // A function says what it does; anything else, what it is expected to be.
@@ -114,7 +119,7 @@ const hint = computed(
 // code opens from the row. In the project, a row is what is drawn, and what is in another is
 // given a name, or another, on its label as well.
 const renamable = computed(
-	() => isBinding.value || (layers && !isFunction.value && !props.entry.absent)
+	() => isBinding.value || isParameter.value || (layers && !isFunction.value && !props.entry.absent)
 )
 // A row with no field of its own for it, such as these, opens it from itself.
 const editingCode = ref(false)
@@ -154,17 +159,38 @@ const renaming = ref(false)
  * Whether the row is open, which the program says, so that it stays so. What is not written yet has
  * nowhere to say it, and the row that an inspector is of is open only there.
  */
-const openHere = ref(inject(OPEN_ROW, null)?.() === props.path)
+const openRow = inject(OPEN_ROW, null)
+const openHere = ref(openRow?.() === props.path)
+// The row an inspector is of may come to be another, with the same row here to show it.
+watch(
+	() => openRow?.() === props.path,
+	is => {
+		if (is) openHere.value = true
+	}
+)
 /** Opened or closed, until the program says so, which is after what else this did, as adding to it. */
 const opening = ref<boolean | null>(null)
 const quietly = inject(QUIETLY, (write: () => void) => write())
 const diver = inject(ROW_DIVER, null)
+const marker = inject(ROW_MARK, null)
+const fainter = inject(ROW_FAINT, null)
+/** What the host has no use for, as what is among layers and is not drawn. */
+const faint = computed(() => !props.entry.absent && (fainter?.(props.path) ?? false))
+/** What the host says of this row, such as that it is the one being worked on. */
+const mark = computed(() => (props.entry.absent ? null : (marker?.(props.path) ?? null)))
 /** A double click goes into what the row is, as it does on what it draws, but for what is not written yet. */
 const dive = (): boolean => !props.entry.absent && (diver?.(props.path) ?? false)
+/** Among layers, a row lists what it holds at last, as a style does the path in it, which is what says it is open. */
+const saysOpen = (): boolean => (layers ? isOpenListed(ast.value, props.entry.env) : isOpenRow(ast.value))
 const open = computed({
-	get: () => opening.value ?? (openHere.value || (!props.entry.absent && isOpenRow(ast.value))),
+	get: () => opening.value ?? (openHere.value || (!props.entry.absent && saysOpen())),
 	set: next => {
 		if (next === open.value) return
+		// Opened on the way to something, as what is pulled is held over it: nobody opened it to stay so.
+		if (led.on) {
+			openHere.value = next
+			return
+		}
 		if (!next) openHere.value = false
 		if (props.entry.absent) {
 			openHere.value = next
@@ -174,8 +200,8 @@ const open = computed({
 		void nextTick(() => {
 			const wanted = opening.value
 			opening.value = null
-			if (wanted === null || isOpenRow(ast.value) === wanted) return
-			quietly(() => update(withOpenRow(ast.value, wanted)))
+			if (wanted === null || saysOpen() === wanted) return
+			quietly(() => update(layers ? withOpenListed(ast.value, props.entry.env, wanted) : withOpenRow(ast.value, wanted)))
 		})
 	},
 })
@@ -346,7 +372,15 @@ function openOnHover(row: Element | null): void {
 	hoveredRow = row
 	clearTimeout(openTimer)
 	const toggle = row?.querySelector<HTMLElement>('.row:not(.open) > button.toggle')
-	if (toggle) openTimer = setTimeout(() => toggle.click(), OPEN_ON_HOVER_MS)
+	if (toggle)
+		openTimer = setTimeout(() => {
+			led.on = true
+			try {
+				toggle.click()
+			} finally {
+				led.on = false
+			}
+		}, OPEN_ON_HOVER_MS)
 }
 
 function setHovered(target: Element | null): void {
@@ -636,7 +670,8 @@ watch(
 	() => revealer?.target.value ?? null,
 	target => {
 		if (target === null) return
-		if (target.path.startsWith(`${props.path}/`)) open.value = true
+		// Open here only, as the row an inspector is of is: it was led to, and nobody opened it.
+		if (target.path.startsWith(`${props.path}/`)) openHere.value = true
 		if (target.path !== props.path) return
 		select()
 		if (target.rename) renaming.value = true
@@ -776,10 +811,23 @@ watch(
 			<span ref="$labelEnd" class="label-end" />
 			<span v-if="isFunction" class="row-function" hidden />
 			<span v-if="entry.absent" class="row-absent" hidden />
+			<span v-if="faint" class="row-faint" hidden />
 			<span v-if="hidden" class="row-hidden" hidden />
 			<span v-else class="row-path" :data-path="path" hidden />
 			<span v-if="problem !== null" class="row-problem" hidden />
 			<AstGapAdd v-if="insertBefore" @add="insertBefore" />
+			<button
+				v-if="mark !== null"
+				v-tooltip="mark.label"
+				class="end pin mark"
+				:class="mark.on ? 'on' : 'off'"
+				type="button"
+				:aria-label="mark.label"
+				@click.stop="mark.perform()"
+				@dblclick.stop
+			>
+				<Icon :icon="mark.icon" />
+			</button>
 			<button
 				v-if="pinned || canLock"
 				v-tooltip="pinned ? 'Unlock' : 'Lock'"
@@ -863,6 +911,10 @@ watch(
 /* Not drawn, and still there to be found. What says so stays as it is, to be pressed. */
 :global(.TqParameterTreeItem:has(.row-hidden) > .label .row > :not(.end, .AstGapAdd)),
 :global(.TqParameterTreeItem:has(.row-hidden) > .input .value-row > :not(.value)) {
+	opacity: 0.5;
+}
+/* There, and of no use to the host, as what a canvas does not draw: its name is faint, and what it holds is its own to say. */
+:global(.TqParameterTreeItem:has(> .label .row-faint) > .label .row > :not(.end, .AstGapAdd)) {
 	opacity: 0.5;
 }
 /* Not written: what it comes to anyway, until it is edited. */
@@ -1064,6 +1116,35 @@ watch(
 }
 .pin.locked {
 	color: var(--tq-color-warning);
+}
+.mark.on {
+	color: var(--tq-color-accent);
+}
+/*
+ * Where it is whether the row is reached for or not: it keeps its room while it is not so, and
+ * what comes after it keeps theirs, so that nothing is moved along by being reached for.
+ */
+.mark.off {
+	opacity: 0;
+}
+.row:hover .mark.off,
+.TqParameterTreeItem.selected > .label .mark.off,
+.TqParameterTreeItem:focus-within > .label .mark.off {
+	opacity: 1;
+}
+.mark ~ .end.reveals,
+.mark ~ .end.kept {
+	display: block;
+	visibility: hidden;
+}
+.row:hover .mark ~ .end,
+.TqParameterTreeItem.selected > .label .mark ~ .end,
+.TqParameterTreeItem:focus-within > .label .mark ~ .end,
+.mark ~ .pin:not(.reveals) ~ .end.kept {
+	visibility: visible;
+}
+.mark ~ .end.locked:has(+ .end.reveals) {
+	margin-right: 0;
 }
 /* Not taken hold of, but still with the focus, for what unlocks it to be of the same thing. */
 .value-row.locked > :deep(.TqInputTranslate),

@@ -3,9 +3,9 @@
  * that of the vector the program comes to, and groups, which are vectors of their own.
  */
 
-import { AS_SOURCE, type AST, type Env, CallAST, enterNode, evaluate, hide, infer, isHidden, LetAST, lit, MetaAST, named, nameOf, namedChildrenOf, print, readByName, unhide, unnamed, VecAST, withPathsFollowed, withPathsMoved } from '@glisp/lang'
+import { AS_SOURCE, type AST, type Env, CallAST, enterNode, evaluate, generalized, hide, infer, isHidden, LetAST, lit, MetaAST, named, nameOf, namedChildrenOf, print, readByName, unhide, unnamed, VecAST, withPathsFollowed, withPathsMoved } from '@glisp/lang'
 import { reach, withoutRows, withParent } from '@glisp/tweeq/rowsClipboard'
-import { MAIN, isGroup, type Layered, layersOf, layersVectorOf, slotAlong, titleOf, viewOf, withLayerAdded, withLayersOrdered } from '@glisp/tweeq/structure'
+import { MAIN, isGroup, type Layered, layersOf, layersVectorOf, slotAlong, slotCalled, titleOf, viewOf, withLayerAdded, withLayersOrdered } from '@glisp/tweeq/structure'
 import { bounds } from 'pave/path/metrics'
 
 import { GraphPaperValue, type Path, type Vec } from './graphics'
@@ -27,7 +27,7 @@ function siblingsOf(root: AST, env: Env, row: string): readonly string[] {
 	let node = root
 	let at = env
 	for (const key of keys) {
-		const slot = viewOf(node, at).slots.find(({ key: other }) => other === key)
+		const slot = slotCalled(viewOf(node, at), key)
 		if (slot === undefined) return [row]
 		node = slot.ast
 		at = slot.env
@@ -549,6 +549,27 @@ export function grouped(
 	const result = inBlock(root, env, parent, (block, blockEnv, levels) => groupedIn(block, blockEnv, rows.map(keyOf), levels))
 	if (result === null || errorsIn(result.ast, env) > errorsIn(root, env)) return null
 	return { ast: result.ast, row: inParent(parent, result.row) }
+}
+
+/**
+ * `rows`, each now a call to one function, bound beside what they are in: it says what they have
+ * in common, and each says only what it has apart. Null if they have nothing of either. One row
+ * alone is a call to a function of no parameters, which says all of it.
+ */
+export function generalizedRows(
+	root: LetAST,
+	env: Env,
+	rows: readonly string[]
+): { ast: LetAST; name: string } | null {
+	const nodes = rows.flatMap(row => reach(root, env, row)?.chain.at(-1)?.ast ?? [])
+	if (nodes.length === 0 || nodes.length !== rows.length) return null
+	const stem = stemOf(nodes[0]!)
+	const base = `my${stem.slice(0, 1).toUpperCase()}${stem.slice(1)}`
+	const taken = namesIn(root)
+	let name = base
+	for (let n = 2; taken.has(name); n++) name = `${base}${n}`
+	const ast = generalized(root, env, nodes, name)
+	return ast === null || errorsIn(ast, env) > errorsIn(root, env) ? null : { ast, name }
 }
 
 /** `root`, with the groups among `rows` let go of, in whatever block each of them is. */

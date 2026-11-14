@@ -328,6 +328,15 @@ describe('parameter labels', () => {
 		expect(map.metadata.get('doc')).toBeDefined()
 	})
 
+	it('say what else the function is known as, to find it by', () => {
+		const multiply = bindingOf('*')
+		expect(multiply?.kind === 'meta' && multiply.metadata.get('aliases')?.print()).toBe(
+			'["mul" "multiply" "times" "product"]'
+		)
+		const negate = bindingOf('negate')
+		expect(negate?.kind === 'meta' && negate.metadata.get('aliases')?.print()).toContain('"neg"')
+	})
+
 	it('say what the function is called', () => {
 		const multiply = bindingOf('*')
 		expect(multiply?.kind === 'meta' && multiply.metadata.get('label')?.print()).toBe(
@@ -360,5 +369,12 @@ describe('and and or', () => {
 	it('take what is not a boolean as their identity', () => {
 		expect(run('(and "a" true)')).toBe(true)
 		expect(run('(or "a" false)')).toBe(false)
+	})
+})
+
+describe('negate', () => {
+	it('is a number times −1', () => {
+		expect(evaluate(parse('(negate 3)'), buildPrelude()).value).toBe(-3)
+		expect(evaluate(parse('(map [1 -2 0] negate)'), buildPrelude()).value).toEqual([-1, 2, -0])
 	})
 })

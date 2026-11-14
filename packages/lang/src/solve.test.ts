@@ -8,7 +8,7 @@ import { print } from './print.js'
 import { Session } from './session.js'
 import { UNSET } from './eval.js'
 import { solve } from './solve.js'
-import { type AST, CallAST, type Env, LetAST, RecordAST } from './types.js'
+import { type AST, CallAST, type Env, type FnAST, LetAST, RecordAST } from './types.js'
 
 const env = buildPrelude()
 
@@ -127,6 +127,21 @@ describe('solve — a call', () => {
 		const f = 'f = (=> [x: number]: number 3)'
 		expect(edited(`{${f} r = (f 1)}`, 10)).toBeNull()
 		expect(reason(`{${f} r = (f 1)}`, 10)).toContain('function')
+	})
+
+	it('changes the literals of a function a host has gone into, in its body as a call has it', () => {
+		const root = parse('{f = (=> [x: number]: number (+ x 3)) r = (f 1)}') as LetAST
+		const fn = root.bindings[0]![1] as FnAST
+		expect(print(solve(root, env, root.bindings[1]![1], 10, { open: new Set([fn]) }).ast!)).toBe(
+			'{f = (=> [x: number]: number (+ x 9)) r = (f 1)}'
+		)
+		// The 3 itself, which is somewhere only by way of the call.
+		const three = (r: AST) => (((r as LetAST).bindings[0]![1] as FnAST).body as CallAST).args[1]!
+		const at = (r: AST) => ({ node: three(r), env })
+		expect(solve(root, env, three(root), 5, { at }).ast).toBeNull()
+		expect(print(solve(root, env, three(root), 5, { open: new Set([fn]), at }).ast!)).toBe(
+			'{f = (=> [x: number]: number (+ x 5)) r = (f 1)}'
+		)
 	})
 
 	it('reaches what a closure captures', () => {

@@ -125,15 +125,15 @@ describe('iconOfPath', () => {
 	it('is in the colors it is painted', () => {
 		const rect = '(path.rect [0 0] [10 10])'
 		const d = icon(rect)!.slice('stroke:'.length)
-		expect(icon(`(style ${rect} fill: "#ff0000")`)).toBe(`paint:#ff0000|none|${d}`)
-		expect(icon(`(style ${rect} stroke: "#00ff00")`)).toBe(`paint:none|#00ff00|${d}`)
-		expect(icon(`(style ${rect} fill: "#ff0000" stroke: "#00ff00")`)).toBe(`paint:#ff0000|#00ff00|${d}`)
+		expect(icon(`(style ${rect} {fill: "#ff0000"})`)).toBe(`paint:#ff0000|none|${d}`)
+		expect(icon(`(style ${rect} {stroke: "#00ff00"})`)).toBe(`paint:none|#00ff00|${d}`)
+		expect(icon(`(style ${rect} {fill: "#ff0000" stroke: "#00ff00"})`)).toBe(`paint:#ff0000|#00ff00|${d}`)
 	})
 
 	it('has no line where one has no width, and an outline where nothing is painted', () => {
 		const rect = '(path.rect [0 0] [10 10])'
 		const d = icon(rect)!.slice('stroke:'.length)
-		expect(icon(`(style ${rect} fill: "#ff0000" stroke: "#00ff00" width: 0)`)).toBe(`paint:#ff0000|none|${d}`)
+		expect(icon(`(style ${rect} {fill: "#ff0000" stroke: "#00ff00" width: 0})`)).toBe(`paint:#ff0000|none|${d}`)
 		expect(icon(`(style ${rect})`)).toBe(`stroke:${d}`)
 	})
 
@@ -178,7 +178,7 @@ describe('sceneOf', () => {
 })
 
 describe('the paint of what is hidden', () => {
-	const hidden = parse('{s = #_(style (path.rect [0 0] [1 1]) "#ff0000" "#000000" 2)}')
+	const hidden = parse('{s = #_(style (path.rect [0 0] [1 1]) {fill: "#ff0000" stroke: "#000000" width: 2})}')
 
 	it('is what it says, as it is if it is not hidden', () => {
 		expect(paintAt(hidden, env, 'binding:s')).toMatchObject({
@@ -190,7 +190,7 @@ describe('the paint of what is hidden', () => {
 
 	it('keeps the line and stays hidden, when its fill goes', () => {
 		const next = withPaint(hidden, env, 'binding:s', { fill: 'none' })
-		expect(print(next)).toBe('{main = [s = #_(style (path.rect [0 0] [1 1]) stroke: "#000000" width: 2)]}')
+		expect(print(next)).toBe('{main = [s = #_(style (path.rect [0 0] [1 1]) {stroke: "#000000" width: 2})]}')
 	})
 })
 
@@ -220,7 +220,7 @@ describe('hiddenShapesOf', () => {
 	})
 
 	it('has what is in a style, with what it says', () => {
-		expect(rowsOf('{s = #_(style (path.rect [0 0] [1 1]) "#ff0000")}', ['binding:s'])).toEqual([
+		expect(rowsOf('{s = #_(style (path.rect [0 0] [1 1]) {fill: "#ff0000"})}', ['binding:s'])).toEqual([
 			['binding:s', 'path', '#ff0000'],
 		])
 	})
@@ -921,7 +921,7 @@ describe('snapping', () => {
 
 	describe('stepped, one rung down', () => {
 		it('is a place that refers to the axes, as the numbers it comes to, in a vector as much as alone', () => {
-			const root = parse('{line1 = (style (path.line [../../../axes1/origin:/0 216] [../../../axes1/origin:/0 ../../../axes1/origin:/1]) stroke: "#000000") axes1 = (axes [0 0])}') as LetAST
+			const root = parse('{line1 = (style (path.line [../../../axes1/origin:/0 216] [../../../axes1/origin:/0 ../../../axes1/origin:/1]) {stroke: "#000000"}) axes1 = (axes [0 0])}') as LetAST
 			expect(print(withSlotCommand(root, env, ['binding:line1/arg0/arg0'], 'step')!)).toContain('(path.line [0 216] [../../../axes1/origin:/0')
 			expect(print(withSlotCommand(root, env, ['binding:line1/arg0/arg1'], 'step')!)).toContain('(path.line [../../../axes1/origin:/0 216] [0 0])')
 		})
@@ -1025,7 +1025,7 @@ describe('snapping', () => {
 
 		it('is where two line primitives would cross if they went on, asked to go beyond, referring to both', () => {
 			const src =
-				'{main = [point1 = ^point [432 -555] line2 = (style (path.line [564 -645] [852 -599]) stroke: "#32db86" width: 11) line1 = (style (path.line [523 -895] [747 -1292]) stroke: "#32db86" width: 11)]}'
+				'{main = [point1 = ^point [432 -555] line2 = (style (path.line [564 -645] [852 -599]) {stroke: "#32db86" width: 11}) line1 = (style (path.line [523 -895] [747 -1292]) {stroke: "#32db86" width: 11})]}'
 			const root = parse(src) as LetAST
 			const points = snapPointsOf(root, env, sceneOf(root, env), new Set(['binding:point1']))
 			const crossing = points.find(({ label, beyond }) => label === 'intersection' && beyond === true)!
@@ -1044,7 +1044,7 @@ describe('snapping', () => {
 		})
 
 		it('is on past the ends of a line primitive, without being asked to go beyond, as as much of the way as that is', () => {
-			const root = parse('{l = (style (path.line [0 0] [100 50]) stroke: "#000") p = ^point [500 500]}') as LetAST
+			const root = parse('{l = (style (path.line [0 0] [100 50]) {stroke: "#000"}) p = ^point [500 500]}') as LetAST
 			const points = snapPointsOf(root, env, sceneOf(root, env), new Set(['binding:p']))
 			const snap = nearestSnap(points, [151, 75], 5)!
 			expect(snap.beyond).toBe(true)
@@ -1676,33 +1676,34 @@ describe('painting', () => {
 	const root = parse('{c = (path.circle [0 0] 10)}')
 
 	it('is drawn as it says', () => {
-		const painted = parse('{c = (style (path.circle [0 0] 10) "#ff0000" "none" 2)}')
+		const painted = parse('{c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "none" width: 2})}')
 		expect(sceneOf(painted, env)[0]!.paint).toMatchObject({ fill: '#ff0000', stroke: 'none', width: 2 })
 		expect(sceneOf(root, env)[0]!.paint).toBeUndefined()
 	})
 
 	it('wraps what has none, and goes on in it', () => {
 		const once = withPaint(root, env, row, { fill: '#ff0000' })
-		expect(print(once)).toBe('{main = [c = (style (path.circle [0 0] 10) fill: "#ff0000")]}')
+		expect(print(once)).toBe('{main = [c = (style (path.circle [0 0] 10) {fill: "#ff0000"})]}')
 		const twice = withPaint(once, env, row, { stroke: '#000000', width: 2 })
-		expect(print(twice)).toBe('{main = [c = (style (path.circle [0 0] 10) fill: "#ff0000" stroke: "#000000" width: 2)]}')
+		expect(print(twice)).toBe('{main = [c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 2})]}')
 	})
 
 	it('says how its line ends, turns and breaks', () => {
 		const line = withPaint(root, env, row, { stroke: '#000000', cap: 'round', dash: [4, 2] })
-		expect(print(line)).toBe('{main = [c = (style (path.circle [0 0] 10) stroke: "#000000" cap: "round" dash: [4 2])]}')
+		expect(print(line)).toBe('{main = [c = (style (path.circle [0 0] 10) {stroke: "#000000" cap: "round" dash: [4 2]})]}')
 		expect(sceneOf(line, env)[0]!.paint).toMatchObject({ cap: 'round', join: 'miter', dash: [4, 2] })
 		expect(evaluate(line, env).diagnostics).toEqual([])
 		expect(print(withPaint(line, env, row, { cap: 'butt', join: 'bevel' }))).toBe(
-			'{main = [c = (style (path.circle [0 0] 10) stroke: "#000000" join: "bevel" dash: [4 2])]}'
+			'{main = [c = (style (path.circle [0 0] 10) {stroke: "#000000" join: "bevel" dash: [4 2]})]}'
 		)
 	})
 
 	it('has an icon for each way a line ends and turns, where an editor can read it', () => {
 		expect(enumIconsOf(lineCapType)).toHaveLength(LINE_CAPS.length)
 		expect(enumIconsOf(lineJoinType)).toHaveLength(LINE_JOINS.length)
-		const call = parse('(style (path.line [0 0] [1 1]) cap: "round")')
-		const slot = viewOf(call, env).slots.find(s => s.key === 'kw:cap')!
+		const call = parse('(style (path.line [0 0] [1 1]) {cap: "round"})')
+		const paint = viewOf(call, env).slots.find(s => s.key === 'arg1')!
+		const slot = viewOf(paint.ast, paint.env, paint.expected).slots.find(s => s.key === 'field:cap')!
 		expect(viewOf(slot.ast, slot.env, slot.expected).editor).toMatchObject({
 			kind: 'enum',
 			value: 'round',
@@ -1711,9 +1712,9 @@ describe('painting', () => {
 	})
 
 	it('has what is passed by name, and takes what it was given in order', () => {
-		const given = parse('{c = (style (path.circle [0 0] 10) "#ff0000" "#000000" 2 "round")}')
+		const given = parse('{c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 2 cap: "round"})}')
 		expect(print(withPaint(given, env, row, { width: 3 }))).toBe(
-			'{main = [c = (style (path.circle [0 0] 10) fill: "#ff0000" stroke: "#000000" width: 3 cap: "round")]}'
+			'{main = [c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 3 cap: "round"})]}'
 		)
 	})
 
@@ -1723,8 +1724,8 @@ describe('painting', () => {
 	})
 
 	it('keeps what a color refers to, that is not being changed', () => {
-		const refers = parse('{k = "#00ff00" c = (style (path.circle [0 0] 1) k "none" 0)}')
-		expect(print(withPaint(refers, env, row, { width: 3 }))).toContain('(style (path.circle [0 0] 1) fill: k width: 3)')
+		const refers = parse('{k = "#00ff00" c = (style (path.circle [0 0] 1) {fill: k stroke: "none" width: 0})}')
+		expect(print(withPaint(refers, env, row, { width: 3 }))).toContain('(style (path.circle [0 0] 1) {fill: k width: 3})')
 	})
 
 	it('has handles as what it is the style of has', () => {
@@ -1735,7 +1736,7 @@ describe('painting', () => {
 	})
 
 	it('is nothing a path knows about', () => {
-		const styled = evaluate(parse('(style (path.rect [0 0] [1 1]) "#ff0000" "none" 0)'), env).value
+		const styled = evaluate(parse('(style (path.rect [0 0] [1 1]) {fill: "#ff0000" stroke: "none" width: 0})'), env).value
 		expect(isPath(styled)).toBe(false)
 		expect(iconOfPath(styled)).toMatch(/^paint:#ff0000\|none\|M/)
 	})
@@ -1757,9 +1758,9 @@ describe('painting', () => {
 	})
 
 	it('comes along when it is evaluated', () => {
-		const painted = '(style (path.rect [0 0] [1 1]) "#ff0000" "none" 0)'
+		const painted = '(style (path.rect [0 0] [1 1]) {fill: "#ff0000" stroke: "none" width: 0})'
 		expect(print(toAst(evaluate(parse(painted), env).value, env))).toBe(
-			'(style (path.d "M 0,0 L 1,0 L 1,1 L 0,1 Z") fill: "#ff0000" width: 0)'
+			'(style (path.d "M 0,0 L 1,0 L 1,1 L 0,1 Z") {fill: "#ff0000" width: 0})'
 		)
 	})
 })
@@ -1779,7 +1780,7 @@ describe('rowsWithin', () => {
 
 	it('has what is only a line when it touches the line, and not inside of it, where it is filled', () => {
 		const around = sceneOf(
-			parse('{line = (style (path.rect [0 0] [100 100]) stroke: "#000000") fill = (style (path.rect [200 0] [100 100]) fill: "#000000")}'),
+			parse('{line = (style (path.rect [0 0] [100 100]) {stroke: "#000000"}) fill = (style (path.rect [200 0] [100 100]) {fill: "#000000"})}'),
 			env
 		)
 		expect(rowsWithin(around, [40, 40], [60, 60])).toEqual([])
@@ -2159,24 +2160,24 @@ describe('how what is put together is drawn', () => {
 
 	it('has a fill in front go with a line behind it', () => {
 		expect(
-			painted(`(style ${RECT} stroke: "red" width: 3)`, `(style ${CIRCLE} fill: "blue")`)
-		).toBe(print(parse('(style it fill: "blue" stroke: "red" width: 3)')))
+			painted(`(style ${RECT} {stroke: "red" width: 3})`, `(style ${CIRCLE} {fill: "blue"})`)
+		).toBe(print(parse('(style it {fill: "blue" stroke: "red" width: 3})')))
 	})
 
 	it('goes by the one in front, whichever was selected first', () => {
 		expect(
-			painted(`(style ${RECT} fill: "red" width: 3)`, `(style ${CIRCLE} fill: "blue" width: 5)`)
-		).toBe(print(parse('(style it fill: "blue" width: 5)')))
+			painted(`(style ${RECT} {fill: "red" width: 3})`, `(style ${CIRCLE} {fill: "blue" width: 5})`)
+		).toBe(print(parse('(style it {fill: "blue" width: 5})')))
 	})
 
 	it('takes what is only as it would be anyway as saying nothing', () => {
-		expect(painted(`(style ${RECT} fill: "red")`, `(style ${CIRCLE} fill: "none")`)).toBe(
-			print(parse('(style it fill: "red")'))
+		expect(painted(`(style ${RECT} {fill: "red"})`, `(style ${CIRCLE} {fill: "none"})`)).toBe(
+			print(parse('(style it {fill: "red"})'))
 		)
 	})
 
 	it('reads what a style is given in order', () => {
-		expect(painted(`(style ${RECT} "red")`, CIRCLE)).toBe(print(parse('(style it fill: "red")')))
+		expect(painted(`(style ${RECT} {fill: "red"})`, CIRCLE)).toBe(print(parse('(style it {fill: "red"})')))
 	})
 
 	it('adds no style where neither has one', () => {
@@ -2414,6 +2415,36 @@ describe('a shape with a corner that is the image of another', () => {
 	})
 })
 
+describe('a path moved by a matrix', () => {
+	it('has the places of what is inside to line up with, where the matrix has them', () => {
+		const root = parse('{main = [t = (style (path.transform (path.rect [0 0] [100 60]) (mat2d.trs [200 100] 90)) {stroke: "red"})]}')
+		const points = snapPointsOf(root, env, sceneOf(root, env)).filter(point => point.to === undefined)
+		const at = (label: string) => points.find(point => point.label === label)!.at.map(n => Math.round(n))
+		expect(at('center')).toEqual([170, 150])
+		expect(at('top left')).toEqual([200, 100])
+		expect(at('bottom right')).toEqual([140, 200])
+	})
+})
+
+describe('a path moved by a matrix that is pinned', () => {
+	const src = (pin: string) =>
+		`{main = [t = (style (path.transform c = (path.circle [100 100] 50) ${pin}(mat2d.trs [60 40] 90)) {stroke: "#a17ec0" width: 9})]}`
+
+	it('is moved by the path inside, by as much as comes to that where the matrix has it', () => {
+		const root = parse(src('@'))
+		const next = print(changed(root, env, 'binding:t', gripAt(root, env, 'binding:t')!.move!([10, 0])).ast!)
+		expect(next).toContain('@(mat2d.trs [60 40] 90)')
+		expect(next).toContain('(path.circle [100 90] 50)')
+	})
+
+	it('is moved by the matrix, where that is not', () => {
+		const root = parse(src(''))
+		const next = print(changed(root, env, 'binding:t', gripAt(root, env, 'binding:t')!.move!([10, 0])).ast!)
+		expect(next).toContain('(mat2d.trs [70 40] 90)')
+		expect(next).toContain('(path.circle [100 100] 50)')
+	})
+})
+
 describe('what is offset from a point', () => {
 	const root = parse('{main = [n = (vec2.offset p [10 0]) p = ^point [100 100]]}')
 	const grip = gripAt(root, env, 'binding:n')!
@@ -2445,6 +2476,17 @@ describe('what is offset from a point', () => {
 
 	it('was nudged, in what was written before', () => {
 		expect(writtenAsNow('{n = (vec2.nudge p [10 0])}')).toBe('{n = (vec2.offset p [10 0])}')
+	})
+
+	it('says how far, where what it is from is pinned, which stays', () => {
+		const pinned = parse('{main = [p = ^point [100 100] n = (vec2.offset @p [10 0])]}')
+		const held = gripAt(pinned, env, 'binding:n')!
+		const moved = print(changed(pinned, env, 'binding:n', held.move!([5, 5])).ast!)
+		expect(moved).toContain('p = ^point [100 100]')
+		expect(moved).toContain('(vec2.offset @p [15 5])')
+		const pulled = print(changed(pinned, env, 'binding:n', held.handles[1]!.to([130, 140], [110, 100])).ast!)
+		expect(pulled).toContain('p = ^point [100 100]')
+		expect(pulled).toContain('(vec2.offset @p [30 40])')
 	})
 })
 

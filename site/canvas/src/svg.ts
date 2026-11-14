@@ -395,7 +395,7 @@ function painted(expression: string, said: Declarations, opacity: number, gradie
 		miterLimit: number(miterLimit),
 	})
 	// With nothing to say, as where it is neither filled nor has a line, it is what it is.
-	return styled.kwargs ? print(styled) : expression
+	return styled.args.length > 1 ? print(styled) : expression
 }
 
 /** What an SVG would have to be told of a line, past what it takes for granted. */

@@ -1,19 +1,20 @@
-import { buildPrelude, type Env, type LetAST, print } from '@glisp/lang'
+import { buildPrelude, type Env, expand, type LetAST, print } from '@glisp/lang'
 import { describe, expect, it } from 'vitest'
 
 import { type Vec, withGraphics } from './graphics'
 import { parse } from './program.testing'
 import { alignedByReference, alignedPartsByReference, alignmentsNear, changed, nearestCallOf, withGripsOfParts, gripOfPointsOrNot, gripOfRows, type PartsOfRow, withBoxHandles, withBoxOfParts, cornersInOrder, drawnFrom, drawnOnto, gripAt, nearestSnap, pulledOnto, sceneOf, snappableIn, snapPointsOf, valueOfRow } from './scene'
-import { withSlotCommand } from '@glisp/tweeq/rowsClipboard'
+import { reach, withSlotCommand } from '@glisp/tweeq/rowsClipboard'
+import { rewritesOf } from '@glisp/tweeq/structure'
 
 const env: Env = withGraphics(buildPrelude())
 
 /** Two lines between the corners of a polygon, crossing, and a point written out as a point. */
 const SOURCE = `{main = [
   point1 = ^point [575 -776.4]
-  line2 = (style (path.line ../../polygon1/path:/points:/3 ../../polygon1/path:/points:/1) stroke: "#000000")
-  line1 = (style (path.line ../../polygon1/path:/points:/0 ../../polygon1/path:/points:/2) stroke: "#000000")
-  polygon1 = (style (path.polygon [441.3 -959.3] [416.4 -588.6] [696.4 -610.4] [746.7 -979.8]) fill: "#ffffff" stroke: "#000000")
+  line2 = (style (path.line ../../polygon1/path:/points:/3 ../../polygon1/path:/points:/1) {stroke: "#000000"})
+  line1 = (style (path.line ../../polygon1/path:/points:/0 ../../polygon1/path:/points:/2) {stroke: "#000000"})
+  polygon1 = (style (path.polygon [441.3 -959.3] [416.4 -588.6] [696.4 -610.4] [746.7 -979.8]) {fill: "#ffffff" stroke: "#000000"})
 ]}`
 const ROW = 'binding:point1'
 
@@ -52,7 +53,7 @@ describe('a point written out, let go on what it snapped to', () => {
 describe('a point cast as one, that refers to something by a path', () => {
 	const SOURCE = `{main = [
   point1 = ^point (vec2.lerp ../../line1/path:/start: ../../line1/path:/end: 0.5)
-  line1 = (style (path.line [523 -895] [747 -1292]) stroke: "#32db86" width: 11)
+  line1 = (style (path.line [523 -895] [747 -1292]) {stroke: "#32db86" width: 11})
 ]}`
 
 	it('goes a step on to where it is, the path going up from inside the cast', () => {
@@ -68,7 +69,7 @@ describe('a point cast as one, that refers to something by a path', () => {
 
 describe('an edge lined up with a point that is worked out', () => {
 	it('refers to it when let go of where it already was, with its own corner a reference too', () => {
-		const root = parse('{main = [rect1 = (style (path.rect ../../reflect1/point: [99.4 89.1]) fill: "#ffffff") reflect1 = (vec2.reflect [-49.7 23.1] (line.vertical ../../axes1/origin:)) axes1 = (axes @[0 0])]}')
+		const root = parse('{main = [rect1 = (style (path.rect ../../reflect1/point: [99.4 89.1]) {fill: "#ffffff"}) reflect1 = (vec2.reflect [-49.7 23.1] (line.vertical ../../axes1/origin:)) axes1 = (axes @[0 0])]}')
 		const right = gripAt(root, env, 'binding:rect1')!.handles.find(h => h.name === 'right')!
 		const points = snapPointsOf(root, env, snappableIn(root, env), new Set(['binding:rect1']))
 		const snap = nearestSnap([...points, ...alignmentsNear(points, right.at!, 3)], right.at!, 3)!
@@ -239,5 +240,29 @@ describe('what the cursor is in, in the code', () => {
 
 	it('is the row it is in, where it is in no call', () => {
 		expect(nearestCallOf(root, env, 'binding:corner/0')).toBe('binding:corner')
+	})
+})
+
+describe('an arc through places that it refers to', () => {
+	// Its ends are those of a line, and what it goes through is as far across as the origin.
+	const root = parse(`{main = [
+  arc1 = (path.arcThrough ../line1/start: [../../axes1/origin:/0 -50] ../line1/end:)
+  line1 = (path.line [-40 0] [40 0])
+  axes1 = (axes @[0 0])
+]}`)
+	const slot = reach(root, env, 'binding:arc1')!.chain.at(-1)!
+
+	it('steps to the arc about its center, each place being what it comes to from within the call', () => {
+		expect(print(expand(slot.ast, slot.env))).toMatch(/^\(path\.arc \[0 -9\S*\] 41\S* /)
+	})
+
+	it('has other ways to be written, and finding them does not throw', () => {
+		expect(() => rewritesOf(slot.ast, slot.env)).not.toThrow()
+	})
+
+	it('has no next rung, rather than throwing, where a place comes to nothing', () => {
+		const broken = parse('{main = [arc1 = (path.arcThrough ../nothing/start: [0 -50] [40 0])]}')
+		const at = reach(broken, env, 'binding:arc1')!.chain.at(-1)!
+		expect(() => expand(at.ast, at.env)).not.toThrow()
 	})
 })

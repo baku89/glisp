@@ -38,7 +38,7 @@ describe('modulationAt', () => {
 	})
 
 	it('goes past a style', () => {
-		expect(at('{c = (style (path.line [0 0] [10 0]) "#000000" "none" 0)}', [5, 0])).toMatchObject({ kind: 'insert' })
+		expect(at('{c = (style (path.line [0 0] [10 0]) {fill: "#000000" stroke: "none" width: 0})}', [5, 0])).toMatchObject({ kind: 'insert' })
 	})
 })
 
@@ -83,9 +83,9 @@ describe('what it does', () => {
 	})
 
 	it('keeps a style', () => {
-		const styled = '{c = (style (path.line [0 0] [10 0]) "#ff0000" "none" 0)}'
+		const styled = '{c = (style (path.line [0 0] [10 0]) {fill: "#ff0000" stroke: "none" width: 0})}'
 		expect(print(withPointInserted(parse(styled), env, row, 1, [5, 5])!.ast)).toBe(
-			'{c = (style (path.polyline [0 0] [5 5] [10 0]) "#ff0000" "none" 0)}'
+			'{c = (style (path.polyline [0 0] [5 5] [10 0]) {fill: "#ff0000" stroke: "none" width: 0})}'
 		)
 	})
 

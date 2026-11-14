@@ -11,7 +11,7 @@ import { transform } from 'pave/path/modifiers'
 import { fromD, toD } from 'pave/path/svg'
 import { describe, expect, it } from 'vitest'
 
-import { BOX_ANSWERS, isRect, type PathValue, withGraphics } from './graphics'
+import { BOX_ANSWERS, isRect, MATRIX_ICON, type PathValue, withGraphics } from './graphics'
 import { isPlaceOf, boundsOfRows, boxHandlesOf, changed, gripAt, boxMeasured, gripOfPointsOrNot, gripOfRows, hasSizeMeasured, innerPathsOf, boxWithCornerAt, numbersDifferent, placeOfNumbers, pointsWithin, placePartOf, whatStayed, withBoxMeasured, withBoxOfParts, linked, pathOfRow, rowsInside, sceneOf, snapPointsOf, valueOfRow, withBoxHandles, withPaint } from './scene'
 
 const env: Env = withGraphics(buildPrelude())
@@ -145,7 +145,7 @@ describe('what can be turned as it is written', () => {
 		`(path.shadow ${R} [10 20])`,
 		`(path.shadowFrom ${R} [-20 -20] 2)`,
 		`(path.ray ${R} [-20 10] [0 10])`,
-		`(style (path.roundCorners (path.mirror (path.ellipse [50 20] [30 10] 20) (line.fromPoints [90 0] [90 10])) 3) fill: "#ff0000")`,
+		`(style (path.roundCorners (path.mirror (path.ellipse [50 20] [30 10] 20) (line.fromPoints [90 0] [90 10])) 3) {fill: "#ff0000"})`,
 	])('comes out as far round: %s', src => {
 		const root = parse(`{c = ${src}}`)
 		const answer = gripAt(root, env, 'binding:c')!.box!
@@ -415,7 +415,7 @@ describe('a double click on what is made from several', () => {
 	})
 
 	it('goes through a style', () => {
-		const styled = parse(`{c = (style (path.blend ${RECT} ${CIRCLE} 0.5) fill: "#ddd")}`)
+		const styled = parse(`{c = (style (path.blend ${RECT} ${CIRCLE} 0.5) {fill: "#ddd"})}`)
 		expect(rowsInside(styled, env, c, [c])).toEqual(['binding:c/arg0/arg0', 'binding:c/arg0/arg1'])
 	})
 
@@ -586,7 +586,7 @@ describe('what else goes around a path', () => {
 
 	it('has what is mirrored in a style called what the style is', () => {
 		const filter = filtersFor([ofFilter(Q).value], env).find(({ name }) => name === 'path.mirror')!
-		const next = wrappedAt(parse(`{c = (style ${Q} fill: "#000000")}`), env, 'binding:c/arg0', filter, 'c')!
+		const next = wrappedAt(parse(`{c = (style ${Q} {fill: "#000000"})}`), env, 'binding:c/arg0', filter, 'c')!
 		expect(print(next)).toMatch(/c = \(style \(path\.mirror c = \(path\.rect/)
 	})
 
@@ -771,7 +771,7 @@ describe('changing only how a path is painted', () => {
 		const painted = (fill: string) =>
 			session.setAst(
 				new LetAST(
-					bound((parse(`{u = (style (path.unite ${RECT} ${CIRCLE}) fill: "${fill}")}`) as LetAST)),
+					bound((parse(`{u = (style (path.unite ${RECT} ${CIRCLE}) {fill: "${fill}"})}`) as LetAST)),
 					null
 				)
 			)
@@ -932,7 +932,7 @@ describe('putting a filter around what is referred to', () => {
 })
 
 describe('what wants a path, of what has a style', () => {
-	const STYLED = '(style (path.circle [0 0] 5) fill: "#ff0000")'
+	const STYLED = '(style (path.circle [0 0] 5) {fill: "#ff0000"})'
 	const errors = (root: AST) => check(root, env).filter(({ level }) => level === 'error')
 	const picked = (src: string, source: string, target: string) => {
 		const next = referenceAt(parse(src), env, source, target)!
@@ -1163,7 +1163,7 @@ describe('what is across a line', () => {
 		})
 
 		it('moves every line of mirrors within mirrors, under what is around them', () => {
-			expectMoved(`(style (path.roundCorners (path.mirror (path.mirror (path.mirror (path.ellipse [-113.3 -6.6] [72.9 54.6] -24.5) (line.fromPoints [-28.1 -41.3] [-134.3 84.5])) (line.fromPoints [-0.8 -58.9] [-1.7 93.5])) (line.fromPoints [-78.5 -36.4] [178.6 -37.4])) 12) fill: "#fba79d")`)
+			expectMoved(`(style (path.roundCorners (path.mirror (path.mirror (path.mirror (path.ellipse [-113.3 -6.6] [72.9 54.6] -24.5) (line.fromPoints [-28.1 -41.3] [-134.3 84.5])) (line.fromPoints [-0.8 -58.9] [-1.7 93.5])) (line.fromPoints [-78.5 -36.4] [178.6 -37.4])) 12) {fill: "#fba79d"})`)
 		})
 
 		it('moves a line that is named elsewhere', () => {
@@ -1212,7 +1212,7 @@ describe('what is across a line', () => {
 
 describe('the box around what is selected', () => {
 	const shapesOf = (src: string) => sceneOf(parse(src), env)
-	const SRC = '{a = (path.rect [0 0] [10 10]) b = (path.circle [50 50] 10) p = (style (path.rect [100 0] [10 10]) fill: "#000000")}'
+	const SRC = '{a = (path.rect [0 0] [10 10]) b = (path.circle [50 50] 10) p = (style (path.rect [100 0] [10 10]) {fill: "#000000"})}'
 
 	it('goes around one, or all of several', () => {
 		expect(boundsOfRows(shapesOf(SRC), ['binding:a'])).toEqual([[0, 0], [10, 10]])
@@ -1332,7 +1332,7 @@ describe('what each thing says to the box around it', () => {
 		})
 
 		it('goes for a program as it was pasted', () => {
-			expectScaled(`(style (path.roundCorners (path.mirror (path.mirror (path.mirror (path.ellipse [-113.3 -6.6] [72.9 54.6] -24.5) (line.fromPoints [-28.1 -41.3] [-134.3 84.5])) (line.fromPoints [-0.8 -58.9] [-1.7 93.5])) (line.fromPoints [-78.5 -36.4] [178.6 -37.4])) 12) fill: "#fba79d")`)
+			expectScaled(`(style (path.roundCorners (path.mirror (path.mirror (path.mirror (path.ellipse [-113.3 -6.6] [72.9 54.6] -24.5) (line.fromPoints [-28.1 -41.3] [-134.3 84.5])) (line.fromPoints [-0.8 -58.9] [-1.7 93.5])) (line.fromPoints [-78.5 -36.4] [178.6 -37.4])) 12) {fill: "#fba79d"})`)
 		})
 
 		it('has the sides for what only goes on from what it is made of', () => {
@@ -1364,7 +1364,7 @@ describe('what each thing says to the box around it', () => {
 	})
 
 	it('passes through a style, to what is in it', () => {
-		const answer = held('(style (path.rect [0 0] [10 10]) fill: "#000000")').box!
+		const answer = held('(style (path.rect [0 0] [10 10]) {fill: "#000000"})').box!
 		expect(answer.even).toBe(false)
 		expect(answer.scaled(2, 1, [0, 0])[1]).toEqual({ route: [0, 1], value: [20, 10] })
 	})
@@ -1451,7 +1451,7 @@ describe('going one step on what is in a modifier', () => {
 	})
 
 	it('goes by what it is given, when it comes back as itself', () => {
-		expect(stepped('{a = (style (path.circle [10 10] 5) fill: "#000000")}')).toContain('(style (path.ellipse [10 10] [5 5]) fill: ')
+		expect(stepped('{a = (style (path.circle [10 10] 5) {fill: "#000000"})}')).toContain('(style (path.ellipse [10 10] [5 5]) {fill: ')
 		expect(stepped('{a = (path.square [0 0] 10)}')).toContain('(path.rect [0 0] [10 10])')
 		// Flattened, the straight lines it comes to: a polygon where it goes back to where it began.
 		expect(stepped('{a = (path.flatten (path.rect [0 0] [10 10]))}')).toContain('(path.polygon [0 0] [10 0] [10 10] [0 10])')
@@ -1670,7 +1670,7 @@ describe('the points of a path', () => {
 
 	it('are not there for the tool that goes by the whole of things, and are all there is for the one that goes by them', () => {
 		const data = 'M0,0 C10,0 10,10 20,10 L30,0'
-		const root = parse(`{c = (style ${d(data)} fill: "#000")}`)
+		const root = parse(`{c = (style ${d(data)} {fill: "#000"})}`)
 		const held = gripOfRows(root, env, ['binding:c'])!
 		const whole = gripOfPointsOrNot(held, false)!
 		expect(whole.grip.handles).toEqual([])
@@ -1929,7 +1929,7 @@ describe('a path closed', () => {
 
 describe('pasted onto an input of a type of the canvas', () => {
 	const root = parse(`{
-		shape = (style (path.circle [3 4] 10) fill: "red")
+		shape = (style (path.circle [3 4] 10) {fill: "red"})
 		other = (path.mirror (path.rect [0 0] [1 1]) [[1 2] [0 1]])
 		m = (path.mirror (path.d "") [[0 0] [1 0]])
 	}`)
@@ -1976,7 +1976,7 @@ describe('a square stepped to a rect', () => {
 
 	it.each([
 		['by itself', (call: string) => call],
-		['in a style', (call: string) => `(style ${call} fill: "#000000")`],
+		['in a style', (call: string) => `(style ${call} {fill: "#000000"})`],
 	])('goes on being about its middle, %s, by what it was written to go by', (_, wrapped) => {
 		const root = parse(about(wrapped))
 		const next = withSlotCommand(root, env, ['binding:a'], 'step')!
@@ -2003,7 +2003,7 @@ describe('what a type is, said where a value of it is inspected', () => {
 
 	it('is said of each type of the canvas a value is wanted as', () => {
 		expect(about('binding:r/arg1')).toMatchObject({ label: 'Size', icon: 'ph:frame-corners' })
-		expect(about('binding:t/arg1')).toMatchObject({ label: 'Matrix', icon: 'tabler:matrix' })
+		expect(about('binding:t/arg1')).toMatchObject({ label: 'Matrix', icon: MATRIX_ICON })
 		expect(about('binding:t/arg1')!.doc).toMatch(/where the origin goes/)
 	})
 })
@@ -2144,6 +2144,14 @@ describe('another way of writing a shape', () => {
 		expect(ways('(path.polygon [30 20] [0 20] [0 0] [30 0])')).toEqual(['up (path.rect [0 0] [30 20])'])
 		expect(ways('(path.rect [0 0] [(* 2 5) (* 2 5)])')).toContain('up (path.square [0 0] (* 2 5))')
 		expect(ways('(path.ellipse [5 5] [3 3])')).toContain('up (path.circle [5 5] 3)')
+	})
+
+	it('is the same wherever it is, however the numbers come out of working another way out', () => {
+		const heads = (call: string) => ways(call).map(way => way.split(' ').slice(0, 2).join(' '))
+		const offered = new Set(
+			Array.from({ length: 60 }, (_, i) => heads(`(path.circle [${100 + i * 1.37} ${200 - i * 0.73}] 50)`).join(', '))
+		)
+		expect([...offered]).toEqual(['up (path.circleThrough, up (path.circleFromDiameter, up (path.circleTangent'])
 	})
 
 	it('goes up from corners that refer to each other, as what they come to, as a rect has them lined up anyway', () => {

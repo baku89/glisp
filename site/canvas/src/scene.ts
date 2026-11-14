@@ -8,6 +8,7 @@ import { Ray } from 'geome'
 import {
 	type AST,
 	CallAST,
+	isPinned,
 	withReplaced,
 	coerceTo,
 	isCoerce,
@@ -28,7 +29,9 @@ import {
 	pushLetFrame,
 	print,
 	readByName,
+	RecordAST,
 	solve,
+	SpreadAST,
 	SymAST,
 	LitAST,
 	toAst,
@@ -38,11 +41,17 @@ import {
 	unwrapLazy,
 	VecAST,
 	callParameters,
+	bodyEnv,
+	type FnAST,
+	isGlispClosure,
 	withoutCall,
 	withPathsInto,
 	withPathsMoved,
 } from '@glisp/lang'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
+
+import { boxSaid, gripSaid } from './handlesSaid'
+import { withPaintRecords } from './styleBefore'
 import {
 	MAIN,
 	elementOptionsOf,
@@ -62,7 +71,10 @@ import {
 	textOf,
 	titleOf,
 	viewOf,
+	BODY,
+	slotCalled,
 } from '@glisp/tweeq/structure'
+import { shallowRef } from 'vue'
 
 import { mat2d, vec2 } from 'linearly'
 import { fit } from 'pave/path/fitting'
@@ -74,7 +86,7 @@ import { transform } from 'pave/path/modifiers'
 
 import type { GraphPaperValue } from './graphics'
 import { between, less, partsIn, partsOf, type Place, placeOf, pointAt, simplified, solvedFor, substituted, valuesOfParts, whereIs, writtenAt } from './place'
-import { isGuideOfPoints } from './graphics'
+import { type ArgumentPlace, isArgumentPlace, isGuideOfPoints } from './graphics'
 import type { GraphPaperKind } from './graphPaper'
 
 import {
@@ -96,6 +108,7 @@ import {
 	NO_GRIP,
 	NO_PAINT,
 	PAINT_KEYS,
+	paintGiven,
 	type Paint,
 	lineGuide,
 	rayGuide,
@@ -142,6 +155,9 @@ export const widthOfLine = ({ paint }: Shape): number =>
 /** The rows of what is at all within the corners `a` and `b`, once each. */
 /** It has an outline, as a path, and not only a place. A frame is drawn differently. */
 export const isOutlined = (draw: string): boolean => draw === 'path' || draw === 'frame' || draw === 'artboard'
+
+/** It is drawn as one place: a point, or a matrix, by where it takes the origin to. */
+export const isPlaced = (draw: string): boolean => draw === 'point' || draw === 'matrix'
 
 /** What can be seen of a shape as a line, if it is not only a place. */
 /** What shows that a shape is selected or pointed at: its line, unless it says something less. */
@@ -292,8 +308,32 @@ const isStyle = (ast: AST): ast is CallAST =>
 	ast.kind === 'call' && print(ast.head) === STYLE
 
 /** What a style says of `key`, however it is said. */
-const saidIn = (style: CallAST, key: keyof Paint): AST | undefined =>
-	style.kwargs?.get(key) ?? style.args[PAINT_KEYS.indexOf(key) + 1]
+const saidIn = (style: CallAST, key: keyof Paint): AST | undefined => {
+	const given = paintGiven(style)
+	const record = given === undefined ? undefined : bare(given)
+	return record?.kind === 'record' ? record.get(key) : undefined
+}
+
+/**
+ * How to draw as `given` says, but for `part`. What it says by way of something else, as a paint
+ * that is referred to or spread in, stays said that way, and only what comes out differently is
+ * said over it.
+ */
+function paintOver(given: AST, old: Paint, part: Partial<Paint>): RecordAST {
+	const record = bare(given)
+	const fields: Array<RecordAST['fields'][number]> = record.kind === 'record' ? [...record.fields] : [new SpreadAST(given)]
+	for (const key of PAINT_KEYS) {
+		if (part[key] === undefined) continue
+		const value = toAst(part[key], null)
+		const where = (is: (field: RecordAST['fields'][number]) => boolean): number =>
+			fields.reduce((last, field, i) => (is(field) ? i : last), -1)
+		const lastSpread = where(field => field instanceof SpreadAST)
+		const at = where(field => !(field instanceof SpreadAST) && field[0] === key)
+		if (at > lastSpread) fields[at] = [key, value]
+		else if (print(value) !== print(toAst(old[key], null))) fields.push([key, value])
+	}
+	return new RecordAST(fields)
+}
 
 /**
  * `path`, drawn as the bindings at `rows` are put together: each part of how as the one in
@@ -310,7 +350,7 @@ export function withPaintOfRows(root: LetAST, env: Env, rows: readonly string[],
 		return styles.map(style => saidIn(style, key)).find(ast => ast && print(ast) !== nothing)
 	}
 	const styled = styleOf(path, Object.fromEntries(PAINT_KEYS.map(key => [key, said(key)])))
-	return styled.kwargs ? styled : path
+	return styled.args.length > 1 ? styled : path
 }
 
 /** How the row at `row` is drawn, if it draws anything, or would if it were not hidden. */
@@ -356,11 +396,28 @@ export function withPaint(root: AST, env: Env, row: string, part: Partial<Paint>
 	if (nothing.fill === 'none' && nothing.stroke === 'none') {
 		return styled ? (withoutCall(root, env, node) ?? root) : root
 	}
-	const next = styleOf(path, Object.fromEntries(PAINT_KEYS.map(key => [key, arg(key)])))
+	// A record that says all of it itself is written over. One that takes any of it from elsewhere is said over.
+	const given = styled ? paintGiven(node) : undefined
+	const record = given === undefined ? undefined : bare(given)
+	const own = record === undefined || (record.kind === 'record' && !record.fields.some(field => field instanceof SpreadAST))
+	const next = own
+		? styleOf(path, Object.fromEntries(PAINT_KEYS.map(key => [key, arg(key)])))
+		: new CallAST(parse(STYLE), [path, paintOver(given!, old, part)])
 	const kept = last.ast.kind === 'meta' ? new MetaAST(last.ast.metadata, next) : next
 	const edited = withParent(reached.chain, last.replace(kept))
 	// What is in a style already stays where it is, with or without being said more of.
 	return styled ? edited : withPathsInto(edited, env, next)
+}
+
+/**
+ * `after`, with the row at `row` let out of its style if what it has become is nothing a style
+ * takes, as places scattered in a path are not: what was right in `before` is not left wrong.
+ */
+export function withoutUnfitStyle(before: AST, after: AST, env: Env, row: string): AST {
+	const node = rowAt(after, env, row)?.node
+	if (node === undefined || !isStyle(bare(node)) || errorsIn(after, env) <= errorsIn(before, env)) return after
+	const bared = withoutCall(after, env, bare(node) as CallAST)
+	return bared !== null && errorsIn(bared, env) <= errorsIn(before, env) ? bared : after
 }
 
 /**
@@ -450,6 +507,35 @@ export function snapPointsOf(
 
 /** Everywhere on the row at `row` that something can snap to. */
 function snapPointsOfRow(root: AST, env: Env, shapes: readonly Shape[], row: string): SnapPoint[] {
+	return [...snapPointsOfCloud(root, env, shapes, row), ...snapPointsOfGrip(root, env, shapes, row)]
+}
+
+/**
+ * Each place of a point cloud, which is a place to snap to as a point by itself is: it is said by
+ * which of them it is, as `(scatter1 3)`, there being nothing written that is only that one.
+ */
+function snapPointsOfCloud(root: AST, env: Env, shapes: readonly Shape[], row: string): SnapPoint[] {
+	const drawn = shapes.filter(shape => shape.row === row)
+	if (drawn.length === 0 || drawn.some(({ draw }) => draw !== 'point')) return []
+	const found = rowAt(root, env, row)
+	const value = found && evaluate(readByName(found.node), found.env).value
+	// A point by itself is two numbers, and a cloud is as many places as are drawn of it.
+	if (!Array.isArray(value) || value.length !== drawn.length || !value.every(Array.isArray)) return []
+	// Only where it is in the coordinates of what is drawn can it be said, as what is in a matrix is not.
+	const said = found!.transform.join() === IDENTITY.join()
+	// What comes first is drawn last, so they are in the order they are in the other way round.
+	return value.map((_, i): SnapPoint => {
+		const name = `__cloud${i}`
+		return {
+			at: drawn[drawn.length - 1 - i]!.value as Vec,
+			label: 'point',
+			target: null,
+			...(said ? { code: { ast: new CallAST(new SymAST(name), [lit(i)]), parts: new Map([[name, row]]) } } : {}),
+		}
+	})
+}
+
+function snapPointsOfGrip(root: AST, env: Env, shapes: readonly Shape[], row: string): SnapPoint[] {
 	{
 		const grip = gripAt(root, env, row)
 		// In the coordinates of what is drawn, as a row inside a matrix is not.
@@ -481,7 +567,7 @@ function snapPointsOfRow(root: AST, env: Env, shapes: readonly Shape[], row: str
 									? inside
 									: place === undefined
 										? null
-										: `${inside}/arg${place}`,
+										: writtenPlace(root, env, inside, place),
 						},
 					]
 		)
@@ -1091,17 +1177,32 @@ const SAME_PLACE = 1e-9
  * the place of. Null if it cannot, or if that would not come to where it is: something
  * that itself refers to this row, for one.
  */
+/**
+ * Where the place `place` of the call at `inside` is written: the argument at that index, or what
+ * is in it, which is said by its name where the call says it so, as what can go unsaid often is.
+ */
+function writtenPlace(root: AST, env: Env, inside: string, place: ArgumentPlace): string {
+	const [index, ...rest] = `${place}`.split('/')
+	const within = rest.map(part => `/${part}`).join('')
+	const found = rowAt(root, env, inside)
+	const call = found && bare(found.node)
+	if (!found || call?.kind !== 'call' || Number(index) < call.args.length) return `${inside}/arg${index}${within}`
+	const name = callParameters(call, enterNode(call, found.env))?.names[Number(index)]
+	return name !== undefined && call.kwargs?.has(name) ? `${inside}/kw:${name}${within}` : `${inside}/arg${index}${within}`
+}
+
 export function linked(
 	root: AST,
 	env: Env,
 	row: string,
-	place: number,
+	place: ArgumentPlace,
 	snap: SnapPoint
 ): AST | null {
 	const within = gripAt(root, env, row)?.within
 	const inside = within === undefined ? row : `${row}/${within}`
-	const kept = keepingFreeAxes(root, env, `${inside}/arg${place}`, snap)
-	const next = referred(root, env, `${inside}/arg${place}`, kept.snap)
+	const written = writtenPlace(root, env, inside, place)
+	const kept = keepingFreeAxes(root, env, written, snap)
+	const next = referred(root, env, written, kept.snap)
 	if (next === null) return null
 	// Going round in a circle comes to the default, which can be just where it was.
 	if (errorsIn(next, env) > errorsIn(root, env)) return null
@@ -1390,7 +1491,7 @@ export function alignedPartsByReference(root: AST, before: AST, env: Env, chosen
 		const handle = handleIn(next)
 		const was = handleIn(before)
 		if (handle === undefined || was === undefined) return null
-		return typeof handle.place === 'number' ? linked(next, env, row, handle.place, snap) : pulledOnto(next, before, env, row, was, snap)
+		return isArgumentPlace(handle.place) ? linked(next, env, row, handle.place, snap) : pulledOnto(next, before, env, row, was, snap)
 	})
 }
 
@@ -1880,7 +1981,7 @@ export function withTextExpanded(root: AST, env: Env, rows: readonly string[]): 
 }
 
 /** Where kerning goes among the arguments of text, if it is not said by name. */
-const KERNING_ARGUMENT = 5
+const KERNING_ARGUMENT = 3
 
 /**
  * `root`, with the text at `row` saying `text`, and kerned as `kerning` says, if that is given.
@@ -1955,8 +2056,30 @@ export const TEXT_SIZE = 48
 /** `root`, with `text` typed from `at` on its baseline, filled with `fill`. */
 export function typedAs(root: LetAST, at: Vec, text: string, fill: string): { ast: LetAST; name: string } {
 	const name = nameOfKind(root, 'text')
-	const call = `(path.text ${asPoint(at)} ${print(toAst(text, null))} ${TEXT_SIZE})`
-	return { ast: withLayerAdded(root, name, parse(`(style ${call} fill: ${print(toAst(fill, null))})`)), name }
+	const call = `(path.text ${asPoint(at)} ${print(toAst(text, null))} {size: ${TEXT_SIZE}})`
+	return { ast: withLayerAdded(root, name, parse(`(style ${call} {fill: ${print(toAst(fill, null))}})`)), name }
+}
+
+/** As much of what text says as a name is good for. */
+const MOST_NAME_FROM_TEXT = 24
+
+/**
+ * What to call text by what it says: its first line, with what cannot be in a name as `_`, and no
+ * more of it than is read at a glance. With a number after it if something is called that already,
+ * and null where it says nothing a name could be made of.
+ */
+export function nameFromText(root: LetAST, text: string): string | null {
+	const [line = ''] = text.trim().split('\n')
+	const stem = [...line.replace(/[^\p{L}\p{N}_]+/gu, '_').replace(/^[^\p{L}]+/u, '')]
+		.slice(0, MOST_NAME_FROM_TEXT)
+		.join('')
+		.replace(/_+$/, '')
+	if (stem === '') return null
+	const taken = new Set([...root.bindings.map(([name]) => name), ...layersOf(root)])
+	if (!taken.has(stem)) return stem
+	let n = 2
+	while (taken.has(`${stem}${n}`)) n++
+	return `${stem}${n}`
 }
 
 /** `root`, with a stroke of a pencil that has come to be the curve `path`. */
@@ -2022,7 +2145,10 @@ function shapesIn(type: TypeValue | null, value: unknown, row: string): Shape[] 
 					? { row, draw, value: value.path, ...markOf(value) }
 					: isRect(value)
 						? { row, draw, value: outlineOf(value) }
-						: { row, draw, value },
+						: draw === 'matrix'
+							? // A matrix is where it takes the origin to, to look at: the rest of it is its handles.
+								{ row, draw, value: [(value as Mat)[4], (value as Mat)[5]] }
+							: { row, draw, value },
 		]
 	}
 	if (type === null || !Array.isArray(value)) return []
@@ -2056,10 +2182,10 @@ export function boundsOfRows(
 	const intoBox: Mat = [cos, -sin, sin, cos, 0, 0]
 	let box: [Vec, Vec] | null = null
 	for (const { row, draw, value } of shapes) {
-		if (!isOutlined(draw) && draw !== 'point') continue
+		if (!isOutlined(draw) && !isPlaced(draw)) continue
 		if (!rows.some(of => row === of || row.startsWith(`${of}/`))) continue
 		const [[left, top], [right, bottom]] =
-			draw === 'point'
+			isPlaced(draw)
 				? [turnedBy(value as Vec, -angle), turnedBy(value as Vec, -angle)]
 				: bounds(angle === 0 ? (value as Path) : transform(value as Path, intoBox))
 		if (!Number.isFinite(left) || !Number.isFinite(top)) continue
@@ -2270,6 +2396,17 @@ export const sceneOf = (root: AST, env: Env): Shape[] =>
 	drawnIn(root, env).filter(({ draw }) => !NOT_SHAPES.has(draw))
 
 /**
+ * Whether the row at `row` has anything to do with what is drawn: it is drawn, holds what is, or
+ * is a part of what is. A number or a function among layers is none of these: it is only there
+ * for the rest to go by.
+ */
+export function isDrawnAt(root: AST, env: Env, row: string): boolean {
+	return drawnIn(root, env).some(
+		({ row: drawn }) => drawn === row || drawn.startsWith(`${row}/`) || row.startsWith(`${drawn}/`)
+	)
+}
+
+/**
  * What is hidden of the rows at `rows`, and of what they hold. It is not drawn, but what is
  * selected still has to be seen, to be taken hold of.
  */
@@ -2435,7 +2572,7 @@ const artboardShape = (row: string, board: ArtboardValue): Shape => ({
 function movedBy(shape: Shape, m: Mat): Shape {
 	const clip = shape.clip === undefined ? {} : { clip: transform(shape.clip, m) }
 	if (isOutlined(shape.draw)) return { ...shape, value: transform(shape.value as Path, m), ...(shape.mark ? { mark: transform(shape.mark, m) } : {}), ...clip }
-	if (shape.draw === 'point') return { ...shape, value: vec2.transformMat2d(shape.value as Vec, m as unknown as mat2d) as unknown as Vec, ...clip }
+	if (isPlaced(shape.draw)) return { ...shape, value: vec2.transformMat2d(shape.value as Vec, m as unknown as mat2d) as unknown as Vec, ...clip }
 	if (shape.draw === 'line') {
 		const [through, direction] = shape.value as StraightLine
 		return { ...shape, value: [vec2.transformMat2d(through, m as unknown as mat2d) as unknown as Vec, direction], ...clip }
@@ -2500,7 +2637,7 @@ export function writtenAsNow(source: string): string {
 		return `[${lines.join(' ')}]`
 	}
 	const radialCall = `\\(path\\.radial\\s+\\[\\s*(${num})\\s+(${num})\\s*\\]\\s+\\[((?:\\s*\\[\\s*${num}\\s+${num}\\s+${num}\\s*\\])*)\\s*\\]\\)`
-	return renamed(renamed(source, 'background', 'solid', '"#ffffff"'), 'grid', 'graphPaper', '"dots"')
+	const renamedAll = renamed(renamed(source, 'background', 'solid', '"#ffffff"'), 'grid', 'graphPaper', '"dots"')
 		// A point moved by as much was nudged, and is offset now, as it holds two apart.
 		.replaceAll('(vec2.nudge ', '(vec2.offset ')
 		.replace(new RegExp(`\\(style\\s+${radialCall}([^()]*)\\)`, 'g'), (_, x, y, rows, rest) =>
@@ -2513,6 +2650,8 @@ export function writtenAsNow(source: string): string {
 		.replace(/\(path\.dubinsChain\s+\[((?:\s*\[[^[\]()]*\])*)\s*\]/g, (call, rows: string) =>
 			call.replace(rows, rows.replace(flatRow, '[[$1 $2]$3]'))
 		)
+	// How a path is drawn was said to `style` itself, and is a record it is given.
+	return withPaintRecords(renamedAll)
 }
 
 /**
@@ -2579,11 +2718,117 @@ export function withLayersFromOrder(root: AST, env: Env): AST {
 	}, program)
 }
 
+/**
+ * The row of the call that a function has been gone into by, if it has: its body is then worked on
+ * as that call has it, each parameter being what the call gives it, rather than as it is for no
+ * call in particular, where each is only what its type has to begin with.
+ */
+export const callGoneInto = shallowRef<string | null>(null)
+
+/** The body of `fn` as the call it has been gone into by has it, if it is by a call to it. */
+function bodyGoneInto(root: AST, env: Env, fn: FnAST): { node: AST; env: Env } | null {
+	const row = callGoneInto.value
+	// A call that is itself in the body of a function is where no row gets to.
+	if (row === null || row.split('/').includes(BODY)) return null
+	const found = rowAt(root, env, row)
+	const body = found && bodyOfCall(found.node, found.env)
+	return body && body.fn === fn ? body : null
+}
+
+/** The row of a function, which is one where it is bound at the top of a program. */
+function rowOfFn(root: AST, env: Env, fn: FnAST): string | null {
+	return viewOf(root, env).slots.find(slot => bare(slot.ast) === fn)?.key ?? null
+}
+
+/**
+ * The call that the last of `isolation` was gone into by, if it is a function: the row before
+ * it, which is a call to it.
+ */
+export function callGoneThrough(root: AST, env: Env, isolation: readonly string[]): string | null {
+	for (let i = isolation.length - 2; i >= 0; i--) {
+		const found = rowAt(root, env, isolation[i]!)
+		const body = found && bodyOfCall(found.node, found.env)
+		if (body && rowOfFn(root, env, body.fn) === isolation[i + 1]) return isolation[i]!
+	}
+	return null
+}
+
+const MAX_CALLS = 32
+
+/**
+ * The body of the function a call is to, if that is one written in a program, with what it sees
+ * there: each parameter being what this call gives it.
+ */
+function bodyOfCall(node: AST, env: Env): { node: AST; env: Env; fn: FnAST } | null {
+	const call = bare(node)
+	if (call.kind !== 'call') return null
+	const inside = enterNode(call, env)
+	const head = evaluate(call.head, inside).value
+	if (!isGlispClosure(head) || head.ast.body === null) return null
+	return { node: head.ast.body, env: bodyEnv(head, call, inside), fn: head.ast }
+}
+
+/** Whether what sees `env` is in the body of a function. */
+const isInBody = (env: Env): boolean => {
+	for (let frame = env; frame !== null; frame = frame.parent) if (frame.ast.kind === 'fn') return true
+	return false
+}
+
+/** Whether what sees `env` is written in a function that has not been gone into, which other calls share. */
+const isSharedAt = (env: Env, open: ReadonlySet<FnAST>): boolean => {
+	for (let frame = env; frame !== null; frame = frame.parent) {
+		if (frame.ast.kind === 'fn') return !open.has(frame.ast)
+	}
+	return false
+}
+
+/**
+ * What the function that `node` calls says of how a call to it is taken hold of, as `handles` in
+ * the metadata where it is defined: a function of its parameters. Null if it says nothing.
+ */
+function handlesSaidOf(node: AST, env: Env, key = 'handles'): unknown {
+	const call = bare(node)
+	if (call.kind !== 'call' || call.head.kind !== 'sym') return null
+	const defined = lookupBareName(call.head.name, enterNode(call, env))
+	if (defined === null || 'message' in defined || defined.ast.kind !== 'meta') return null
+	const said = defined.ast.metadata.get(key)
+	if (said === undefined) return null
+	const { value } = evaluate(said, defined.env)
+	return isGlispClosure(value) ? value : null
+}
+
+/**
+ * Where a node in the body of a function is written, for a call to it: a parameter is what the
+ * call gives it, and a name from outside is what it is bound to there. Anything else is itself.
+ */
+function writtenFor(start: AST, startEnv: Env): { node: AST; env: Env } {
+	let node = start
+	let env = startEnv
+	while (node.kind === 'sym' && isInBody(env)) {
+		const target = lookupBareName(node.name, env)
+		if (target === null || target.ast === node) break
+		node = target.ast
+		env = target.env
+	}
+	return { node, env }
+}
+
 /** What a name comes to, in the program, however many names away, or a path to a call. */
 function follow(start: AST, startEnv: Env): { node: AST; env: Env } | null {
 	let node = start
 	let env = startEnv
-	for (let reached = bare(node); reached.kind === 'sym' || reached.kind === 'path'; reached = bare(node)) {
+	// A function that only calls itself has no end to come to.
+	let calls = 0
+	for (let reached = bare(node); ; reached = bare(node)) {
+		if (reached.kind !== 'sym' && reached.kind !== 'path') {
+			// A call to a function written in the program is what its body is, given what it is given.
+			// But one that says how it is taken hold of is taken as it says, and not by what is in it.
+			const body = calls++ < MAX_CALLS && handlesSaidOf(node, env) === null ? bodyOfCall(node, env) : null
+			if (body === null) break
+			node = body.node
+			env = body.env
+			continue
+		}
 		const target =
 			reached.kind === 'sym' ? lookupBareName(reached.name, env) : pathTarget(reached.segments, env)
 		if (target === null || 'message' in target || target.ast === node) {
@@ -2620,10 +2865,10 @@ const argsOf = (call: CallAST, env: Env) => {
 }
 
 /** How `start` can be taken hold of, or null if it is nothing of the kind. */
-function gripAtNode(start: AST, startEnv: Env, root: AST, rootEnv: Env): Grip | null {
+function gripAtNode(start: AST, startEnv: Env, root: AST, rootEnv: Env, open: ReadonlySet<FnAST> = NONE_OPEN): Grip | null {
 	const found = follow(start, startEnv)
 	if (found === null) return null
-	const grip = gripOfNode(found.node, found.env, root, rootEnv)
+	const grip = gripOfNode(found.node, found.env, root, rootEnv, open)
 	if (grip === null || grip.handles.length === 0) return grip
 	if (drawOf(infer(readByName(found.node), found.env)) !== 'point') return grip
 	return asPointHeld(grip, evaluate(readByName(found.node), found.env).value as Vec)
@@ -2643,7 +2888,9 @@ function asPointHeld(grip: Grip, at: Vec): Grip {
 	}
 }
 
-function gripOfNode(node: AST, env: Env, root: AST, rootEnv: Env): Grip | null {
+const NONE_OPEN: ReadonlySet<FnAST> = new Set()
+
+function gripOfNode(node: AST, env: Env, root: AST, rootEnv: Env, open: ReadonlySet<FnAST>): Grip | null {
 	const call = bare(node)
 	if (call.kind === 'call') {
 		const { inside, head, args } = argsOf(call, env)
@@ -2652,7 +2899,7 @@ function gripOfNode(node: AST, env: Env, root: AST, rootEnv: Env): Grip | null {
 			args,
 			i => {
 				const arg = call.args[i]
-				const inner = arg === undefined ? null : gripAtNode(arg, inside, root, rootEnv)
+				const inner = arg === undefined ? null : gripAtNode(arg, inside, root, rootEnv, open)
 				return inner === null ? null : under(i, inner)
 			},
 			i => {
@@ -2663,15 +2910,30 @@ function gripOfNode(node: AST, env: Env, root: AST, rootEnv: Env): Grip | null {
 				// What is not said yet can be said. Otherwise, only working it out can tell.
 				const arg = call.args[i]
 				const value = arg === undefined ? null : evaluate(arg, inside).value
-				return typeof value !== 'number' || solve(root, rootEnv, arg!, value + 1).ast !== null
+				// What is pinned where it is written stays, whatever it is, as a matrix does.
+				if (arg !== undefined && isPinned(arg)) return false
+				// A number, or a place, which is two of them: anything else is not asked about.
+				const isPlace = Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number')
+				if (typeof value !== 'number' && !isPlace) return true
+				const other = typeof value === 'number' ? value + 1 : (value as number[]).map(n => n + 1)
+				// In a function, it is where a call has it: what the call gives, or what is written there.
+				const at = writtenFor(arg!, inside)
+				return solve(root, rootEnv, at.node, other, { open, at: () => at }).ast !== null
 			}
 		)
 		if (grip !== null) return grip
+		const said = handlesSaidOf(node, env)
+		if (isGlispClosure(said)) {
+			const told = gripSaid(said, args, said.capturedEnv)
+			// And what it says to the box around it, if it says that as well.
+			const box = told === null ? null : boxSaid(handlesSaidOf(node, env, 'box'), args)
+			if (told !== null) return box === null ? told : { ...told, box }
+		}
 		// What is cast to a point has the handles of what it is, if that has any, as `lerp` has
 		// its ends and how far along: and is otherwise a point, all of it, to be taken anywhere.
 		const [cast] = call.args
 		if (isCoerce(call) && cast !== undefined) {
-			const inner = gripAtNode(cast, inside, root, rootEnv)
+			const inner = gripAtNode(cast, inside, root, rootEnv, open)
 			if (inner !== null && inner.handles.length > 0) return under(0, inner)
 		}
 	}
@@ -2685,10 +2947,12 @@ function rowAt(
 	root: AST,
 	env: Env,
 	row: string
-): { node: AST; env: Env; transform: Mat } | null {
+): { node: AST; env: Env; transform: Mat; open: ReadonlySet<FnAST> } | null {
 	let node = root
 	let nodeEnv = env
 	let transform: Mat = IDENTITY
+	/** The functions gone into on the way, by a call to each. */
+	const open = new Set<FnAST>()
 	for (const key of row.split('/').filter(part => part !== '')) {
 		const call = bare(node)
 		const arg = /^arg(\d+)$/.exec(key)?.[1]
@@ -2697,12 +2961,17 @@ function rowAt(
 			const within = withinArg(head, Number(arg), args)
 			if (within !== null) transform = mat2d.mul(transform, within) as unknown as Mat
 		}
-		const slot = viewOf(node, nodeEnv).slots.find(s => s.key === key)
+		const slot = slotCalled(viewOf(node, nodeEnv), key)
 		if (slot === undefined) return null
 		node = slot.ast
 		nodeEnv = slot.env
+		// The body of a function is as the call it was gone into by has it, if it was by one.
+		if (call.kind === 'fn' && key === BODY) {
+			open.add(call)
+			nodeEnv = bodyGoneInto(root, env, call)?.env ?? nodeEnv
+		}
 	}
-	return { node, env: nodeEnv, transform }
+	return { node, env: nodeEnv, transform, open }
 }
 
 /** The path that the row at `row` comes to, if it does, with where that is on the canvas. */
@@ -2734,12 +3003,37 @@ export function rowWorkedOn(root: AST, env: Env, row: string): string {
 export function innerPathsOf(root: AST, env: Env, row: string): readonly string[] {
 	const at = rowWorkedOn(root, env, row)
 	const found = rowAt(root, env, at)
-	if (found === null || bare(found.node).kind !== 'call') return []
+	if (found === null) return []
+	// A function is made from its body, and so is a call to one written in the program.
+	const fn = bare(found.node).kind === 'fn' ? at : rowOfFn(root, env, bodyOfCall(found.node, found.env)?.fn as FnAST)
+	if (fn !== null) {
+		const body = `${fn}/${BODY}`
+		return pathOfRow(root, env, body) === null ? [] : [body]
+	}
+	if (bare(found.node).kind !== 'call') return []
 	return viewOf(found.node, found.env)
 		.slots.filter(({ key }) => /^arg\d+$/.test(key))
 		.map(({ key }) => `${at}/${key}`)
 		.filter(inner => pathOfRow(root, env, inner) !== null)
 }
+
+/**
+ * The rows whose points are those of what is drawn at `row`, for a tool that goes by points: the
+ * row itself if it has any, and otherwise what it is made from, however far in that is, as a
+ * path fused of two, moved, and given a style has the points of the two. Not into the body of a
+ * function, which other calls share. None if nothing in it has a point.
+ */
+export function rowsOfPointsIn(root: AST, env: Env, row: string, depth = 0): readonly string[] {
+	const grip = gripAt(root, env, row)
+	const hasPoints = grip?.handles.some(handle => handle.at !== undefined && (handle.vertex ?? placePartOf(handle)) !== undefined)
+	if (hasPoints) return [row]
+	if (depth >= MOST_INTO) return []
+	return innerPathsOf(root, env, row)
+		.filter(inner => !inner.endsWith(`/${BODY}`))
+		.flatMap(inner => rowsOfPointsIn(root, env, inner, depth + 1))
+}
+/** As far into what something is made from as points are looked for. */
+const MOST_INTO = 16
 
 /**
  * How the row at `row` can be taken hold of. A row that only refers to another has
@@ -2752,8 +3046,22 @@ export function gripAt(
 ): (Grip & { readonly transform: Mat }) | null {
 	const found = rowAt(root, env, row)
 	if (found === null) return null
-	const grip = gripAtNode(found.node, found.env, root, env)
-	return grip === null ? null : { ...grip, transform: found.transform }
+	const grip = gripAtNode(found.node, found.env, root, env, found.open)
+	if (grip === null) return null
+	// A call to a function has the handles of its body, apart from those that only change what is
+	// written there, which other calls share: those are for when it has been gone into.
+	if (bodyOfCall(found.node, found.env) === null) return { ...grip, transform: found.transform }
+	const isShared = ({ route, row: elsewhere }: Change): boolean => {
+		if (elsewhere !== undefined) return false
+		const place = placeAt(found.node, found.env, route)
+		return place !== null && isSharedAt(place.env, found.open)
+	}
+	const handles = grip.handles.filter(handle => {
+		if (handle.at === undefined) return true
+		const changes = handle.to([handle.at[0] + 1, handle.at[1] + 1], handle.at)
+		return changes.length === 0 || !changes.every(isShared)
+	})
+	return { ...grip, handles, transform: found.transform }
 }
 
 /** The numbers written in `ast`, in order, and what is written around them. */
@@ -2788,7 +3096,7 @@ export const isDirectlyIn = (row: string, sketch: string | null): boolean =>
 
 /** What is only there to see by and to refer to, whose handles are all there is to see of it. */
 export const isGuide = (draw: string): boolean =>
-	draw === 'point' || draw === 'line' || draw === 'ray' || draw === 'frame'
+	draw === 'point' || draw === 'line' || draw === 'ray' || draw === 'frame' || draw === 'matrix'
 
 /**
  * `held`, with the handles of each of `parts`, picked out of it, that has handles of its own, as a
@@ -2871,7 +3179,7 @@ export const placePartOf = (handle: Handle): string | undefined =>
 	handle.segment === undefined &&
 	handle.at !== undefined &&
 	(handle.kind === 'point' || handle.kind === 'translate')
-		? typeof handle.place === 'number'
+		? isArgumentPlace(handle.place)
 			? `arg${handle.place}`
 			: // A point that is all there is to a row, as a point row is, is a part of it too: all of it.
 				handle.place === 'self'
@@ -3053,7 +3361,7 @@ export function boxMeasured(root: AST, env: Env, measured: Measured): readonly [
 	if (box !== null) return box
 	// One place alone has nothing around it, and is still somewhere.
 	const [only] = sceneOf(root, env).filter(({ row }) => measured.rows.includes(row))
-	return only?.draw === 'point' ? [only.value as Vec, only.value as Vec] : null
+	return only !== undefined && isPlaced(only.draw) ? [only.value as Vec, only.value as Vec] : null
 }
 
 /** Whether what is `measured` can go by a size, as what is only one place cannot be, and what cannot be scaled. */
@@ -3462,6 +3770,18 @@ export function rowsToTake(root: AST, env: Env, isolated: string | null): string
 	return [...new Set(drawnInside.map(({ row }) => rowTakenAt(root, env, row, [], isolated)))]
 }
 
+/**
+ * Whether a row is locked, itself or by anything it is in: it can be selected, to be looked at
+ * or referred to, but a drag does not take hold of it, and a range does not take it in.
+ */
+export function isRowLocked(root: AST, env: Env, row: string): boolean {
+	const keys = row.split('/').filter(part => part !== '')
+	return keys.some((_, i) => {
+		const found = rowAt(root, env, keys.slice(0, i + 1).join('/'))
+		return found !== null && isPinned(found.node)
+	})
+}
+
 /** What a row comes to, past the style it is only given. */
 export function valueOfRow(root: AST, env: Env, row: string): unknown {
 	const found = rowAt(root, env, paintedRow(root, env, row))
@@ -3536,8 +3856,8 @@ function isExpressionAt(root: AST, env: Env, row: string, place: DimensionPlace)
  */
 export function rowsOfHandle(root: AST, env: Env, row: string, handle: Handle): string[] {
 	const within = gripAt(root, env, row)?.within
-	if (typeof handle.place === 'number') {
-		return [`${row}${within === undefined ? '' : `/${within}`}/arg${handle.place}`]
+	if (isArgumentPlace(handle.place)) {
+		return [writtenPlace(root, env, within === undefined ? row : `${row}/${within}`, handle.place)]
 	}
 	const rowOf = ({ route, index }: { route: readonly number[]; index?: number }): string[] => {
 		if (route.length === 0 || readAt(root, env, row, route) === null) return []
@@ -3943,6 +4263,11 @@ function linesOf(root: AST, env: Env, row: string, changes: readonly Change[]): 
 
 /** What `route` goes down to from `start`, through the calls on the way. */
 function nodeAt(start: AST, startEnv: Env, route: readonly number[]): AST | null {
+	return placeAt(start, startEnv, route)?.node ?? null
+}
+
+/** The same, with what it sees there. In a function, it is where a call to it has it written. */
+function placeAt(start: AST, startEnv: Env, route: readonly number[]): { node: AST; env: Env } | null {
 	let node = start
 	let env = startEnv
 	for (const arg of route) {
@@ -3957,7 +4282,7 @@ function nodeAt(start: AST, startEnv: Env, route: readonly number[]): AST | null
 		env = inside
 		node = next
 	}
-	return node
+	return writtenFor(node, env)
 }
 
 /**
@@ -4002,6 +4327,54 @@ function withAddedArgument(
 	return next === null ? null : withParent(reached.chain, last.replace(next))
 }
 
+const isPlainRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
+
+/**
+ * `root`, with the record at `place` coming to `value`, where working backward cannot make it so
+ * for there being more said in `value` than is written: each part that is to be something else is
+ * written where it is said, or worked backward from what says it, and what is not said yet is said
+ * after the rest. What is not written as a record, as one referred to is not, is spread into one
+ * that says what is different after it, and so is left as it is for whatever else refers to it.
+ */
+function recordChanged(root: AST, env: Env, place: { node: AST; env: Env } | null, value: unknown): AST | null {
+	if (place === null || !isPlainRecord(value)) return null
+	const now = evaluate(place.node, place.env).value
+	if (!isPlainRecord(now)) return null
+	const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+	const keys = Object.keys(value).filter(key => !same(now[key], value[key]))
+	if (keys.length === 0) return root
+	const written = bare(place.node)
+	if (written.kind !== 'record') {
+		const over = new RecordAST([new SpreadAST(place.node), ...keys.map(key => [key, toAst(value[key], null)] as const)])
+		return withReplaced(root, new Map<AST, AST>([[place.node, over]]))
+	}
+	// What is written out is written anew, and what is worked out is left to be worked backward.
+	const worked: [AST, unknown][] = []
+	const said = new Set<string>()
+	const fields = written.fields.map(field => {
+		if ('kind' in field || !keys.includes(field[0])) return field
+		said.add(field[0])
+		if (isWrittenOut(field[1])) return [field[0], toAst(value[field[0]], null)] as const
+		worked.push([field[1], value[field[0]]])
+		return field
+	})
+	const added = keys.filter(key => !said.has(key)).map(key => [key, toAst(value[key], null)] as const)
+	let next: AST | null = withReplaced(root, new Map<AST, AST>([[written, new RecordAST([...fields, ...added], written.optional)]]))
+	for (const [node, to] of worked) next = next && solve(next, env, node, to).ast
+	return next
+}
+
+/** Whether `ast` is a value written as it is, with nothing in it to work out. */
+const isWrittenOut = (ast: AST): boolean => {
+	const node = bare(ast)
+	return (
+		node.kind === 'lit' ||
+		(node.kind === 'vec' && node.elements.every(isWrittenOut)) ||
+		(node.kind === 'record' && node.fields.every(field => !('kind' in field) && isWrittenOut(field[1])))
+	)
+}
+
 /**
  * `root` with `changes` made to the row at `row`, each in turn, as each edit makes a
  * new program for the next. Null, with why, if one of them cannot be.
@@ -4044,9 +4417,14 @@ export function changed(
 			continue
 		}
 		const held = heldFor(change)
-		const { ast, diagnostics } = solve(next, env, node, value, { held })
+		const at = (now: AST) => {
+			const there = rowAt(now, env, of)
+			return there && placeAt(there.node, there.env, route)
+		}
+		const { ast, diagnostics } = solve(next, env, node, value, { held, open: found!.open, at })
 		// A place that can go only one way goes as far as it can: the rest stays.
-		const some = ast ?? translatedTo(next, root, env, of, route, value) ?? partsChanged(next, env, of, route, value, held)
+		const some =
+			ast ?? translatedTo(next, root, env, of, route, value) ?? partsChanged(next, env, of, route, value, held) ?? recordChanged(next, env, at(next), value)
 		if (some === null) {
 			return { ast: null, problem: diagnostics[0]?.message ?? 'cannot be moved' }
 		}

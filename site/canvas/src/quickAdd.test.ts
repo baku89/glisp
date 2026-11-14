@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import { type PathValue, withGraphics } from './graphics'
 import { filtersFor, functionsOfProgram, wrappedAt } from '@glisp/tweeq/filters'
-import { addablesIn, fillersAt, matching, withAdded, withFilled } from './quickAdd'
+import { addablesIn, areGuides, concerning, fillersAt, matching, withAdded, withFilled } from './quickAdd'
 import { boundsOfRows } from './rows'
 import { boundsOfRows as boxOfRows, drawsAt, graphPaperOf, gripAt, rowsWithin, sceneOf } from './scene'
 
@@ -27,7 +27,7 @@ describe('what can be added', () => {
 	})
 
 	it('is only what gives something drawn', () => {
-		for (const name of ['sin', 'color.rgb', 'mat2d.rotate', 'map', 'vec2.add']) {
+		for (const name of ['sin', 'color.rgb', 'map', 'vec2.add']) {
 			expect(all.map(item => item.name)).not.toContain(name)
 		}
 	})
@@ -35,6 +35,22 @@ describe('what can be added', () => {
 	it('finds what gives a point, a line, a ray or a rect by its type, as a guide', () => {
 		const guides = all.filter(item => item.group === 'Guides' && item.alone).map(({ name }) => name)
 		expect(guides).toEqual(expect.arrayContaining(['line.project', 'ray.along', 'path.bounds', 'rect.new', 'line.intersection']))
+	})
+
+	it('has a matrix as a guide, which starts where it is asked for and is drawn there', () => {
+		const guides = all.filter(item => item.group === 'Guides' && item.alone).map(({ name }) => name)
+		expect(guides).toEqual(expect.arrayContaining(['mat2d.trs', 'mat2d.fromPoints', 'mat2d.rotate', 'mat2d.mul']))
+		const { ast, row } = withAdded(parse('[]') as LetAST, env, 'mat2d.trs', [200, 300])!
+		expect(print(ast)).toContain('matrix1 = (mat2d.trs [200 300])')
+		expect(sceneOf(ast, env).filter(shape => shape.row === row).map(({ draw, value }) => [draw, value])).toEqual([['matrix', [200, 300]]])
+		expect(gripAt(ast, env, row)!.handles.length).toBeGreaterThan(0)
+	})
+
+	it('finds what the program has that gives several things drawn, as a shape of its own', () => {
+		const root = parse('{f = (=> [a: point b: point] [(style (path.line a b) {stroke: "red"}) (path.circle a 5)]) main = []}') as LetAST
+		expect(addablesIn(root, env).find(item => item.name === 'f')).toMatchObject({ group: 'Project' })
+		// From one place to another further across, for it to be seen.
+		expect(print(withAdded(root, env, 'f', [10, 20])!.ast)).toContain('f1 = (f [10 20] [110 20])')
 	})
 
 	it('puts down a guide nothing says how to put down through where it is asked for', () => {
@@ -60,6 +76,42 @@ describe('what can be added', () => {
 			expect(() => evaluate(added!.ast, env), name).not.toThrow()
 			expect(() => check(added!.ast, env), name).not.toThrow()
 		}
+	})
+})
+
+describe('what has to do with what is selected', () => {
+	const root = parse(
+		'[a = ^point [0 0] c = (path.circle [0 0] 5) s = (style (path.circle [0 0] 5) fill: "red") l = (line.horizontal [0 0])]'
+	) as LetAST
+	const every = addablesIn(root, env)
+	const of = (...selected: string[]) => concerning(root, env, every, selected).map(({ name }) => name)
+
+	it('is all of it, with nothing selected', () => {
+		expect(of()).toEqual(every.map(({ name }) => name))
+	})
+
+	it('is what takes a point or gives one, for a point, and not an offset of a path', () => {
+		expect(of('binding:a')).toEqual(expect.arrayContaining(['path.circle', 'path.circleThrough', 'point', 'vec2.lerp', 'line.fromPoints']))
+		for (const name of ['path.offset', 'path.unite', 'path.bounds', 'style']) expect(of('binding:a')).not.toContain(name)
+	})
+
+	it('is what takes a path or gives one, for a path, and not what is made of points alone', () => {
+		expect(of('binding:c')).toEqual(expect.arrayContaining(['path.offset', 'path.star', 'path.bounds', 'style']))
+		for (const name of ['point', 'vec2.lerp', 'line.fromPoints', 'rect']) expect(of('binding:c')).not.toContain(name)
+	})
+
+	it('goes by the path of what is drawn with a style', () => {
+		expect(of('binding:s')).toEqual(of('binding:c'))
+	})
+
+	it('is what has to do with any one of several', () => {
+		expect(of('binding:a', 'binding:c')).toEqual(expect.arrayContaining(['path.offset', 'vec2.lerp']))
+		expect(of('binding:l')).toContain('line.intersection')
+		expect(of('binding:l')).not.toContain('path.offset')
+	})
+
+	it('has what is of the canvas, whatever is selected', () => {
+		for (const name of ['solid', 'graphPaper', 'axes']) expect(of('binding:a')).toContain(name)
 	})
 })
 
@@ -96,6 +148,19 @@ describe('searching for it', () => {
 
 	it('has nothing for what is nothing', () => {
 		expect(names('zzzzzz')).toEqual([])
+	})
+
+	it('finds by what else it is known as', () => {
+		expect(names('fillet')).toContain('path.roundCorners')
+		expect(names('union')[0]).toBe('path.unite')
+		expect(names('Bevel')).toContain('path.chamfer')
+		// Any word of it does, as its label's do.
+		expect(names('stroke to')).toContain('path.offsetStroke')
+	})
+
+	it('finds what is written in the program by what it says it is known as', () => {
+		const root = parse('{ blob = ^{aliases: ["splat"]} (=> [r: number]: path (path.circle [0 0] r)) }') as LetAST
+		expect(matching(addablesIn(root, env), 'splat').map(({ name }) => name)).toEqual(['blob'])
 	})
 })
 
@@ -166,6 +231,20 @@ describe('adding it', () => {
 		it('goes through two points, by referring to them', () => {
 			expect(from('line.fromPoints', ['binding:a', 'binding:b'])).toContain('line1 = (line.fromPoints a b)')
 			expect(from('line.fromPoints', ['binding:b', 'binding:a'])).toContain('line1 = (line.fromPoints b a)')
+		})
+
+		it('has a circle go through three points by referring to them, which stay where they are', () => {
+			const three = parse('[point1 = ^point [1710 1970] point3 = ^point [-3730 3900] point2 = ^point [10 -1560]]') as LetAST
+			const rows = ['binding:point1', 'binding:point3', 'binding:point2']
+			expect(areGuides(three, env, rows)).toBe(true)
+			expect(areGuides(points, env, ['binding:a', 'binding:c'])).toBe(false)
+			const { ast, row } = withAdded(three, env, 'path.circleThrough', [0, 0], rows)!
+			const code = print(ast)
+			expect(code).toContain('circleThrough1 = (path.circleThrough point1 point3 point2)')
+			for (const point of ['point1 = ^point [1710 1970]', 'point3 = ^point [-3730 3900]', 'point2 = ^point [10 -1560]']) {
+				expect(code).toContain(point)
+			}
+			expect(sceneOf(ast, env).filter(shape => shape.row === row).map(shape => shape.draw)).toEqual(['path'])
 		})
 
 		it('goes between two points, by referring to them', () => {
@@ -475,6 +554,14 @@ describe('what goes where a value is selected', () => {
 		for (const name of ['path.circle', 'v', 'c', 'color.rgb', 'g']) expect(here).not.toContain(name)
 	})
 
+	it('is found by what else it is known as, a symbol by its word', () => {
+		const found = (query: string) => matching(at('binding:c/arg1'), query).map(({ name }) => name)
+		expect(found('mul')[0]).toBe('*')
+		expect(found('multiply')).toContain('*')
+		expect(found('plus')).toContain('+')
+		expect(found('negate')[0]).toBe('negate')
+	})
+
 	it('is what gives a place, for a place', () => {
 		const here = names('binding:c/arg0')
 		for (const name of ['vec2.add', 'v']) expect(here).toContain(name)
@@ -548,5 +635,23 @@ describe('what is a function of the program', () => {
 
 	it('is not what does not take it', () => {
 		expect(filtersFor([5], env, functionsOfProgram(root, env)).map(({ name }) => name)).not.toContain('g')
+	})
+})
+
+describe('what there is to refer to, nearest first', () => {
+	const program = (field: string) =>
+		parse(`{n = 5 p = ^{suffix: "%"} 20 g = ^Width 4 s = ^StrokeWidth 2 t = "#00f" c = ^color "#f00" main = [a = (style (path.rect [0 0] [1 1]) {${field}})]}`) as LetAST
+	const named = (field: string, key: string): string[] => {
+		const root = program(field)
+		const all = fillersAt(root, env, `binding:a/arg1/field:${key}`).filter(({ value }) => value).map(({ name }) => name)
+		return all.filter(name => 'npgstc'.includes(name))
+	}
+
+	it('is the width of a line, then a width, then a number, then what means something else', () => {
+		expect(named('width: 3', 'width')).toEqual(['s', 'g', 'n', 'p'])
+	})
+
+	it('is a color before text that is not said to be one', () => {
+		expect(named('fill: "#ff0000"', 'fill')).toEqual(['c', 't'])
 	})
 })

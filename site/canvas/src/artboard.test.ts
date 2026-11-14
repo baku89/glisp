@@ -1,4 +1,4 @@
-import { type AST, buildPrelude, evaluate, type LetAST, parse as parsed, print } from '@glisp/lang'
+import { type AST, buildPrelude, check, evaluate, type LetAST, parse as parsed, print } from '@glisp/lang'
 import { bounds } from 'pave/path/metrics'
 import { describe, expect, it } from 'vitest'
 
@@ -187,5 +187,21 @@ describe('an artboard whose area is locked', () => {
 			expect(changed(root, env, 'binding:a', handle.to(to, handle.at)), handle.name).toEqual({ ast: null, problem: 'locked' })
 		}
 		expect(changed(root, env, 'binding:a', move!([10, 10])).ast).toBeNull()
+	})
+})
+
+describe('an artboard that holds more than what is drawn', () => {
+	const root = parse(
+		'{main = [b = (artboard (rect [0 0] [10 10]) [w = 3 double = (=> [x: number] (* x 2)) c = (style (path.circle [5 5] 2) {stroke: "#ff0000" width: (double w)})])]}'
+	)
+
+	it('takes a number or a function among its layers, for the rest to go by, with nothing wrong', () => {
+		expect(check(root, env).filter(({ level }) => level === 'error')).toEqual([])
+		expect(evaluate(root, env).diagnostics).toEqual([])
+	})
+
+	it('draws only what can be drawn', () => {
+		expect(sceneOf(root, env).map(({ row }) => row)).toEqual(['binding:b', 'binding:b/arg1/binding:c'])
+		expect(svgOfProgram(root, env)).toContain('stroke-width="6"')
 	})
 })

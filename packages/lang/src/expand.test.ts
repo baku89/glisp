@@ -21,6 +21,13 @@ describe('expand', () => {
 	const ladder = (src: string): string[] =>
 		expandLadder(parse(src), env()).map(print)
 
+	it('steps what is under metadata, which stays on it', () => {
+		define('double = (=> [x: number]: number (* x 2))')
+		expect(step('^{open: true} (double 3)')).toBe('^{open: true} (* 3 2)')
+		const settled = parse('^{open: true} 3')
+		expect(expand(settled, env())).toBe(settled)
+	})
+
 	const REPEAT =
 		'repeat = (=> {T} [v: T n: number]: [...T] (? (== n 0) true [] _ [v ...(repeat v (- n 1))]))'
 

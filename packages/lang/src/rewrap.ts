@@ -211,7 +211,7 @@ function levelsOf(frame: NonNullable<Env>, node: AST): Array<Segments[number]> |
  * The frame each node of `root` stands in, where it is written: the frame of what holds it.
  * Not inside a function, which a path cannot go into.
  */
-function framesIn(root: AST, env: Env): Map<AST, Env> {
+export function framesIn(root: AST, env: Env): Map<AST, Env> {
 	const frames = new Map<AST, Env>()
 	const go = (ast: AST, frame: Env): void => {
 		frames.set(ast, frame)

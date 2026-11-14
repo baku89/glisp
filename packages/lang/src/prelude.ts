@@ -22,6 +22,7 @@ import {
 	type AST,
 	type Env,
 	UNIT,
+	VecAST,
 } from './types.js'
 import {
 	booleanType,
@@ -461,20 +462,62 @@ const FUNCTION_LABELS: Readonly<Record<string, string>> = {
 	merge: 'Merge',
 }
 
+/**
+ * What else the functions are known as, for finding them by: a name from another language,
+ * or the word for a symbol. Nothing can be called by one.
+ */
+const FUNCTION_ALIASES: Readonly<Record<string, readonly string[]>> = {
+	'+': ['add', 'plus', 'sum'],
+	'*': ['mul', 'multiply', 'times', 'product'],
+	'-': ['sub', 'subtract', 'minus', 'difference'],
+	'/': ['div', 'divide', 'over', 'quotient'],
+	'**': ['pow', 'power', 'exponent'],
+	'++': ['concat', 'append', 'join'],
+	'<': ['lt', 'less than', 'smaller'],
+	'>': ['gt', 'greater than', 'larger'],
+	'<=': ['lte', 'le', 'at most'],
+	'>=': ['gte', 'ge', 'at least'],
+	'==': ['eq', 'equal', 'same'],
+	'!=': ['neq', 'ne', 'not equal', 'different'],
+	mod: ['modulo', 'remainder', 'rem'],
+	sqrt: ['square root', 'root'],
+	abs: ['absolute', 'magnitude'],
+	sign: ['signum'],
+	ceil: ['ceiling'],
+	exp: ['exponential'],
+	log: ['ln', 'logarithm'],
+	sin: ['sine'],
+	cos: ['cosine'],
+	tan: ['tangent'],
+	first: ['head'],
+	count: ['length', 'len', 'size'],
+	drop: ['skip'],
+	map: ['each'],
+	filter: ['where', 'select'],
+	reduce: ['fold'],
+	slice: ['substring', 'subvector'],
+	merge: ['assign', 'extend'],
+}
+
 function withParamLabels(bindings: Record<string, AST>): Record<string, AST> {
 	const labelled = { ...bindings }
 	for (const name of new Set([
 		...Object.keys(PARAMS),
 		...Object.keys(FUNCTION_LABELS),
+		...Object.keys(FUNCTION_ALIASES),
 	])) {
 		const ast = labelled[name]
 		if (ast?.kind !== 'meta') continue
 		const label = FUNCTION_LABELS[name]
 		const params = PARAMS[name]
+		const aliases = FUNCTION_ALIASES[name]
 		labelled[name] = new MetaAST(
 			new RecordAST([
 				...ast.metadata.fields,
 				...(label === undefined ? [] : [['label', new LitAST(label)] as const]),
+				...(aliases === undefined
+					? []
+					: [['aliases', new VecAST(aliases.map(alias => new LitAST(alias)))] as const]),
 				...(params === undefined
 					? []
 					: [
@@ -864,7 +907,7 @@ export function buildPrelude(): Env {
 		// integer step / sign helpers
 		['inc', '^{doc: "One more than `n`."} (=> [n: number]: number (+ n 1))'],
 		['dec', '^{doc: "One less than `n`."} (=> [n: number]: number (- n 1))'],
-		['neg', '^{doc: "`n` with its sign flipped."} (=> [n: number]: number (- n))'],
+		['negate', '^{doc: "`n` with its sign flipped: `n` times −1." aliases: ["neg" "minus" "invert" "opposite"]} (=> [n: number]: number (* -1 n))'],
 
 		// 2-arg min / max
 		['min', '^{doc: "The smaller of `a` and `b`."} (=> [a: number b: number]: number (? (< a b) true a _ b))'],

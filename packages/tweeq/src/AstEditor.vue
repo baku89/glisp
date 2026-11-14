@@ -2,7 +2,9 @@
 import { type AST, type Env, isPinned, LetAST, print, solve, toAst, type TypeValue } from '@glisp/lang'
 import { useEventListener } from '@vueuse/core'
 import { InputButton } from 'tweeq/InputButton'
-import { ParameterTree } from 'tweeq/ParameterGrid'
+import { Icon } from 'tweeq/Icon'
+import { ParameterTree, ParameterTreeItem } from 'tweeq/ParameterGrid'
+import { vTooltip } from 'tweeq/Tooltip'
 import { ScrollArea } from 'tweeq/ScrollArea'
 import { MULTI_SELECT_HOST, useMultiSelectStore } from 'tweeq/stores/multiSelect'
 import { computed, nextTick, provide, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
@@ -27,7 +29,7 @@ import {
 	withParent,
 	withSlotCommand,
 } from './rowsClipboard'
-import { extractedValueAt } from './multiRows'
+import { extractedValueAt, parameterAddedAt, parameterRemovedAt, parameterRenamedAt, promotedAt } from './multiRows'
 import type { MenuItem } from 'tweeq/Menu'
 import {
 	ALSO_SELECTED,
@@ -37,6 +39,9 @@ import {
 	SHOWN_WHOLE,
 	ROW_PICKER,
 	ROW_DIVER,
+	ROW_MARK,
+	ROW_FAINT,
+	type RowMark,
 	COMMANDS_FOR,
 	HOST_KEY,
 	LINKER,
@@ -56,6 +61,9 @@ import {
 	VALUE_ICON,
 } from './selection'
 import {
+	layersVectorOf,
+	MAIN,
+	MAIN_ROW,
 	moveBinding,
 	parseSource,
 	referenceAt,
@@ -63,13 +71,13 @@ import {
 	missingReferringTo,
 	missingWritten,
 	referenceTargetOf,
+	parameterAt,
 	renameBindingAt,
 	type Slot,
 	viewOf,
 	slotCommandOfKey,
 	aboutType,
-	rewritesOf,
-	REWRITE_ICONS,
+	slotCalled,
 } from './structure'
 
 const props = defineProps<{
@@ -104,6 +112,12 @@ const props = defineProps<{
 	 * Otherwise it opens or closes the row.
 	 */
 	diveInto?: (path: string) => boolean
+	/** What the host has to say of the row at `path`, shown at the end of its label, if anything. */
+	markOf?: (path: string) => RowMark | null
+	/** Whether the host has no use for the row at `path`, as a canvas has none for what it does not draw: it is shown faint. */
+	faint?: (path: string) => boolean
+	/** Among layers, the icon of the row of all the program draws, which the rest are under. */
+	mainIcon?: string
 	/** What rows are on a clipboard, if not their code, for what is outside of this. */
 	copyAs?: (rows: readonly string[]) => string | null
 	/** What is on a clipboard from outside of this, as code, if it can be. */
@@ -183,6 +197,20 @@ const bindings = computed(
 
 provide(LAYERS, props.layers ?? false)
 
+/**
+ * Among layers, what the program draws is under a row of its own, as the vector it is, and what
+ * it only binds is beside that, in the block itself: the block is what the tree is of.
+ */
+const main = computed(() => {
+	const { root } = shown.value
+	const layered = props.layers && root.kind === 'let' ? layersVectorOf(root) : null
+	if (layered === null || root.kind !== 'let') return null
+	const bound = root.bindings.filter(([name]) => name !== layered.name).length
+	return { label: layered.name ?? MAIN, bound: bindings.value.slice(0, bound), layers: bindings.value.slice(bound) }
+})
+const mainOpen = ref(true)
+const mainMark = computed(() => props.markOf?.(MAIN_ROW) ?? null)
+
 const rootAppend = computed(
 	() => viewOf(shown.value.root, shown.value.env).append
 )
@@ -239,27 +267,27 @@ watch(
 	{ immediate: true }
 )
 
+// What is gone to is under it, and is nowhere to be found while it is closed.
+watch(revealTarget, target => {
+	if (target !== null) mainOpen.value = true
+})
+
 provide(REVEALER, {
 	target: revealTarget,
 	targetOf: path =>
 		referenceTargetOf(props.document.root.value, props.document.env.value, path),
 })
 
+/** A row that is a parameter of a function is called something else there and in each call: any other is a binding. */
+const renamedAt = (path: string, name: string): AST | null =>
+	parameterAt(path.split('/').at(-1) ?? '') !== null
+		? parameterRenamedAt(props.document.root.value, props.document.env.value, path, name)
+		: renameBindingAt(props.document.root.value, props.document.env.value, path, name)
+
 provide(RENAMER, {
-	can: (path, name) =>
-		renameBindingAt(
-			props.document.root.value,
-			props.document.env.value,
-			path,
-			name
-		) !== null,
+	can: (path, name) => renamedAt(path, name) !== null,
 	apply(path, name) {
-		const next = renameBindingAt(
-			props.document.root.value,
-			props.document.env.value,
-			path,
-			name
-		)
+		const next = renamedAt(path, name)
 		if (next !== null) replaceRoot(next)
 	},
 })
@@ -281,6 +309,17 @@ const pastedReference = (text: string): string | null =>
 	props.document.copiedReference.value?.written === text
 		? props.document.copiedReference.value.path
 		: null
+
+/**
+ * A row of its own that is the reference that was copied: the same thing again, following what
+ * it was copied from. It is what pasting one comes to where there is nothing for it to go into,
+ * or only the row it is of, which cannot refer to itself. Only for a row that is not inside
+ * another, as an argument is not something to have again beside what it is of.
+ */
+function pasteReferenceAsRow(copied: { readonly path: string; readonly written: string }): boolean {
+	if (copied.path.includes('/') || !copied.path.startsWith('binding:')) return false
+	return pasteBindings(`${copied.path.slice('binding:'.length)} = ${copied.written}`)
+}
 
 function copyReference(path: string): boolean {
 	const written = writtenOf(path)
@@ -312,6 +351,21 @@ provide(LINKER, {
 	extract(path) {
 		const result = extractedValueAt(props.document.root.value, props.document.env.value, path)
 		if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+	},
+	canPromote: path => promotedAt(props.document.root.value, props.document.env.value, path) !== null,
+	promote(path) {
+		const result = promotedAt(props.document.root.value, props.document.env.value, path)
+		if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+	},
+	canAddParameter: path => parameterAddedAt(props.document.root.value, props.document.env.value, path) !== null,
+	addParameter(path) {
+		const result = parameterAddedAt(props.document.root.value, props.document.env.value, path)
+		if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+	},
+	canRemoveParameter: path => parameterRemovedAt(props.document.root.value, props.document.env.value, path) !== null,
+	removeParameter(path) {
+		const next = parameterRemovedAt(props.document.root.value, props.document.env.value, path)
+		if (next?.kind === 'let') props.document.setRoot(next)
 	},
 	copy: copyReference,
 	pasted: pastedReference,
@@ -416,8 +470,7 @@ const inspected = computed(() => {
 	// What each slot wants goes down with it, as a cast's type does to what is in it.
 	let expected: TypeValue | null = null
 	for (const key of parts) {
-		const slots: readonly Slot[] = viewOf(node, env, expected).slots
-		const slot = slots.find(s => s.key === key)
+		const slot = slotCalled(viewOf(node, env, expected), key)
 		if (slot === undefined) return null
 		chain.push(slot)
 		node = slot.ast
@@ -455,18 +508,6 @@ const inspected = computed(() => {
 
 // What is inspected is locked if it is, or anything it is in is, as its rows would be in a tree.
 if (isInspector.value) provide(LOCKED, () => inspected.value?.chain.some(slot => isPinned(slot.ast)) ?? false)
-
-/** The other ways what is inspected can be written, to be written as instead, from its head. */
-const inspectedRewrites = computed(() => {
-	const at = inspected.value
-	const own = at?.chain.at(-1)
-	if (!at || !own || at.alone) return []
-	return rewritesOf(own.ast, own.env).map(rewrite => ({
-		label: rewrite.label,
-		icon: props.iconOfFunction?.(rewrite.head) ?? REWRITE_ICONS[rewrite.way],
-		perform: () => replaceInspected(rewrite.ast),
-	}))
-})
 
 const inspectedFnIcon = computed(() => {
 	const head = inspected.value?.view.head
@@ -585,6 +626,8 @@ provide(ISOLATED, () => props.isolated ?? [])
 provide(SHOWN_WHOLE, props.shownWhole ?? [])
 provide(ROW_PICKER, (path, event) => props.pickRow?.(path, event) ?? true)
 provide(ROW_DIVER, path => props.diveInto?.(path) ?? false)
+provide(ROW_MARK, path => props.markOf?.(path) ?? null)
+provide(ROW_FAINT, path => props.faint?.(path) ?? false)
 useDeleteInInspector(selection, () => isInspector.value, removeNearest, removing)
 /** What was selected has just gone, so there is nothing to select again. */
 let reselectNothing = false
@@ -599,8 +642,7 @@ const rowExists = (path: string): boolean => {
 	let node: AST = props.document.root.value
 	let env: Env = props.document.env.value
 	for (const key of path.split('/')) {
-		const slots: readonly Slot[] = viewOf(node, env).slots
-		const slot = slots.find(s => s.key === key)
+		const slot = slotCalled(viewOf(node, env), key)
 		if (slot === undefined) return false
 		node = slot.ast
 		env = slot.env
@@ -631,8 +673,9 @@ defineExpose({
 	paste(written: string): void {
 		const copied = props.document.copiedReference.value
 		const place = selection.value?.path ?? null
-		if (copied?.written === written && place !== null) {
-			linkReference(place, copied.path)
+		if (copied?.written === written) {
+			if (place !== null && place !== copied.path) linkReference(place, copied.path)
+			else pasteReferenceAsRow(copied)
 			return
 		}
 		pasteOnSelection(written)
@@ -690,7 +733,11 @@ function fieldPathOf(target: Element): string | null {
 
 const rowReference = (path: string): NonNullable<Selection['reference']> => ({
 	copy: () => copyReference(path),
-	paste: target => linkReference(path, target),
+	// Onto the row it was copied from, which cannot refer to itself, it is that row again.
+	paste: target => {
+		const copied = props.document.copiedReference.value
+		return target === path && copied?.path === target ? pasteReferenceAsRow(copied) : linkReference(path, target)
+	},
 })
 
 // What is selected in the inspector is more particular than the row it is of, which
@@ -718,7 +765,12 @@ useEventListener(
 		const copied = props.document.copiedReference.value
 		if (copied === null || event.clipboardData?.getData('text') !== copied.written) return
 		const place = referencePlace(event.target as Element | null)
-		if (place === null) return
+		if (place === null) {
+			// With nothing for it to go into, it is a row of its own. The tree says so, not an
+			// inspector, which has nothing selected whenever it is only a row that is.
+			if (!isInspector.value && pasteReferenceAsRow(copied)) event.preventDefault()
+			return
+		}
 		event.preventDefault()
 		if (!place.paste(copied.path)) {
 			unsolved.value = 'it cannot refer to that from here'
@@ -907,7 +959,6 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 					:label="inspected.label"
 					:doc="inspected.doc"
 					:icon="inspectedFnIcon"
-					:rewrites="inspectedRewrites"
 				/>
 				<ParameterTree name="glisp.inspector" :labelWidth="110">
 					<AstSlots
@@ -976,14 +1027,41 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 		<ScrollArea class="tree">
 			<ParameterTree name="glisp.env" :canDrop="canMove" @move="move">
 				<AstSlots
-					:slots="bindings"
+					:slots="main?.bound ?? bindings"
 					parentPath=""
-					:append="rootAppend"
+					:append="layers ? null : rootAppend"
 					noAddRow
 					:read="document.read"
 					:show="show"
 					@change="replaceRoot"
 				/>
+				<ParameterTreeItem v-if="main !== null" v-model:open="mainOpen" class="main-row" :label="main.label" :icon="mainIcon" expandable>
+					<template #labelEnd>
+						<span class="main-end" />
+						<button
+							v-if="mainMark !== null"
+							v-tooltip="mainMark.label"
+							class="main-mark"
+							:class="{ on: mainMark.on }"
+							type="button"
+							:aria-label="mainMark.label"
+							@click.stop="mainMark.perform()"
+							@dblclick.stop
+						>
+							<Icon :icon="mainMark.icon" />
+						</button>
+					</template>
+					<template #children>
+						<AstSlots
+							:slots="main.layers"
+							parentPath=""
+							noAddRow
+							:read="document.read"
+							:show="show"
+							@change="replaceRoot"
+						/>
+					</template>
+				</ParameterTreeItem>
 			</ParameterTree>
 		</ScrollArea>
 		<!-- What is wrong with a value shows on it. This is what could not be done just now. -->
@@ -1004,6 +1082,36 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 	--knob-grows: calc(var(--tq-input-height) * 0.4);
 	padding-bottom: calc(3px + var(--knob-grows));
 	margin-bottom: calc(-1px - var(--knob-grows));
+}
+/* What a host says of all the program draws, where it says it of the rows under it. */
+.main-end {
+	margin-right: auto;
+}
+.main-mark {
+	--end-width: 15px;
+	display: block;
+	flex-shrink: 0;
+	width: var(--end-width);
+	height: var(--tq-icon-size);
+	margin-top: calc((var(--tq-input-height) - var(--tq-icon-size)) / 2);
+	/* As far from the end as it is on a row that has what else can be said of it after it. */
+	margin-right: calc(var(--end-width) * 3);
+	color: var(--tq-color-text-mute);
+	cursor: pointer;
+	opacity: 0;
+}
+.main-mark > * {
+	display: block;
+	width: 13px;
+	height: 13px;
+	margin: auto;
+}
+.main-mark.on {
+	color: var(--tq-color-accent);
+}
+.main-mark.on,
+.main-row :deep(.row:hover) .main-mark {
+	opacity: 1;
 }
 /* Names alone: the value's column goes, with what resizes it. */
 .layers :deep(.TqParameterGrid.grid) {

@@ -349,7 +349,8 @@ function writtenAtAsIs(root: AST, env: Env, source: string, ast: AST, parts: Rea
 	// What is further in than where it is written refers out from there.
 	const placed = (node: AST, depth: number): AST => {
 		if (node.kind === 'sym' && references.has(node.name)) return placedReference(references.get(node.name)!, depth)
-		if (node.kind === 'call') return new CallAST(node.head, node.args.map(arg => placed(arg, depth + 1)), node.kwargs)
+		// What is called may be a part too, as a point cloud is, called with which of its places.
+		if (node.kind === 'call') return new CallAST(placed(node.head, depth + 1), node.args.map(arg => placed(arg, depth + 1)), node.kwargs)
 		if (node.kind === 'vec') return new VecAST(node.elements.map(element => placed(element, depth + 1)))
 		if (node.kind === 'meta') return new MetaAST(node.metadata, placed(node.expr, depth))
 		return node

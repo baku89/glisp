@@ -163,7 +163,7 @@ function rebuilt(ast: AST, replaced: ReadonlyMap<AST, AST>, holder: AST, child: 
 	const go = (node: AST): AST => {
 		const instead = replaced.get(node)
 		if (instead !== undefined) return instead
-		const next = mapped(node, go)
+		const next = withChildren(node, go)
 		// A binding is named by the block, and anything else by what is on it.
 		if (node === child) return isBinding ? next : named(name, unnamed(next))
 		if (node.kind === 'let' && withoutMeta(holder) === node) {
@@ -179,15 +179,15 @@ function rebuilt(ast: AST, replaced: ReadonlyMap<AST, AST>, holder: AST, child: 
 	return go(ast)
 }
 
-/** `ast` with each of what is directly in it gone through `go`, itself if nothing changed. */
 /** `root`, with each node in `replaced` replaced, and what is unchanged staying as it is. */
 export function withReplaced(root: AST, replaced: ReadonlyMap<AST, AST>): AST {
 	if (replaced.size === 0) return root
-	const go = (node: AST): AST => replaced.get(node) ?? mapped(node, go)
+	const go = (node: AST): AST => replaced.get(node) ?? withChildren(node, go)
 	return go(root)
 }
 
-function mapped(ast: AST, go: (ast: AST) => AST): AST {
+/** `ast` with each of what is directly in it gone through `go`, in the order of `childrenOf`, itself if nothing changed. */
+export function withChildren(ast: AST, go: (ast: AST) => AST): AST {
 	const all = (list: readonly AST[]) => {
 		const next = list.map(go)
 		return next.every((each, i) => each === list[i]) ? null : next

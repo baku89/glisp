@@ -195,14 +195,17 @@ A parameter's type can say what its values are for, with an `icon` of its own, w
 
 Metadata on the element types of a tuple is for showing one of its elements: `title` names it, also as the parameter it is to the type's constructor, and `prefix` or `fieldIcon` go in its field. A `fieldIcon` can be letters, as `char:X`.
 
-A `name` on a type is what a host calls it to someone reading it, in place of its `typeName`, which spells out what it is made of. A `summary` is what a host shows in place of a value that is not much to read.
+A `name` on a type is what a host calls it to someone reading it, in place of its `typeName`, which spells out what it is made of. A `summary` is what a host shows in place of a value that is not much to read. An `item` on a type of vectors is what one of what it holds is called, for a host to say how many there are: `2 shapes`.
 
 ### What it does
 
-A function that comes with a type, as a member, has no binding to write `^{doc}` or `^{label}` on. `withDoc` says what it does, and what to call it, for a host to show.
+A function that comes with a type, as a member, has no binding to write `^{doc}`, `^{label}` or `^{aliases}` on. `withDoc` says what it does, what to call it, and what else it is known as, for a host to show and to find it by.
 
 ```ts
-withMembers(path, { rect: withDoc(makeRect, 'A rectangle from its `origin`.', 'Rectangle') })
+withMembers(path, {
+	rect: withDoc(makeRect, 'A rectangle from its `origin`.', 'Rectangle'),
+	unite: withDoc(makeUnite, 'What is inside of any of them.', 'Unite', ['union', 'merge']),
+})
 ```
 
 A word in backticks stands for a parameter, as it does in a `doc`.
@@ -360,6 +363,19 @@ A host evaluates what it edits against `session.hostEnv`, not `session.env`, whi
 
 A host making a reference writes the shortest of what reaches it: a name, then a relative path, then a path from the root, the earlier one if they are as short (`shortestPath`). An edit moving a binding to another let-block tells `withPathsMoved(root, env, from, to)`, so that paths from the root go on reaching it. Any edit that moves things around can have every path go on reaching what it reached with `withPathsFollowed(before, after, env)`, where what was reached is the same node in `after`: a path that no longer gets there is written anew, the shortest of a relative path and one from the root. What is reached can be one of the rest of a call's arguments, which a path gets to by what the rest are called and then where it is among them (`points:/0`). A fourth argument says which paths to follow, for a host that has only some of them go on.
 
+`generalized(root, env, nodes, name)` has `nodes`, expressions somewhere in the let-block `root`, be calls to one function bound there as `name`: what they have in common is its body, and what they have apart its parameters. One node alone is a call to a function of no parameters. It returns null if the name is taken or cannot be one, if a node is inside a function, or if several have nothing in common or nothing apart. See [Going up from several](./eval.md#going-up-from-several).
+
+What a function is given changes along with every call to it, so that each call comes to what it came to:
+
+```ts
+withParameter(root, env, fn, name, type, argument)  // one more parameter, which each call gives `argument` for
+promoted(root, env, fn, node, name, expected?)      // `node`, written in the body, is a parameter that each call gives as it was written
+withParameterRenamed(root, env, fn, index, name)    // called something else, in the body and in each call that gives it by name
+withoutParameter(root, env, fn, index)              // no longer a parameter, nor given by any call
+```
+
+A parameter goes after those every call gives. Each returns null where the edit would change what something means: a name that is a parameter already or that the body refers to, a parameter taken away that the body refers to, and for `promoted`, a node that refers to a parameter, to what is bound in the body, or to what is around it by a path. The type of what is promoted is `expected`, or what it is known to be, where that can be written where the function is, and `_` otherwise.
+
 ## Working backward
 
 ```ts
@@ -367,6 +383,8 @@ solve(root, env, node, value, { held })  // { ast, diagnostics }: `root`, edited
 ```
 
 `node` is somewhere in `root`, which stands in `env`. `value` can have `UNSET` in it for a part that can be whatever it comes to. `held` is a set of nodes that stay as they are for this edit, as `@` would have them: what the host has set already in the same gesture. `ast` is null, with a diagnostic saying where it stopped, if there is no way to the value. See [Working backward](./eval.md#working-backward).
+
+What is written in a function's body stays, as other calls share it. A host that has gone into a function by one call to it, to work on its body as that call has it, says so with `open`, a set of `FnAST`s: the literals in those can change, which changes every call. `node` can then be in the body, where it is nowhere but by way of a call, so `at(root)` says where it is in a root: the node there, and the env it sees, with `bodyEnv(closure, call, callEnv)` being what a body sees for a call.
 
 A name or a path that is followed back to itself, from the same place, stops there with the diagnostic `circular reference`, and nothing is edited.
 

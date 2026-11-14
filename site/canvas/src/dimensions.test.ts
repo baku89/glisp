@@ -65,11 +65,11 @@ describe('the numbers a drag has got hold of', () => {
 	})
 
 	it('go through a style, as a handle does', () => {
-		const src = '{c = (style (path.circle [0 0] 10) "red" "none" 0)}'
+		const src = '{c = (style (path.circle [0 0] 10) {fill: "red" stroke: "none" width: 0})}'
 		const { root, changes, next } = dragged(src, 0, [30, 0])
 		const [radius] = dimensionsOf(next, env, ROW, changes, root)
 		expect(radius?.label).toBe('Radius')
-		expect(typed(next, radius!, 7)).toBe('{c = (style (path.circle [0 0] 7) "red" "none" 0)}')
+		expect(typed(next, radius!, 7)).toBe('{c = (style (path.circle [0 0] 7) {fill: "red" stroke: "none" width: 0})}')
 	})
 
 	it('are nothing, for what is not numbers', () => {
@@ -265,7 +265,7 @@ describe('where each number goes', () => {
 
 	it('goes through a style', () => {
 		expect(
-			placed('{c = (style (path.circle [10 20] 5) "red" "none" 0)}', [{ route: [0, 1] }])
+			placed('{c = (style (path.circle [10 20] 5) {fill: "red" stroke: "none" width: 0})}', [{ route: [0, 1] }])
 		).toEqual(['Radius 15,20 right'])
 	})
 
@@ -475,11 +475,11 @@ describe('what a handle is about', () => {
 	})
 
 	it('goes through a style', () => {
-		const src = '{c = (style (path.rect [100 100] [200 100]) "red" "none" 0)}'
+		const src = '{c = (style (path.rect [100 100] [200 100]) {fill: "red" stroke: "none" width: 0})}'
 		const { next, dimensions } = held(src, TOP, [200, 80])
 		expect(said(dimensions)).toEqual(['Height 120'])
 		expect(typedIn(next, dimensions[0]!, 50)).toBe(
-			'{c = (style (path.rect [100 150] [200 50]) "red" "none" 0)}'
+			'{c = (style (path.rect [100 150] [200 50]) {fill: "red" stroke: "none" width: 0})}'
 		)
 	})
 
@@ -564,9 +564,9 @@ describe('a size that goes in proportion', () => {
 	})
 
 	it('goes through a style', () => {
-		const src = '{c = (style (path.rect [0 0] ^{proportional: true} [100 50]) "red" "none" 0)}'
+		const src = '{c = (style (path.rect [0 0] ^{proportional: true} [100 50]) {fill: "red" stroke: "none" width: 0})}'
 		expect(after(src, BOTTOM_RIGHT!, [200, 10])).toBe(
-			'{c = (style (path.rect [0 0] ^{proportional: true} [200 100]) "red" "none" 0)}'
+			'{c = (style (path.rect [0 0] ^{proportional: true} [200 100]) {fill: "red" stroke: "none" width: 0})}'
 		)
 	})
 

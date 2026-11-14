@@ -131,6 +131,15 @@ export interface Linker {
 	/** Gives what is written out at `path` a name in the program, if it can have one. */
 	canExtract(path: string): boolean
 	extract(path: string): void
+	/** Has what is written at `path`, in the body of a function, be a parameter of it that each call gives. */
+	canPromote(path: string): boolean
+	promote(path: string): void
+	/** Gives the function at `path` one more parameter. */
+	canAddParameter(path: string): boolean
+	addParameter(path: string): void
+	/** Takes away the parameter that the row at `path` is, if nothing refers to it. */
+	canRemoveParameter(path: string): boolean
+	removeParameter(path: string): void
 	/** Puts what `text` binds where it belongs at `path`, if it reads so and has a place. */
 	pasteInto(path: string, text: string): boolean
 }
@@ -213,6 +222,12 @@ export const ROW_PICKER: InjectionKey<(path: string, event: MouseEvent) => boole
 /** The row that starts out open, as what is being looked at. */
 export const OPEN_ROW: InjectionKey<() => string | null> = Symbol('open-row')
 
+/**
+ * Whether a row is being opened only to lead somewhere, as one that something pulled is held over
+ * is: it is open where it is shown, and the program is not made to say so.
+ */
+export const led = { on: false }
+
 /** Rows are for reading, so that what they show is a title rather than a name. */
 export const TITLED: InjectionKey<boolean> = Symbol('titled')
 
@@ -221,6 +236,20 @@ export const TITLED: InjectionKey<boolean> = Symbol('titled')
  * there is nothing to undo. Without it, they are edits like any other.
  */
 export const QUIETLY: InjectionKey<(write: () => void) => void> = Symbol('glisp-quietly')
+
+/** What a host has to say of a row, at the end of its label, which is pressed to have it otherwise. */
+export interface RowMark {
+	readonly icon: string
+	readonly label: string
+	/** Whether it is so now, and so is there to see without the row being reached for. */
+	readonly on: boolean
+	perform(): void
+}
+
+export const ROW_MARK: InjectionKey<(path: string) => RowMark | null> = Symbol('glisp-row-mark')
+
+/** Whether a host has no use for the row at `path`, which is then shown faint: there, and not what the rest is about. */
+export const ROW_FAINT: InjectionKey<(path: string) => boolean> = Symbol('glisp-row-faint')
 
 /** What a double click on a row does, as it does on what the row draws: true if it did anything. */
 export const ROW_DIVER: InjectionKey<(path: string) => boolean> = Symbol('glisp-row-diver')

@@ -14,6 +14,7 @@ import {
 	infer,
 	callParameters,
 	paramTypeOf,
+	reads,
 	resolveTypeSlot,
 	solveClosureGenerics,
 } from './infer.js'
@@ -281,6 +282,11 @@ export interface TypeValue {
 	readonly meta?: RecordAST
 	/** This type without `meta`, if it has any. */
 	readonly plain?: TypeValue
+	/**
+	 * The type this one was made of by saying more of it, as `Half` is of `Percent`. It takes no
+	 * part in what fits what: it is what a type means, more than which values it has. See `lineageOf`.
+	 */
+	readonly from?: TypeValue
 	/** What goes with this type, read as `T.name`. It says nothing about its values. */
 	readonly members?: Readonly<Record<string, unknown>>
 	/**
@@ -452,7 +458,48 @@ export function withTypeMeta(type: TypeValue, metadata: RecordAST): TypeValue {
 	return Object.create(type.plain ?? type, {
 		meta: { value: new RecordASTClass([...kept, ...added]) },
 		plain: { value: type.plain ?? type },
+		from: { value: type },
 	}) as TypeValue
+}
+
+/**
+ * `type`, and then what it was made of by saying more of it, and what that was, back to the type
+ * that says nothing but which values it has: a stroke's width, a width, a number.
+ */
+export function lineageOf(type: TypeValue): TypeValue[] {
+	const line: TypeValue[] = []
+	for (let t: TypeValue | undefined = type; t !== undefined && !line.includes(t); t = t.from) line.push(t)
+	const plain = type.plain
+	if (plain !== undefined && !line.includes(plain)) line.push(plain)
+	return line
+}
+
+/** What is said of a type other than what its values start as, which another of the same meaning may not share. */
+const saidOf = (type: TypeValue): string =>
+	(type.meta?.fields ?? [])
+		.flatMap(field => ('kind' in field || field[0] === 'default' ? [] : [`${field[0]}: ${field[1].print()}`]))
+		.sort()
+		.join(' ')
+
+/** Whether two types mean the same: they are one type, or have the same values and say the same of them. */
+export const meansSame = (a: TypeValue, b: TypeValue): boolean =>
+	a === b || (a.typeName === b.typeName && saidOf(a) === saidOf(b))
+
+/**
+ * How far what is of the type `given` is from what `wanted` means, for what fits to be told apart
+ * by more than that it fits: 0 where it is that or made of it, then more for each step back along
+ * what `wanted` was made of to where `given` is, or was made of, and a half more where `given` went
+ * on from there to mean something else. A width is nearer to a stroke's width than a number is, and
+ * a number nearer than a percent.
+ */
+export function distanceBetween(given: TypeValue, wanted: TypeValue): number {
+	const line = lineageOf(wanted)
+	const own = lineageOf(given)
+	for (const [i, step] of line.entries()) {
+		const at = own.findIndex(t => meansSame(t, step))
+		if (at >= 0) return i === 0 || at === 0 ? i : i + 0.5
+	}
+	return line.length + 0.5
 }
 
 /**
@@ -528,9 +575,14 @@ export function isOmittable(type: TypeValue | null): boolean {
 	)
 }
 
+/** What each type made to be left out was before, which a union of what it is made of has no more to say of. */
+const besidesUnit = new WeakMap<TypeValue, TypeValue>()
+
 /** `type`, or nothing: `(| type unit)`, which `y?: type` stands for. */
 export function omittable(type: TypeValue): TypeValue {
-	return makeUnionType([type, unitType])
+	const union = makeUnionType([type, unitType])
+	if (union !== type && !isOmittable(type)) besidesUnit.set(union, type)
+	return union
 }
 
 /**
@@ -659,6 +711,9 @@ export function makeRecordType(
 
 /** What `type` is besides `()`: `T` of `(| T unit)`. */
 export function withoutUnit(type: TypeValue): TypeValue {
+	// The type itself, where it was one made to be left out: with what it says of itself, as its metadata.
+	const before = besidesUnit.get(type)
+	if (before !== undefined) return before
 	const resolved = unwrapLazy(type)
 	if (resolved.shape.kind !== 'union') return type
 	const rest = resolved.shape.members.filter(t => unwrapLazy(t).typeName !== 'unit')
@@ -1118,12 +1173,18 @@ export function withAbstraction<F extends TypedHostFn>(fn: F, abstraction: HostA
 }
 
 /**
- * Say what a host function does, and what to call it, for a function that no `^{doc}` or
- * `^{label}` can be written on.
+ * Say what a host function does, what to call it, and what else it is known as, for a function
+ * that no `^{doc}`, `^{label}` or `^{aliases}` can be written on.
  */
-export function withDoc<F extends TypedHostFn>(fn: F, doc: string, label?: string): F {
+export function withDoc<F extends TypedHostFn>(
+	fn: F,
+	doc: string,
+	label?: string,
+	aliases?: readonly string[]
+): F {
 	Object.defineProperty(fn, 'doc', { value: doc })
 	if (label !== undefined) Object.defineProperty(fn, 'label', { value: label })
+	if (aliases !== undefined) Object.defineProperty(fn, 'aliases', { value: aliases })
 	return fn
 }
 
@@ -1199,6 +1260,7 @@ export function writtenTypeOf(head: AST, env: Env): TypeValue | null {
 	if (head.kind !== 'sym') return null
 	const target = lookupBareName(head.name, env)
 	if (target === null) return null
+	reads(target)
 	const inner = target.ast.kind === 'meta' ? target.ast.expr : target.ast
 	const parts =
 		inner.kind === 'vec'
@@ -1521,11 +1583,125 @@ type MemoState =
 const memo: WeakMap<AST, WeakMap<object, MemoState>> = new WeakMap()
 const ROOT_ENV_KEY = {}
 
+/**
+ * What a frame inside a call keeps for itself, by what it is for. Such a frame is made for the
+ * one call and gone with it, and only what is written in the function is worked out in it, which
+ * the frame holds already: so what it keeps can be an ordinary map on the frame, with no weak
+ * table to add a new key to for every call.
+ */
+interface CallFrame extends Frame {
+	inCall?: boolean
+	kept?: Map<unknown, Map<AST, unknown>>
+	/** What its types are kept in, with every other call the same as it. Null if they are its own. */
+	types?: TypeContext | null
+	/** For a frame of the program: what the calls of each function written in it keep of their types. */
+	contexts?: Map<AST, TypeContext>
+}
+
+/**
+ * What is known of the types in a call of a function, for all its calls alike. A call whose every
+ * parameter has the type it declares reads the same types in its body whatever it is given, since
+ * a type is told without running anything: so they are worked out for the first such call, and
+ * kept for the rest. What is inside the call, a let-block or a call of a function written there,
+ * has one of its own in `inner`, by the node it is of.
+ */
+export class TypeContext {
+	readonly kept = new Map<unknown, Map<AST, unknown>>()
+	readonly inner = new Map<AST, TypeContext>()
+	constructor(readonly params: ReadonlyArray<TypeValue | null>) {}
+}
+
+/** Those of functions that no frame holds. */
+const looseContexts: WeakMap<AST, TypeContext> = new WeakMap()
+const NO_PARAMS: ReadonlyArray<TypeValue | null> = []
+
+/**
+ * What a frame's types are kept in, with those of every call like the one it is in, or null if
+ * they are its own: of a frame of the program, or in a call that reads what it was given.
+ */
+export function typeContextOf(env: Env): TypeContext | null {
+	if (env === null) return null
+	const frame = env as CallFrame
+	if (frame.types !== undefined) return frame.types
+	let types: TypeContext | null = null
+	// The frame of a let-block, or of what a path goes through, is told by what it is of. The
+	// frame of a call is given its own by the call, if it can have one.
+	if (frame.ast.kind !== 'fn' && frame.parent !== null) {
+		const outer = typeContextOf(frame.parent)
+		if (outer !== null) {
+			types = outer.inner.get(frame.ast) ?? null
+			if (types === null) outer.inner.set(frame.ast, (types = new TypeContext(NO_PARAMS)))
+		}
+	}
+	frame.types = types
+	return types
+}
+
+/**
+ * What a call of `fn`, written in `captured`, keeps its types in, when each of its parameters is
+ * bound as `params` says. Null if a call before it had other types for them, or if where it is
+ * written has none to keep its own in.
+ */
+function typeContextOfCall(fn: AST, captured: Env, params: ReadonlyArray<TypeValue | null>): TypeContext | null {
+	let table: { get(key: AST): TypeContext | undefined; set(key: AST, value: TypeContext): unknown }
+	if (captured === null) table = looseContexts
+	else if (isInCall(captured)) {
+		const outer = typeContextOf(captured)
+		if (outer === null) return null
+		table = outer.inner
+	} else table = (captured as CallFrame).contexts ??= new Map()
+	const known = table.get(fn)
+	if (known === undefined) {
+		const made = new TypeContext(params)
+		table.set(fn, made)
+		return made
+	}
+	return known.params.length === params.length && known.params.every((type, i) => type === params[i]) ? known : null
+}
+
+/** Whether a frame is of a call to a function, or inside one. */
+export function isInCall(frame: CallFrame): boolean {
+	if (frame.inCall !== undefined) return frame.inCall
+	const inCall = frame.ast.kind === 'fn' || (frame.parent !== null && isInCall(frame.parent))
+	frame.inCall = inCall
+	return inCall
+}
+
+/**
+ * The map a frame inside a call keeps for `what`, or null for a frame that is not: one of the
+ * program itself, which outlives the nodes worked out in it and so has to hold them weakly.
+ */
+export function keptInCall<T>(env: Env, what: unknown, make: boolean): Map<AST, T> | null {
+	if (env === null || !isInCall(env)) return null
+	const frame = env as CallFrame
+	let kept = frame.kept?.get(what)
+	if (kept === undefined) {
+		if (!make) return NOTHING_KEPT as Map<AST, T>
+		frame.kept ??= new Map()
+		frame.kept.set(what, (kept = new Map()))
+	}
+	return kept as Map<AST, T>
+}
+const NOTHING_KEPT: ReadonlyMap<AST, unknown> = new Map()
+
 function lookupMemo(ast: AST, env: Env): MemoState | undefined {
+	const kept = keptInCall<MemoState>(env, memo, false)
+	if (kept !== null) return kept.get(ast)
 	return memo.get(ast)?.get(env ?? ROOT_ENV_KEY)
 }
 
+function dropMemo(ast: AST, env: Env): void {
+	const kept = keptInCall<MemoState>(env, memo, false)
+	if (kept !== null) kept.delete(ast)
+	else memo.get(ast)?.delete(env ?? ROOT_ENV_KEY)
+}
+
 function storeMemo(ast: AST, env: Env, state: MemoState): void {
+	const kept = keptInCall<MemoState>(env, memo, true)
+	if (kept !== null) {
+		kept.set(ast, state)
+		return
+	}
 	let inner = memo.get(ast)
 	if (inner === undefined) {
 		inner = new WeakMap()
@@ -1575,13 +1751,13 @@ export function evaluate(ast: AST, env: Env): EvalResult {
 						evaluateInner(desugared, env)
 					)
 		// What did without something the host has yet to bring is worked out again next time.
-		if (awaited !== awaitedBefore) memo.get(desugared)?.delete(env ?? ROOT_ENV_KEY)
+		if (awaited !== awaitedBefore) dropMemo(desugared, env)
 		else storeMemo(desugared, env, { kind: 'computed', result })
 		return result
 	} catch (e) {
 		// Unwinding: this evaluation did not finish, so it must not look like a
 		// cycle later. Only the outermost call has the stack left to report it.
-		memo.get(desugared)?.delete(env ?? ROOT_ENV_KEY)
+		dropMemo(desugared, env)
 		if (evaluationDepth === 1 && e instanceof TooMuchWork) {
 			// Worth keeping, as finding this out again is what took so long.
 			const result = fail(desugared, env, 'too much to work out')
@@ -2278,6 +2454,9 @@ function applyClosure(
 		typeEvalEnv === closure.capturedEnv ? [] : typeEvalEnv?.bindings ?? []
 	)
 	let posIdx = 0
+	// Whether the body reads the same types as in any other call: each parameter bound with the
+	// type it declares, and no generic solved from what was given.
+	let typesShared = typeEvalEnv === closure.capturedEnv
 
 	// Pre-evaluate each parameter's declared type in the type-eval env
 	// (closure's captured env, optionally extended with resolved generics).
@@ -2301,6 +2480,7 @@ function applyClosure(
 		paramType: TypeValue | null
 	): void => {
 		if (paramType === null) {
+			typesShared = false
 			map.set(name, { ast: argAst, env: argEnv })
 			return
 		}
@@ -2315,6 +2495,7 @@ function applyClosure(
 					`type mismatch: expected ${paramType.typeName}, got ${inferred.typeName}`
 				)
 			)
+			typesShared = false
 			map.set(name, {
 				ast: new LitASTClass(paramType.default as never),
 				env: null,
@@ -2330,6 +2511,7 @@ function applyClosure(
 		const paramType = paramTypes[i]!
 
 		if (param.variadic) {
+			typesShared = false
 			const kwargAst = kwargs?.get(param.name)
 			if (kwargAst !== undefined && posIdx < positional.length) {
 				diagnostics.push(
@@ -2376,6 +2558,7 @@ function applyClosure(
 			continue
 		}
 
+		typesShared = false
 		if (param.optional || isOmittable(paramType)) {
 			// Optional missing → bind to the param type's default (silent
 			// fallback), which for `(| T unit)` is T's. With no declared type, UNIT.
@@ -2418,10 +2601,11 @@ function applyClosure(
 		}
 	}
 
-	const bodyFrame: Frame = {
+	const bodyFrame: CallFrame = {
 		ast: fnAst,
 		parent: closure.capturedEnv,
 		bindings: map,
+		types: typesShared ? typeContextOfCall(fnAst, closure.capturedEnv, paramTypes) : null,
 	}
 	const r = evaluate(fnAst.body, bodyFrame)
 	push(diagnostics, r.diagnostics)

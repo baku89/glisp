@@ -113,6 +113,33 @@ export function referenceMenuItems(
 					},
 				]
 			: []),
+		...(linker.canPromote(path)
+			? [
+					{
+						label: 'Promote to Parameter',
+						icon: 'mdi:arrow-up-bold-box-outline',
+						perform: () => linker.promote(path),
+					},
+				]
+			: []),
+		...(linker.canAddParameter(path)
+			? [
+					{
+						label: 'Add Parameter',
+						icon: 'mdi:plus',
+						perform: () => linker.addParameter(path),
+					},
+				]
+			: []),
+		...(linker.canRemoveParameter(path)
+			? [
+					{
+						label: 'Delete Parameter',
+						icon: 'mdi:trash-can-outline',
+						perform: () => linker.removeParameter(path),
+					},
+				]
+			: []),
 	]
 }
 

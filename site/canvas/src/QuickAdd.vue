@@ -9,6 +9,7 @@ export interface QuickAddItem {
 	readonly id: string
 	readonly name: string
 	readonly label: string
+	readonly aliases?: readonly string[]
 	readonly group: string
 	readonly quiet?: boolean
 	readonly icon: string

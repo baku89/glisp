@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { Icon } from 'tweeq/Icon'
 import { InputColorPad } from 'tweeq/InputColor'
 import { vTooltip } from 'tweeq/Tooltip'
-import { ref } from 'vue'
+
+import { paintFront as front } from './paintFront'
 
 /**
  * A fill and a line as two squares, one over the other, each a pad for its color: pressed for
- * a picker, and dragged to change it. The one last reached for is in front, and is what None
- * is about. A line is hollow, as a line is, and one that is not there has a red line through it.
+ * a picker, and dragged to change it. The one last reached for is in front, here and wherever
+ * else the two are shown, and is what None is about. A line is hollow, as a line is, and one that is not there has a red line through it.
  */
 const props = defineProps<{
 	fill: string
@@ -25,8 +25,6 @@ const emit = defineEmits<{
 const NONE = 'none'
 /** What there is to start from where there is no color yet. */
 const FIRST_COLOR = '#000000'
-
-const front = ref<'fill' | 'stroke'>('fill')
 
 const padColor = (color: string): string => (color === NONE ? FIRST_COLOR : color)
 const colorStyle = (color: string) => (color === NONE ? {} : { '--color': color })
@@ -78,7 +76,18 @@ const none = (): void => {
 			type="button"
 			@click="emit('swap')"
 		>
-			<Icon icon="mdi:swap-horizontal" />
+			<svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+				<path
+					d="M5 4H6A4 4 0 0 1 10 8V9"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.6"
+				/>
+				<path
+					d="M5.2 1.2 1.6 4 5.2 6.8ZM7.2 8.8 10 12.4 12.8 8.8Z"
+					fill="currentColor"
+				/>
+			</svg>
 		</button>
 		<button
 			class="to-none"

@@ -9,6 +9,8 @@
 
 import {
 	abstract,
+	bodyFrame,
+	FnAST,
 	withoutMeta,
 	isTypedHostFn,
 	type AST,
@@ -62,6 +64,7 @@ import {
 	unhide,
 	unpin,
 	unwrapLazy,
+	withoutUnit,
 	VecAST,
 	COERCE,
 	coerce,
@@ -76,7 +79,7 @@ import { choices } from './choices'
  */
 export function slotAlong(ast: AST, env: Env, keys: readonly string[]): Slot | null {
 	const [first, ...rest] = keys
-	const slot = viewOf(ast, env).slots.find(({ key }) => key === first)
+	const slot = slotCalled(viewOf(ast, env), first!)
 	if (slot === undefined || rest.length === 0) return slot ?? null
 	const inner = slotAlong(slot.ast, slot.env, rest)
 	if (inner === null) return null
@@ -134,20 +137,27 @@ const isListType = (type: TypeValue): boolean => {
 	return kind === 'vector' || kind === 'tuple'
 }
 
+/** Whether a type says one thing that goes there, and not any of several, as a union does. */
+const saysOne = (type: TypeValue | null): type is TypeValue =>
+	isTold(type) && unwrapLazy(type).shape.kind !== 'union'
+
 /**
  * The slots of `ast` to list among layers, `whole` being the types shown whole, with what they
  * are made from under them. A vector of them lists all it holds, as a group does, and anything
- * else lists what is of them in it, as its parameters say or, where they say nothing, as what
- * is written there is. What only holds another, such as a style around a path, lists as that.
+ * else lists what is of them in it, as its parameters say or, where they say nothing, or that it
+ * may be one of several things, as what is written there is. What only holds another, such as a style around a path, lists as that.
  */
 export function listedSlots(ast: AST, env: Env, whole: readonly TypeValue[]): Slot[] {
 	const { node, env: at, through } = heldChainOf(ast, env).at(-1)!
 	const { slots } = viewOf(node, at)
 	const isWhole = (type: TypeValue | null, lists = false): boolean =>
 		isTold(type) && whole.some(shown => (!lists || isListType(shown)) && typeFits(type, shown))
-	const listed = isGroup(node) || isWhole(infer(readByName(node), at), true)
+	// What a call comes to may be a list of them, as places scattered are, but what it is given is
+	// not what it holds: a count is no layer, however many layers come of it.
+	const made = (node.kind === 'meta' ? node.expr : node).kind === 'call'
+	const listed = isGroup(node) || (!made && isWhole(infer(readByName(node), at), true))
 		? [...slots]
-		: slots.filter(slot => isWhole(isTold(slot.expected) ? slot.expected : infer(readByName(slot.ast), slot.env)))
+		: slots.filter(slot => isWhole(saysOne(slot.expected) ? slot.expected : infer(readByName(slot.ast), slot.env)))
 	return through.length === 0 ? listed : listed.flatMap(({ key }) => slotAlong(ast, env, [...through, key]) ?? [])
 }
 
@@ -171,6 +181,12 @@ const UNREACHABLE = '#'
  * what it comes to last, and so what it puts out when it is run with nothing to show it.
  */
 export const MAIN = 'main'
+
+/**
+ * The row of all a program draws, among its layers: the vector itself, which what it holds is
+ * listed under. It is no row to go to by a path, as what it holds is at the program's own level.
+ */
+export const MAIN_ROW = `binding:${MAIN}`
 
 /** What holds the layers of `block`: a vector, or the vector a block comes to. */
 export type Layered = LetAST | VecAST
@@ -336,6 +352,8 @@ export interface Slot {
 	readonly upTo?: AST
 	/** Its place among the slots it can swap places with, if it has one. */
 	readonly sort?: SlotSort
+	/** The parameter that takes any number of arguments, as `...points` does, if it is one of them. */
+	readonly variadic?: { readonly name: string; readonly label: string; readonly index: number }
 	/** What to show while it is not being edited, in place of its value. */
 	readonly display?: string
 }
@@ -424,6 +442,11 @@ export interface MissingArgument {
 }
 
 export interface NodeView {
+	/**
+	 * What is in it that is no row of it, but is gone to by its key all the same: the body of a
+	 * function, which is edited as source where it is, and worked on by itself once gone into.
+	 */
+	readonly within?: readonly Slot[]
 	/** What the node is called on screen, such as a call's head. */
 	readonly title: string | null
 	/** What a call calls: its first row when open, above the arguments. */
@@ -669,10 +692,66 @@ export function viewOf(
 			return letViewOf(ast, env)
 		case 'meta':
 			return remembered(ast, env, expected, () => viewOfMeta(ast, env, expected))
+		case 'fn':
+			return remembered(ast, env, null, () => viewOfFn(ast, env))
 		default:
 			return LEAF
 	}
 }
+
+/** The key of a function's body, which is in it without being a row of it. */
+export const BODY = 'body'
+
+/** A function is edited as source, and its body can be gone to, as what it is for no call in particular. */
+function viewOfFn(ast: FnAST, env: Env): NodeView {
+	const { body } = ast
+	if (body === null) return LEAF
+	const slot: Slot = {
+		key: BODY,
+		label: RETURN,
+		ast: body,
+		env: bodyFrame(ast, env),
+		expected: null,
+		replace: child => new FnAST(ast.generics, ast.params, ast.returnType, child),
+	}
+	// What it is given, each by its name: what is written there is its type.
+	const params = ast.params.flatMap((param, i): Slot[] =>
+		param.name === ''
+			? []
+			: [
+					{
+						key: `${PARAMETER}${i}`,
+						label: param.name,
+						parameter: param.name,
+						ast: param.type,
+						env,
+						expected: null,
+						labelled: true,
+						replace: child =>
+							new FnAST(
+								ast.generics,
+								ast.params.map((other, at) => (at === i ? { ...other, type: child } : other)),
+								ast.returnType,
+								ast.body
+							),
+					},
+				]
+	)
+	return { ...LEAF, slots: params, within: [slot] }
+}
+
+/** What the key of a parameter of a function starts with, before where it is among them. */
+export const PARAMETER = 'param'
+
+/** Where among a function's parameters the row with this key is, if it is one of them. */
+export function parameterAt(key: string): number | null {
+	const found = /^param(\d+)$/.exec(key)
+	return found === null ? null : Number(found[1])
+}
+
+/** The slot of `view` that `key` goes to: a row of it, or what is in it otherwise. */
+export const slotCalled = (view: NodeView, key: string): Slot | undefined =>
+	view.slots.find(slot => slot.key === key) ?? view.within?.find(slot => slot.key === key)
 
 const NO_TYPE = {}
 const views = new WeakMap<AST, WeakMap<object, WeakMap<object, NodeView>>>()
@@ -701,6 +780,16 @@ export function membersOf(type: TypeValue | null): ReadonlyArray<TypeValue> | nu
 }
 
 /**
+ * What `expected` is besides nothing, where it may be left out and is otherwise one of a few values
+ * written as they are, as `(| "left" "center" "right")` is: the type of those few. Null for anything else.
+ */
+function fewBesidesNothing(expected: TypeValue | null): TypeValue | null {
+	if (expected === null || !isOmittable(expected)) return null
+	const rest = withoutUnit(expected)
+	return rest !== expected && literalsOf(rest) !== null ? rest : null
+}
+
+/**
  * Of what is `expected`, the type that `ast` is shown as: for a union, the first of its
  * members it fits, or what it is if it fits none, and otherwise what is expected.
  */
@@ -709,6 +798,10 @@ export function memberOf(expected: TypeValue | null, ast: AST, env: Env): TypeVa
 	if (members === null) return expected
 	const bare = ast.kind === 'meta' ? ast.expr : ast
 	const value = literalValue(bare)
+	// One of a few values that may also be left out is still one of those few, with what they say of
+	// themselves, as their icons: a union of them with nothing has only each value by itself.
+	const few = fewBesidesNothing(expected)
+	if (few !== null && value !== undefined && value !== UNIT && few.fits(value)) return few
 	if (value !== undefined) return members.find(t => t.fits(value)) ?? null
 	const type = infer(bare, env)
 	return type === null ? null : (members.find(t => argFits(bare, type, t)) ?? null)
@@ -755,6 +848,8 @@ export interface MemberChoices {
 export function memberChoicesOf(slot: Slot): MemberChoices | null {
 	const members = membersOf(slot.expected)
 	if (members === null || literalsOf(slot.expected) !== null) return null
+	// One of a few values, or left out: the few are picked from as they are, and it is left out as any row is.
+	if (fewBesidesNothing(slot.expected) !== null) return null
 	// A union that says `choices: false` is what may be here, not what to choose among.
 	const offered = slot.expected?.meta?.get('choices')
 	if (offered?.kind === 'lit' && offered.value === false) return null
@@ -854,6 +949,20 @@ export function withOpenRow(ast: AST, open: boolean): AST {
 	return others.length === 0 ? ast.expr : new MetaAST(new RecordAST(others, optional), ast.expr)
 }
 
+/**
+ * Whether the row of `ast` among layers is open: what it lists is what it holds at last, as a style
+ * lists what the path in it is made from, and so that is what says so, and not what is around it.
+ */
+export const isOpenListed = (ast: AST, env: Env): boolean => isOpenRow(heldChainOf(ast, env).at(-1)!.node)
+
+/** `ast`, with what it holds at last saying that its row among layers is open, or not, and nothing around that saying so. */
+export function withOpenListed(ast: AST, env: Env, open: boolean): AST {
+	const held = heldSlotOf(ast, env)
+	if (held === null) return withOpenRow(ast, open)
+	const inner = withOpenListed(held.ast, held.env, open)
+	return withOpenRow(inner === held.ast ? ast : held.replace(inner), false)
+}
+
 /** The value a type accepts as its default, as source. */
 export function defaultFor(type: TypeValue | null, env: Env): AST {
 	if (type === null) return new LitAST(0)
@@ -931,7 +1040,9 @@ export function typeHintOf(expected: TypeValue | null): string | null {
 }
 
 /** The widget for a value of what is `expected`, whether it is written so or comes to it. */
-export function editorOfValue(value: unknown, wanted: TypeValue | null): Editor | null {
+export function editorOfValue(value: unknown, given: TypeValue | null): Editor | null {
+	// What may be left out and is there, is edited as what it is: one of a few is still picked from them.
+	const wanted = given !== null && value !== UNIT && isOmittable(given) ? withoutUnit(given) : given
 	const options = literalsOf(wanted)
 	if (options !== null) {
 		const icons = enumIconsOf(wanted)
@@ -1142,7 +1253,8 @@ function viewOfForm(ast: CallAST, env: Env, name: string): NodeView {
 							doc: readableDocOf(about),
 						},
 					}),
-			slots: has(0) ? [part(0, named ?? 'Value', { expected })] : [],
+			// What a number can be is what the type it is cast to says, as it is where a parameter says it.
+			slots: has(0) ? [part(0, named ?? 'Value', { expected, numberOptions: numberOptionsOf(expected?.meta) })] : [],
 		}
 	}
 
@@ -1258,6 +1370,15 @@ function viewOfCall(ast: CallAST, env: Env): NodeView {
 			key: `arg${i}`,
 			label,
 			...(isVariadic ? {} : { parameter: name! }),
+			...(isVariadic && parameters?.variadicName !== undefined
+				? {
+						variadic: {
+							name: parameters.variadicName,
+							label: labelOf(parameters.variadicName),
+							index: i - positional.length,
+						},
+					}
+				: {}),
 			...(!isVariadic && labelOf(name!) !== name ? { labelled: true } : {}),
 			ast: arg,
 			env: inside,
@@ -1511,6 +1632,15 @@ function viewOfVec(
 	}
 }
 
+/** What the type of a field says of itself, which is what it is when it is there, where it may be left out. */
+const saidOfField = (type: TypeValue | null): RecordAST | undefined =>
+	(type !== null && isOmittable(type) ? withoutUnit(type) : type)?.meta
+/** What a field is for, where its type says. */
+const docOfField = (type: TypeValue | null): { doc?: string } => {
+	const doc = textOf(saidOfField(type)?.get('doc'))
+	return doc === null ? {} : { doc }
+}
+
 function viewOfRecord(ast: RecordAST, env: Env, expected: TypeValue | null = null): NodeView {
 	const inside = enterNode(ast, env)
 	// What each field is wanted as, where it is wanted as a record that says, as a place's `at` is a point.
@@ -1533,10 +1663,11 @@ function viewOfRecord(ast: RecordAST, env: Env, expected: TypeValue | null = nul
 			label: name,
 			parameter: name,
 			...(at === undefined ? {} : { order: at }),
+			...docOfField(type),
 			ast: (entry as readonly [string, AST])[1],
 			env: inside,
 			expected: type,
-			numberOptions: numberOptionsOf(type?.meta),
+			numberOptions: numberOptionsOf(saidOfField(type)),
 			replace: next => {
 				const fields = ast.fields.slice()
 				fields[i] = [name, next] as const
@@ -1578,6 +1709,7 @@ function viewOfRecord(ast: RecordAST, env: Env, expected: TypeValue | null = nul
 					label: name,
 					parameter: name,
 					order: at,
+					...docOfField(type),
 					ast: start,
 					env: inside,
 					expected: type,
@@ -1852,7 +1984,7 @@ function editAt(
 	const [key, ...rest] = path
 	if (key === undefined) return edit(ast, env)
 	const view = viewOf(ast, env)
-	const slot = view.slots.find(s => s.key === key)
+	const slot = slotCalled(view, key)
 	if (slot === undefined) return null
 	const child = editAt(slot.ast, slot.env, rest, edit)
 	return child === null ? null : slot.replace(child)
@@ -2065,7 +2197,7 @@ function levelsTo(
 	const levels: (string | number)[] = []
 	for (const key of parts) {
 		const bare = bareOf(node)
-		const slot = viewOf(node, nodeEnv).slots.find(s => s.key === key)
+		const slot = slotCalled(viewOf(node, nodeEnv), key)
 		if (slot === undefined) return null
 		// What a block draws is shown as its own, and is in the vector it ends with, by that name.
 		const layered = bare.kind === 'let' ? layersVectorOf(bare) : null
@@ -2163,9 +2295,11 @@ export function referenceAt(
 	}
 	const next = reference()
 	if (next === null) return null
-	return editAt(root, env, from, node =>
-		node.kind === 'meta' ? new MetaAST(node.metadata, next) : next
-	)
+	return editAt(root, env, from, node => {
+		// A reference has no rows in it to be open, whatever was there before it had.
+		const said = withOpenRow(node, false)
+		return said.kind === 'meta' ? new MetaAST(said.metadata, next) : next
+	})
 }
 
 const givenMissing = (
@@ -2209,7 +2343,8 @@ export function missingReferringTo(
  */
 export function writtenReference(root: AST, env: Env, path: string): string | null {
 	const levels = levelsTo(root, env, path.split('/').filter(part => part !== ''))?.levels
-	if (levels === undefined) return null
+	// What has no name is reached by no path, so there is nothing to write.
+	if (levels === undefined || levels.includes(UNREACHABLE)) return null
 	const [only] = levels
 	return print(
 		levels.length === 1 && typeof only === 'string' && !isKeySegment(only) ? new SymAST(only) : new PathAST(['/', ...levels])
@@ -2232,7 +2367,7 @@ export function referenceTargetOf(
 	const prefix: string[] = []
 	for (const key of parts) {
 		trail.push({ node, prefix: [...prefix] })
-		const slot = viewOf(node, nodeEnv).slots.find(s => s.key === key)
+		const slot = slotCalled(viewOf(node, nodeEnv), key)
 		if (slot === undefined) return null
 		node = slot.ast
 		nodeEnv = slot.env
@@ -2333,8 +2468,23 @@ export const canStack = (value: unknown): boolean =>
 	value.length <= MOST_STACKED &&
 	value.every(element => typeof element === 'number')
 
-/** Whether a vector holds others, each with a row of its own to open to, as text in a row would say little. */
-export const holdsRows = (value: unknown): boolean => Array.isArray(value) && value.some(Array.isArray)
+/**
+ * Whether a vector holds what is made of more than one thing, a vector or anything else that is,
+ * each with a row of its own to open to: side by side on a row, they would say little.
+ */
+export const holdsRows = (value: unknown): boolean =>
+	Array.isArray(value) && value.some(element => typeof element === 'object' && element !== null)
+
+/**
+ * How many a vector of such holds, and of what, which is all there is to say of it on a row: `2
+ * shapes`. What one is called is what the type `expected` there says it is, with `item`.
+ */
+export function countOf(value: unknown, expected: TypeValue | null): string | null {
+	if (!holdsRows(value)) return null
+	const { length } = value as unknown[]
+	const item = textOf(expected?.meta?.get('item')) ?? 'item'
+	return `${length} ${item}${length === 1 ? '' : 's'}`
+}
 
 /** An icon for what kind of expression a node is, or null if it is not one. */
 export function kindIconOf(ast: AST): string | null {
@@ -2706,8 +2856,7 @@ export function inspectionOf(root: AST, env: Env, path: string): Inspection | nu
 	let nodeEnv = env
 	let own: Slot | undefined
 	for (const key of parts) {
-		const slots: readonly Slot[] = viewOf(node, nodeEnv).slots
-		own = slots.find(s => s.key === key)
+		own = slotCalled(viewOf(node, nodeEnv), key)
 		if (own === undefined) return null
 		node = own.ast
 		nodeEnv = own.env

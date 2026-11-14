@@ -112,6 +112,11 @@ const NON_EXPANDING = new Set(['|>', ':', 'overload'])
  * with the rule that evaluation never throws on user errors.
  */
 export function expand(ast: AST, env: Env): AST {
+	// Metadata is about what it is on, and stays on it: what is under it steps.
+	if (ast.kind === 'meta') {
+		const next = expand(ast.expr, env)
+		return next === ast.expr ? ast : new MetaAST(ast.metadata, next)
+	}
 	if (ast.kind === 'sym') return expandName(ast, env)
 	if (ast.kind !== 'call') return ast
 	if (ast.head.kind === 'sym' && NON_EXPANDING.has(ast.head.name)) return ast
@@ -287,15 +292,19 @@ class Step {
 		return this.resolveTail(this.instantiate(head, ast))
 	}
 
-	/** What a host function's arguments are, in the order of its parameters, and how to work them out. */
-	private hostArgs(fn: TypedHostFn, call: CallAST): { args: Array<AST | undefined>; context: HostExpansionContext } | null {
+	/**
+	 * What a host function's arguments are, in the order of its parameters, and how to work them
+	 * out: each as it is within the call written at `at`, which a path in it goes up out of.
+	 */
+	private hostArgs(fn: TypedHostFn, call: CallAST, at: CallAST = call): { args: Array<AST | undefined>; context: HostExpansionContext } | null {
 		if (call.args.some(arg => arg.kind === 'spread')) return null
 		const args: Array<AST | undefined> = [...call.args]
 		fn.paramNames?.forEach((name, i) => {
 			args[i] ??= call.kwargs?.get(name)
 		})
+		const within = enterNode(at, this.env)
 		const context: HostExpansionContext = {
-			value: ast => evaluate(ast, this.env).value,
+			value: ast => evaluate(ast, within).value,
 			call: (name, value, callArgs) => {
 				const target = lookupBareName(name, this.env)
 				const means = target !== null && evaluate(target.ast, target.env).value === value
@@ -310,7 +319,7 @@ class Step {
 	 * was passed is passed along, from as far in as it was, as a part of an argument can go anywhere.
 	 */
 	abstractHost(fn: TypedHostFn, abstraction: HostAbstraction, call: CallAST): AST[] {
-		const given = this.hostArgs(fn, settledWithin(call, this.env))
+		const given = this.hostArgs(fn, settledWithin(call, this.env), call)
 		if (given === null) return []
 		const along = (node: AST, depth: number, spread = false): void => {
 			this.passedAlong.add(node)
@@ -334,7 +343,15 @@ class Step {
 		for (const arg of args) {
 			if (arg !== undefined) this.passedAlong.add(arg)
 		}
-		const next = expansion(args, given.context)
+		// What it is given may come to nothing it can go by, as what refers to nothing does: then
+		// it has no next rung, as stepping no more throws than evaluating does.
+		let next: AST | null
+		try {
+			next = expansion(args, given.context)
+		} catch (e) {
+			if (e instanceof RangeError) throw e
+			return null
+		}
 		if (next === null) return null
 		const along = (from: AST, to: AST) => this.passedAlong.has(from) && this.passedAlong.add(to)
 		// What referred to an argument of the call, from within another, refers to where that is now.

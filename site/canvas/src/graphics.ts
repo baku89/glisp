@@ -53,7 +53,7 @@ import { withInitial } from '@glisp/tweeq/filters'
 import { withFieldStarts, withInsertedStart } from '@glisp/tweeq/structure'
 import Color from 'colorjs.io'
 import { mat2d as Mat2d, vec2 as Vec2 } from 'linearly'
-import { bounds, length as pathLength } from 'pave/path/metrics'
+import { area as pathArea, bounds, length as pathLength } from 'pave/path/metrics'
 import { merge } from 'pave/path/compound'
 import { transform } from 'pave/path/modifiers'
 import {
@@ -83,7 +83,7 @@ import { dash } from 'pave/path/dash'
 import { bulge, twirl, wave } from 'pave/path/distortions'
 import { convexHull } from 'pave/path/hull'
 import { kaleidoscope, kaleidoscopeTile, mirror, reflect } from 'pave/path/mirror'
-import { chamfer, fillet, flatten, reverse, subdivide, trim, zigzag } from 'pave/path/modifiers'
+import { chamfer, fillet, flatten, fuse, reverse, subdivide, trim, zigzag } from 'pave/path/modifiers'
 import { close } from 'pave/path/drawAppend'
 import { simplify } from 'pave/path/fitting'
 import { blend, blendSeries, repeatAlong, type RepeatAlongOptions } from 'pave/path/layout'
@@ -92,7 +92,7 @@ import { raycast } from 'pave/path/raycast'
 import { Circle, Ray } from 'geome'
 import { normal, point as pointOnPath, ray as pathRay } from 'pave/path/location'
 import { offset, offsetStroke } from 'pave/path/offset'
-import { nearest } from 'pave/path/queries'
+import { nearest, scatter } from 'pave/path/queries'
 import { fromD, toD } from 'pave/path/svg'
 
 import { caretAt, type Font, type Glyphs, layout, layoutIn, moved, type Room, type TextAlign, type Variation, varied } from '@qnu/typography'
@@ -100,6 +100,7 @@ import { toPath } from '@qnu/typography/pave'
 
 import { DEFAULT_FONT, fontNamed } from './fonts'
 import { heavyPath } from './heavy'
+import { type Packed, unpacked } from './heavyWork'
 import { type GraphPaperKind, PAPER_STEP } from './graphPaper'
 import { outsideFinders, QR_LEVELS, type QrLevel, qrModules, qrOutline } from './qr'
 
@@ -166,6 +167,8 @@ const percentType = withTypeMeta(
 )
 
 export const POINT_ICON = 'fill:M11.25 3h1.5v6h-1.5zM11.25 15h1.5v6h-1.5zM3 11.25h6v1.5H3zM15 11.25h6v1.5h-6z'
+/** Two basis vectors, square to each other, from where they start: what a matrix takes them to is all it says. */
+export const MATRIX_ICON = 'stroke:M5 4V19H20M2 7l3-3 3 3M17 16l3 3-3 3'
 /** Two axes through the origin, as far as there is to see of them. */
 export const AXES_ICON = 'stroke:M2 12h20M12 2v20'
 
@@ -386,7 +389,9 @@ const matrixType = withTypeMeta(
 		].map(([title, doc]) => part([['title', title!], ['doc', doc!]]))
 	),
 	new RecordAST([
-		['icon', lit('tabler:matrix')],
+		// A guide, as a point is: there to see by and to refer to, by where it takes the origin to.
+		['draw', lit('matrix')],
+		['icon', lit(MATRIX_ICON)],
 		['name', lit('matrix')],
 		['summary', lit('Transform')],
 	])
@@ -415,6 +420,68 @@ const makeTRS = withOptional(
 	),
 	['rotation', 'scale', 'pivot']
 )
+/** A place, and where it goes. */
+export type Taken = readonly [from: Vec, to: Vec]
+
+/**
+ * The matrix that takes each place of `pairs` to where it goes, which is no more than they say. One
+ * only moves. Two move, turn and scale the same each way, and nothing else. Three scale each way by
+ * itself and shear as well, which is all that a matrix can do, so any more say nothing. Places that
+ * say nothing of that, two that are one place or three in a line, are as one fewer.
+ */
+export function matrixOfPoints(pairs: readonly Taken[]): Mat {
+	// Adding 0 is for the -0 that turning by nothing comes to, which is not anything to write.
+	const written = (m: readonly number[]): Mat => m.map(n => n + 0) as unknown as Mat
+	const [first, second, third] = pairs
+	if (first === undefined) return written([1, 0, 0, 1, 0, 0])
+	const [a, toA] = first
+	const moving = written([1, 0, 0, 1, toA[0] - a[0], toA[1] - a[1]])
+	if (second === undefined) return moving
+	const [x, y] = [second[0][0] - a[0], second[0][1] - a[1]]
+	const [u, v] = [second[1][0] - toA[0], second[1][1] - toA[1]]
+	if (third !== undefined) {
+		const [z, w] = [third[0][0] - a[0], third[0][1] - a[1]]
+		const [s, t] = [third[1][0] - toA[0], third[1][1] - toA[1]]
+		const det = x * w - z * y
+		if (det !== 0) {
+			// What takes the two ways from the first place to the two ways from where it goes.
+			const [m0, m1, m2, m3] = [(u * w - s * y) / det, (v * w - t * y) / det, (s * x - u * z) / det, (t * x - v * z) / det]
+			return written([m0, m1, m2, m3, toA[0] - (m0 * a[0] + m2 * a[1]), toA[1] - (m1 * a[0] + m3 * a[1])])
+		}
+	}
+	const length = x * x + y * y
+	if (length === 0) return moving
+	// As one complex number over another: how much it turns and scales, at once.
+	const [re, im] = [(u * x + v * y) / length, (v * x - u * y) / length]
+	return written([re, im, -im, re, toA[0] - (re * a[0] - im * a[1]), toA[1] - (im * a[0] + re * a[1])])
+}
+/** A place with where it goes, both starting at `at`, so that it does nothing until one of them is moved. */
+const takenStartingAt = (at: Vec): TypeValue => {
+	const tuple = makeTupleType([
+		withTypeMeta(point, new RecordAST([['title', lit('From')]])),
+		withTypeMeta(point, new RecordAST([['title', lit('To')]])),
+	])
+	return Object.create(tuple, { default: { value: [at, at] } }) as TypeValue
+}
+const [takenFirst, takenSecond, takenThird] = [takenStartingAt([0, 0]), takenStartingAt([100, 0]), takenStartingAt([0, 100])]
+/**
+ * Each place with where it goes, of what a call says, by which argument it is. What goes unsaid is
+ * either nothing, as a canvas has it, or what its type starts as, as a call has it, which is that
+ * very value and no other like it: so it is not one of them, and is not a place that stays.
+ */
+const takenOf = (args: readonly unknown[]): { arg: number; pair: Taken }[] =>
+	args.slice(0, 3).flatMap((pair, arg) =>
+		pair == null || pair === takenSecond.default || pair === takenThird.default ? [] : [{ arg, pair: pair as Taken }]
+	)
+const makeFromPoints = withOptional(
+	makeTypedFn(
+		[takenFirst, takenSecond, takenThird],
+		matrixType,
+		(...args) => matrixOfPoints(takenOf(args).map(({ pair }) => pair)),
+		['a', 'b', 'c']
+	),
+	['b', 'c']
+)
 const multiply = makeTypedFn(
 	[],
 	matrixType,
@@ -424,11 +491,12 @@ const multiply = makeTypedFn(
 	matrixType
 )
 const matrixMembers = {
-	translate: withDoc(makeTranslation, 'A matrix that moves `by` this much.', 'Translation'),
-	rotate: withDoc(makeRotation, 'A matrix that turns by `angle`, in degrees, around the origin.', 'Rotation'),
-	scale: withDoc(makeScaling, 'A matrix that scales `by` this much each way, from the origin.', 'Scaling'),
+	translate: withDoc(makeTranslation, 'A matrix that moves `by` this much.', 'Translation', ['move', 'shift']),
+	rotate: withDoc(makeRotation, 'A matrix that turns by `angle`, in degrees, around the origin.', 'Rotation', ['turn', 'spin']),
+	scale: withDoc(makeScaling, 'A matrix that scales `by` this much each way, from the origin.', 'Scaling', ['resize', 'zoom']),
 	trs: withDoc(makeTRS, 'A matrix that scales by `scale` and turns by `rotation` in degrees, both around `pivot`, then moves by `translation`.', 'Translate, Rotate, Scale'),
-	mul: withDoc(multiply, 'One matrix after another, the last applied first.', 'Multiply'),
+	fromPoints: withDoc(makeFromPoints, 'A matrix that takes the first place of `a` to its second, by moving. With `b` as well, it also turns and scales the same each way, and with `c`, it scales each way by itself and shears.', 'From Points', ['align', 'map', 'similarity', 'affine', 'fit']),
+	mul: withDoc(multiply, 'One matrix after another, the last applied first.', 'Multiply', ['multiply', 'compose', 'concat']),
 }
 withMembers(matrixType, matrixMembers)
 /** A matrix, starting as one that does nothing, written as how it is easiest to change one. */
@@ -467,14 +535,36 @@ export class PathValue {
 		const corners = (curve: Curve): readonly Vec[] | null =>
 			curve.closed && curve.vertices.every(({ command }) => command === 'L') ? curve.vertices.map(({ point }) => point as unknown as Vec) : null
 		return (
-			ours.length === theirs.length &&
-			ours.every((curve, i) => {
-				const [a, b] = [corners(curve), corners(theirs[i]!)]
-				return a !== null && b !== null && sameCycle(a, b)
-			})
+			sameDrawn(this.path, other.path) ||
+			(ours.length === theirs.length &&
+				ours.every((curve, i) => {
+					const [a, b] = [corners(curve), corners(theirs[i]!)]
+					return a !== null && b !== null && sameCycle(a, b)
+				}))
 		)
 	}
 }
+
+/** How far apart two numbers of a path can be and be the same, beside how large they are: what working one out another way leaves. */
+const SAME_NUMBER = 1e-9
+
+/**
+ * Whether two paths are drawn the same way, through the same places to within what is lost in
+ * working them out: a circle is the same from its center as through three places on it, wherever
+ * it is, though the numbers differ far past where anything could be seen.
+ */
+function sameDrawn(a: Path, b: Path): boolean {
+	const [ours, theirs] = [toD(a).match(D_TOKEN) ?? [], toD(b).match(D_TOKEN) ?? []]
+	if (ours.length !== theirs.length) return false
+	const large = ours.reduce((most, token) => Math.max(most, Math.abs(Number(token)) || 0), 1)
+	return ours.every((token, i) => {
+		const [x, y] = [Number(token), Number(theirs[i])]
+		return Number.isNaN(x) || Number.isNaN(y) ? token === theirs[i] : Math.abs(x - y) <= SAME_NUMBER * large
+	})
+}
+
+/** A command or a number, of the data of an SVG path. */
+const D_TOKEN = /[a-zA-Z]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g
 
 /** Whether two rings of places go round the same, from any of them, either way. */
 function sameCycle(a: readonly Vec[], b: readonly Vec[]): boolean {
@@ -559,13 +649,27 @@ export const NO_PAINT: Paint = {
 /** In the order `style` takes them, after the path. */
 export const PAINT_KEYS = Object.keys(NO_PAINT) as ReadonlyArray<keyof Paint>
 
-/** A call to `style`, saying only what is not as it would be anyway. */
+/** How a path is drawn as it is written: a record, saying only what is not as it would be anyway. */
+export function paintRecordOf(paint: Partial<Record<keyof Paint, AST>>): RecordAST {
+	return new RecordAST(
+		PAINT_KEYS.flatMap((key): Array<readonly [string, AST]> => {
+			const value = paint[key]
+			return value === undefined || print(value) === print(toAst(NO_PAINT[key], null)) ? [] : [[key, value]]
+		})
+	)
+}
+
+/** The parameter of `style` that says how its path is drawn. */
+export const PAINT_PARAMETER = 'paint'
+
+/** What a call to `style` is given as how to draw its path, however it is passed, if it is. */
+export const paintGiven = (style: CallAST): AST | undefined =>
+	style.kwargs?.get(PAINT_PARAMETER) ?? style.args[1]
+
+/** A call to `style`, which with nothing to say of how it is drawn is given only the path. */
 export function styleOf(path: AST, paint: Partial<Record<keyof Paint, AST>>): CallAST {
-	const said = PAINT_KEYS.flatMap((key): Array<[string, AST]> => {
-		const value = paint[key]
-		return value === undefined || print(value) === print(toAst(NO_PAINT[key], null)) ? [] : [[key, value]]
-	})
-	return new CallAST(parse('style'), [path], said.length > 0 ? new Map(said) : undefined)
+	const said = paintRecordOf(paint)
+	return new CallAST(parse('style'), said.fields.length > 0 ? [path, said] : [path])
 }
 
 export const isPath = (value: unknown): value is PathValue => value instanceof PathValue
@@ -1318,16 +1422,16 @@ withMembers(colorType, {
 	rgb: withDoc(makeRgb, 'A color from how much `red`, `green` and `blue` it has, from 0 to 1.', 'RGB'),
 	hsl: withDoc(makeHsl, 'A color from its `hue` in degrees, and `saturation` and `lightness` from 0 to 1.', 'HSL'),
 	oklch: withDoc(makeOklch, 'A color from how light it looks from 0 to 1, its `chroma`, and its `hue` in degrees, as OKLCH has them.', 'OKLCH'),
-	gray: withDoc(makeGray, 'A gray, from black at 0 to white at 1.', 'Gray'),
-	alpha: withDoc(makeAlpha, 'A `color`, as see-through as `alpha` says, from 0 to 1.', 'Alpha'),
-	mix: withDoc(mixed, 'What `a` and `b` come to together, as far from `a` as `ratio` says, by way of a `space`.', 'Mix'),
-	lerp: withDoc(makeBetween(), 'The color `ratio` of the way from `a` to `b`, by way of a `space`.', 'Lerp'),
-	ramp: withDoc(makeRamp, 'The color `ratio` of the way along all of `colors`, as along a gradient.', 'Ramp'),
+	gray: withDoc(makeGray, 'A gray, from black at 0 to white at 1.', 'Gray', ['grey', 'grayscale']),
+	alpha: withDoc(makeAlpha, 'A `color`, as see-through as `alpha` says, from 0 to 1.', 'Alpha', ['opacity', 'transparency', 'fade']),
+	mix: withDoc(mixed, 'What `a` and `b` come to together, as far from `a` as `ratio` says, by way of a `space`.', 'Mix', ['blend']),
+	lerp: withDoc(makeBetween(), 'The color `ratio` of the way from `a` to `b`, by way of a `space`.', 'Lerp', ['interpolate', 'mix', 'between']),
+	ramp: withDoc(makeRamp, 'The color `ratio` of the way along all of `colors`, as along a gradient.', 'Ramp', ['gradient']),
 	from: withDoc(makeRelative, 'A `color` with its OKLCH channels moved by as much as is said, as a relative color is in CSS.', 'Relative Color'),
-	brighten: withDoc(makeBrighter, 'A `color`, lighter by how much it looks.', 'Brighten'),
-	darken: withDoc(makeDarker, 'A `color`, darker by how much it looks.', 'Darken'),
-	invert: withDoc(makeInverted, 'The opposite of a `color`, channel by channel.', 'Invert'),
-	complement: withDoc(makeComplement, 'A `color` with its hue on the other side, and as light as it was.', 'Complement'),
+	brighten: withDoc(makeBrighter, 'A `color`, lighter by how much it looks.', 'Brighten', ['lighten', 'lighter']),
+	darken: withDoc(makeDarker, 'A `color`, darker by how much it looks.', 'Darken', ['darker']),
+	invert: withDoc(makeInverted, 'The opposite of a `color`, channel by channel.', 'Invert', ['negate', 'negative']),
+	complement: withDoc(makeComplement, 'A `color` with its hue on the other side, and as light as it was.', 'Complement', ['opposite']),
 	lightnessOf: withDoc(channelOf(0, number), 'How light a `color` looks, from 0 to 1.', 'Lightness of'),
 	chromaOf: withDoc(channelOf(1, number), 'How much of its hue a `color` has.', 'Chroma of'),
 	hueOf: withDoc(channelOf(2, angleType), 'The hue of a `color`, in degrees.', 'Hue of'),
@@ -1350,37 +1454,67 @@ export const lineJoinType = enumOf({
 const numberOf = (fallback: number): TypeValue =>
 	Object.create(number, { default: { value: fallback } }) as TypeValue
 
+/**
+ * How wide something is, which is never less than nothing, and how wide a line is, which is a
+ * width that means more than that: what is a width goes where one is wanted before what is only
+ * a number, and what is the width of a line before any other.
+ */
+const widthType = withTypeMeta(number, new RecordAST([['min', lit(0)], ['name', lit('Width')]]))
+const strokeWidthType = Object.create(withTypeMeta(widthType, new RecordAST([['name', lit('StrokeWidth')], ['icon', lit('mdi:format-line-weight')]])), {
+	default: { value: NO_PAINT.width },
+}) as TypeValue
+
+/** What each part of how a path is drawn is, in the order they are said. */
+export const PAINT_TYPES: Readonly<Record<keyof Paint, TypeValue>> = {
+	fill: paintColor,
+	stroke: paintColor,
+	width: strokeWidthType,
+	cap: lineCapType,
+	join: lineJoinType,
+	dash: makeTupleType([], number),
+	dashOffset: numberOf(NO_PAINT.dashOffset),
+	miterLimit: numberOf(NO_PAINT.miterLimit),
+}
+
+/**
+ * How a path is drawn, as a value: a record that says any of it, which can be named, referred
+ * to, and spread into another that says some of it differently.
+ */
+export const paintType = makeRecordType(
+	new Map(PAINT_KEYS.map(key => [key, PAINT_TYPES[key]])),
+	new Set<string>(PAINT_KEYS)
+)
+
+const isRecordValue = (value: unknown): value is Record<string, unknown> =>
+	value !== null && typeof value === 'object' && !Array.isArray(value) && !isTypeValue(value)
+
+/**
+ * The same type, which any record is let into: a part that is not what it should be is as if it
+ * were not said, and the rest of it still holds, where the whole would have been lost.
+ */
+const paintGivenType = Object.create(paintType, { fits: { value: isRecordValue } }) as TypeValue
+
+/** How a path is drawn by what `given` says of it, and as it would be anyway for the rest. */
+export function paintOf(given: Readonly<Record<string, unknown>>): Paint {
+	return Object.fromEntries(
+		PAINT_KEYS.map(key => {
+			const said = given[key]
+			return [key, said !== undefined && said !== UNIT && PAINT_TYPES[key].fits(said) ? said : NO_PAINT[key]]
+		})
+	) as unknown as Paint
+}
+
 const makeStyled = withDoc(
 	withOptional(
 		makeTypedFn(
-			[
-				pathType,
-				paintColor,
-				paintColor,
-				numberOf(NO_PAINT.width),
-				lineCapType,
-				lineJoinType,
-				makeTupleType([], number),
-				numberOf(NO_PAINT.dashOffset),
-				numberOf(NO_PAINT.miterLimit),
-			],
+			[pathType, paintGivenType],
 			styledType,
-			(path, fill, stroke, width, cap, join, dash, dashOffset, miterLimit) =>
-				new StyledValue(path as PathValue, {
-					fill,
-					stroke,
-					width,
-					cap,
-					join,
-					dash,
-					dashOffset,
-					miterLimit,
-				} as Paint),
-			['path', ...PAINT_KEYS]
+			(path, paint) => new StyledValue(path as PathValue, paintOf(paint as Record<string, unknown>)),
+			['path', PAINT_PARAMETER]
 		),
-		PAINT_KEYS
+		[PAINT_PARAMETER]
 	),
-	'A `path`, with what it is filled with, and how its line is drawn: its color and `width`, its ends (`cap`), its corners (`join`, as far as `miterLimit`), and its `dash`, begun `dashOffset` along.',
+	'A `path`, drawn as `paint` says: what it is filled with, and how its line is drawn, its color (`stroke`) and `width`, its ends (`cap`), its corners (`join`, as far as `miterLimit`), and its `dash`, begun `dashOffset` along.',
 	'Style'
 )
 
@@ -1471,12 +1605,17 @@ const makeCompound = withExpansion(
 	(args, { value }) =>
 		args.some(arg => arg === undefined) ? null : callOf('d', [lit(toD(merge(args.map(arg => pathOf(value(arg!))))))])
 )
+/** Open paths as one, end to end where an end of one is at an end of another: closed, if that comes back to where it starts. */
+const makeFuse = combining(paths => fuse(paths), ['a', 'b'], 'others')
 // Until it is done, each is the paths as they are, or what the others are taken from.
 const makeUnite = combining(paths => heavyPath('unite', [paths], merge(paths)), ['a', 'b'], 'others')
 const makeSubtract = combining(paths => heavyPath('subtract', [paths], paths[0]!), ['subject', 'tool'], 'tools')
 const makeIntersect = combining(paths => heavyPath('intersect', [paths], merge(paths)), ['a', 'b'], 'others')
 const makeExclude = combining(paths => heavyPath('exclude', [paths], merge(paths)), ['a', 'b'], 'others')
 
+// How much of something a path is: numbers, for what is written to go by, as a size written next to it.
+const makeAreaOfPath = makeTypedFn([pathType], number, path => Math.abs(pathArea(pathOf(path))), ['path'])
+const makeLengthOfPath = makeTypedFn([pathType], number, path => pathLength(pathOf(path)), ['path'])
 const makeBounds = makeTypedFn(
 	[pathType],
 	rectType,
@@ -1663,7 +1802,7 @@ withMembers(lineType, {
 	at: withDoc(makeLineAt, 'The line `through` a place, going toward `angle`, in degrees.', 'Line at an Angle'),
 	horizontal: withDoc(makeLineHorizontal, 'The level line `through` a place, as `line.at` at 0 degrees.', 'Horizontal Line'),
 	vertical: withDoc(makeLineVertical, 'The upright line `through` a place, as `line.at` at 90 degrees.', 'Vertical Line'),
-	intersection: withDoc(makeLineIntersection, 'The place where the lines `a` and `b` cross, if they do.', 'Intersection'),
+	intersection: withDoc(makeLineIntersection, 'The place where the lines `a` and `b` cross, if they do.', 'Intersection', ['cross', 'meet']),
 	project: withDoc(makeLineProject, 'The place on `line` nearest `point`.', 'Project onto Line'),
 	along: withDoc(
 		makeLineAlong,
@@ -1708,10 +1847,10 @@ withMembers(vec2, {
 		(a, s) => Vec2.scale(a as Vec, s as number),
 		['a', 'by']
 	),
-	lerp: withDoc(makeLerp, 'The place `ratio` of the way from `a` to `b`: past `b` above 1, and back past `a` below 0.', 'Lerp'),
-	midpoint: withDoc(makeMidpoint, 'The place halfway from `a` to `b`.', 'Midpoint'),
-	offset: withDoc(makePointOffset, 'The `point` moved `by` this much, which keeps that far from it as either moves.', 'Offset'),
-	reflect: withDoc(makeReflectPoint, 'The `point` across `line`: its mirror image.', 'Reflect'),
+	lerp: withDoc(makeLerp, 'The place `ratio` of the way from `a` to `b`: past `b` above 1, and back past `a` below 0.', 'Lerp', ['interpolate', 'mix', 'between']),
+	midpoint: withDoc(makeMidpoint, 'The place halfway from `a` to `b`.', 'Midpoint', ['middle', 'center', 'half']),
+	offset: withDoc(makePointOffset, 'The `point` moved `by` this much, which keeps that far from it as either moves.', 'Offset', ['move', 'shift', 'translate']),
+	reflect: withDoc(makeReflectPoint, 'The `point` across `line`: its mirror image.', 'Reflect', ['flip', 'mirror']),
 })
 
 /** An arrow from where it starts, as a ray goes one way only. */
@@ -2036,17 +2175,38 @@ const variationOf = (written: unknown): Variation =>
 					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 			)
 
-/** How text is set, from what is given for it after where it goes, as `text` and `textBox` both take it. */
-const settingOf = ([text, size, font, letterSpacing, kerning, variation, align, verticalAlign]: readonly unknown[]): Setting => ({
-	text: String(text ?? ''),
-	size: size as number,
-	font: font as string,
-	letterSpacing: (letterSpacing as number | undefined) ?? 0,
-	kerning: kerningOf(kerning),
-	variation: variationOf(variation),
-	align: TEXT_ALIGNS.includes(align as TextAlign) ? (align as TextAlign) : 'left',
-	verticalAlign: VERTICAL_ALIGNS.includes(verticalAlign as VerticalAlign) ? (verticalAlign as VerticalAlign) : 'baseline',
-})
+/** What says how text is set, in the order it is written. */
+const TEXT_STYLE_KEYS = ['size', 'font', 'letterSpacing', 'variation', 'align', 'verticalAlign'] as const
+/** How large text is, and how it is level with where it is set from, where its style does not say: text in a box is smaller, from its top. */
+interface StyleUnsaid {
+	readonly size: number
+	readonly verticalAlign: VerticalAlign
+}
+const TEXT_UNSAID: StyleUnsaid = { size: 48, verticalAlign: 'baseline' }
+const BOX_UNSAID: StyleUnsaid = { size: 24, verticalAlign: 'top' }
+
+/** What a style of text says, of what it is given: a record of some of it, or nothing. */
+const styleGiven = (style: unknown): Readonly<Record<string, unknown>> =>
+	style !== null && typeof style === 'object' && !Array.isArray(style) && !isTypeValue(style) ? (style as Record<string, unknown>) : {}
+
+/**
+ * How text is set, from what is given for it after where it goes, as `text` and `textBox` both take
+ * it: what it says, how it is set, as a style of text, and what is added before single characters.
+ * A part of the style that is not what it should be is as if it were not said.
+ */
+const settingOf = ([text, style, kerning]: readonly unknown[], unsaid: StyleUnsaid): Setting => {
+	const { size, font, letterSpacing, variation, align, verticalAlign } = styleGiven(style)
+	return {
+		text: String(text ?? ''),
+		size: typeof size === 'number' ? size : unsaid.size,
+		font: typeof font === 'string' ? font : DEFAULT_FONT,
+		letterSpacing: typeof letterSpacing === 'number' ? letterSpacing : 0,
+		kerning: kerningOf(kerning),
+		variation: variationOf(variation),
+		align: TEXT_ALIGNS.includes(align as TextAlign) ? (align as TextAlign) : 'left',
+		verticalAlign: VERTICAL_ALIGNS.includes(verticalAlign as VerticalAlign) ? (verticalAlign as VerticalAlign) : unsaid.verticalAlign,
+	}
+}
 
 /**
  * Text as it is set: a path, as its outlines, which whatever takes a path reads it as, and
@@ -2071,25 +2231,26 @@ export class TextValue extends PathValue {
 		return this.setting.text
 	}
 
-	/** What is written of it after where it goes. */
+	/**
+	 * What is written of it after where it goes: what it says, its style, with nothing of what is as
+	 * it is unsaid but its size and its font, and what is added before single characters, if anything.
+	 */
 	protected written(): AST[] {
-		const { text, size, font, letterSpacing, kerning } = this.setting
+		const { text, size, font, letterSpacing, kerning, variation, align, verticalAlign } = this.setting
 		const kerned = kerningWritten(kerning)
-		return [lit(text), lit(size), lit(font), lit(letterSpacing), ...(kerned.length === 0 ? [] : [toAst(kerned, null)])]
-	}
-
-	/** What is written of it by name, as what is seldom said is: nothing of what is as it is unsaid. */
-	protected named(): Map<string, AST> | undefined {
-		const { variation, align, verticalAlign } = this.setting
-		const named = new Map<string, AST>()
-		if (Object.keys(variation).length > 0) named.set('variation', toAst(variation, null))
-		if (align !== 'left') named.set('align', lit(align))
-		if (verticalAlign !== this.verticalAlignUnsaid) named.set('verticalAlign', lit(verticalAlign))
-		return named.size > 0 ? named : undefined
+		const style = new RecordAST([
+			['size', lit(size)],
+			['font', lit(font)],
+			...(letterSpacing === 0 ? [] : [['letterSpacing', lit(letterSpacing)] as const]),
+			...(Object.keys(variation).length === 0 ? [] : [['variation', toAst(variation, null)] as const]),
+			...(align === 'left' ? [] : [['align', lit(align)] as const]),
+			...(verticalAlign === this.verticalAlignUnsaid ? [] : [['verticalAlign', lit(verticalAlign)] as const]),
+		])
+		return [lit(text), style, ...(kerned.length === 0 ? [] : [toAst(kerned, null)])]
 	}
 
 	override [AS_SOURCE](): AST {
-		return callOf('text', [toAst(this.origin, null), ...this.written()], this.named())
+		return callOf('text', [toAst(this.origin, null), ...this.written()])
 	}
 }
 
@@ -2245,26 +2406,49 @@ const verticalAlignType = enumOf({
 	bottom: 'ph:align-bottom-simple',
 })
 
+/**
+ * How text is set, as a record that says some of it or none: how large, in what font, with how much
+ * after each character, where along the axes of a variable font, and from which side and level.
+ * It is a value of its own, to be called something and referred to by any text, as a paint is.
+ */
+/** What a part of a style of text is shown as, and says of itself to whoever points at it. */
+const styled = (type: TypeValue, icon: string, doc: string): TypeValue =>
+	withTypeMeta(type, new RecordAST([...(type.meta?.fields ?? []).filter(field => 'kind' in field || (field[0] !== 'icon' && field[0] !== 'doc')), ['icon', lit(icon)], ['doc', lit(doc)]]))
+export const textStyleType = withTypeMeta(
+	makeRecordType(
+		new Map<string, TypeValue>([
+			['size', styled(withDefault(sideType, TEXT_UNSAID.size), 'mdi:format-size', 'How large the text is: the height of an em of its font.')],
+			['font', styled(fontType, 'ph:text-aa', 'The font the text is set in, by its name.')],
+			['letterSpacing', styled(numberOf(0), 'mdi:format-letter-spacing', 'How much is added after each character.')],
+			['variation', styled(variationType, 'ph:sliders-horizontal', 'Where along the axes of a variable font the text is set, by the tag of each, as `{wght: 700}`.')],
+			['align', styled(textAlignType, 'ph:text-align-left', 'Which side the lines of the text are set from.')],
+			['verticalAlign', styled(verticalAlignType, 'ph:align-top-simple', 'What of the text is level with where it is set from.')],
+		]),
+		new Set<string>(TEXT_STYLE_KEYS)
+	),
+	new RecordAST([
+		['icon', lit('ph:text-aa')],
+		['name', lit('text style')],
+		['summary', lit('Text Style')],
+	])
+)
+/** The same type, which any record is let into, a part of it that is not what it should be being as if unsaid. */
+const textStyleGivenType = Object.create(textStyleType, {
+	fits: { value: (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value) && !isTypeValue(value) },
+	// Unsaid, it says nothing, for what takes it to go by what it would be itself: text in a box is smaller.
+	default: { value: {} },
+}) as TypeValue
 /** What text takes after where it goes, and which of that need not be said. */
-const settingTypes = (size: number, verticalAlign: VerticalAlign) => [
-	withDefault(stringType, 'Text'),
-	withDefault(sideType, size),
-	fontType,
-	numberOf(0),
-	kerningType,
-	variationType,
-	textAlignType,
-	withDefault(verticalAlignType, verticalAlign),
-]
-const SETTING_NAMES = ['text', 'size', 'font', 'letterSpacing', 'kerning', 'variation', 'align', 'verticalAlign']
-const SETTING_OPTIONAL = ['font', 'letterSpacing', 'kerning', 'variation', 'align', 'verticalAlign']
+const settingTypes = [withDefault(stringType, 'Text'), textStyleGivenType, kerningType]
+const SETTING_NAMES = ['text', 'style', 'kerning']
+const SETTING_OPTIONAL = ['style', 'kerning']
 
 const makeText = withOptional(
 	makeTypedFn(
-		[point, ...settingTypes(48, 'baseline')],
+		[point, ...settingTypes],
 		pathType,
 		(origin, ...rest) => {
-			const setting = settingOf(rest)
+			const setting = settingOf(rest, TEXT_UNSAID)
 			const glyphs = lineOf(setting)
 			return new TextValue(outlinesOf(glyphs, origin as Vec), glyphs, origin as Vec, setting)
 		},
@@ -2287,7 +2471,7 @@ export class TextBoxValue extends TextValue {
 	protected override readonly verticalAlignUnsaid: VerticalAlign = 'top'
 
 	override [AS_SOURCE](): AST {
-		return callOf('textBox', [toAst(this.outline, null), ...this.written()], this.named())
+		return callOf('textBox', [toAst(this.outline, null), ...this.written()])
 	}
 }
 
@@ -2356,10 +2540,10 @@ function boxLinesOf(outline: Path, setting: Setting): BoxSet | null {
 
 const makeTextBox = withOptional(
 	makeTypedFn(
-		[pathType, ...settingTypes(24, 'top')],
+		[pathType, ...settingTypes],
 		pathType,
 		(outline, ...rest) => {
-			const setting = settingOf(rest)
+			const setting = settingOf(rest, BOX_UNSAID)
 			const set = boxLinesOf(pathOf(outline), setting)
 			const origin: Vec = [0, set?.top ?? 0]
 			return new TextBoxValue(outlinesOf(set?.glyphs ?? null, origin), set?.glyphs ?? null, outline, origin, setting)
@@ -2617,12 +2801,60 @@ const makeTrim = withOptional(
 )
 /** Each open curve closed, by a straight line from where it ends back to where it starts. */
 const makeClose = makeTypedFn([pathType], pathType, path => new PathValue(close(pathOf(path))), ['path'])
+/** Places scattered, which a point cloud is drawn as: one dot of each size here and there. */
+export const POINT_CLOUD_ICON = 'tabler:grain'
+
+/**
+ * A point cloud: as many places as there are, in an order that says nothing of how they are joined,
+ * as a path's would. Each is drawn as a point is, and all of them are of the one row.
+ */
+export const pointCloudType = withTypeMeta(
+	makeTupleType([], point),
+	new RecordAST([
+		['name', lit('PointCloud')],
+		['summary', lit('Point Cloud')],
+		['item', lit('point')],
+		['icon', lit(POINT_CLOUD_ICON)],
+	])
+)
+/** What a hull goes around: a path or a place, or several of either, as a point cloud is. */
+const hulledType = withTypeMeta(
+	makeUnionType([pathType, point, makeTupleType([], pathType), pointCloudType]),
+	// Any of these may be among what it goes around: it is not for one of them to be chosen over another.
+	new RecordAST([['choices', lit(false)]])
+)
+
+const isPlace = (value: unknown): value is Vec =>
+	Array.isArray(value) && value.length === 2 && value.every(part => typeof part === 'number')
+
+/** The paths and the places in what a hull is given, however they are put together. */
+function hulledIn(values: readonly unknown[]): { paths: Path[]; places: Vec[] } {
+	const paths: Path[] = []
+	const places: Vec[] = []
+	const visit = (value: unknown): void => {
+		if (isPlace(value)) places.push(value)
+		else if (Array.isArray(value)) value.forEach(visit)
+		else if (value instanceof PathValue || value instanceof RectValue) paths.push(pathOf(value))
+	}
+	values.forEach(visit)
+	return { paths, places }
+}
+
 const makeConvexHull = makeTypedFn(
 	[],
 	pathType,
-	(...paths) => new PathValue(paths.length === 0 ? empty : convexHull(merge(paths.map(pathOf)))),
+	(...given) => {
+		const { paths, places } = hulledIn(given)
+		// Places are gone around as the corners of a line through them would be.
+		// One place by itself is no line to go around, so it is joined to somewhere on a path, which
+		// is in the hull as it is and leaves it the same.
+		const onPath = paths.flatMap(({ curves }) => curves.flatMap(({ vertices }) => vertices.slice(0, 1).map(({ point }) => point as unknown as Vec)))[0]
+		const joined = places.length === 1 && onPath !== undefined ? [...places, onPath] : places
+		const all = places.length === 0 ? paths : [...paths, polyline(...joined)]
+		return new PathValue(all.length === 0 ? empty : convexHull(merge(all)))
+	},
 	[],
-	pathType,
+	hulledType,
 	'path'
 )
 
@@ -2672,6 +2904,12 @@ export const artboardType = withTypeMeta(
 /** A sketch, before it is defined below: what an artboard holds is one, and a sketch holds artboards. */
 let sketchType: TypeValue | null = null
 const sketchRef = makeLazyType('Sketch', () => sketchType)
+/**
+ * A sketch as an artboard takes one: the same, which anything at all is let into, a number or a
+ * function among what it draws, as a name for what the rest goes by. Only what can be drawn is.
+ */
+let sketchGiven: TypeValue | null = null
+const sketchGivenRef = makeLazyType('Sketch', () => sketchGiven)
 
 /** Whether `fn` makes an artboard, whose argument at 1 is what is on it. */
 export const makesArtboard = (fn: unknown): boolean => fn === makeArtboard
@@ -2682,7 +2920,7 @@ export const ARTBOARD_LAYERS = 1
 const makeArtboard = withDoc(
 	withOptional(
 		makeTypedFn(
-			[rectType, sketchRef, colorOf(ARTBOARD_FILL), withDefault(booleanType, true)],
+			[rectType, sketchGivenRef, colorOf(ARTBOARD_FILL), withDefault(booleanType, true)],
 			artboardType,
 			(area, layers, fill, clip) =>
 				new ArtboardValue(area as RectValue, (layers as unknown[]) ?? [], fill as string, clip as boolean),
@@ -2699,20 +2937,28 @@ const makeArtboard = withDoc(
  * a sketch of its own. A sketch is a vector of these, so what a program draws (`main`), what an
  * artboard holds, and a group are all one type, and go the same way.
  */
-sketchType = withTypeMeta(
-	makeTupleType(
-		[],
-		withTypeMeta(
-			makeUnionType([pathType, styledType, point, lineType, rayType, rectType, artboardType, sketchRef]),
-			// Any of these may be on a sketch: it is not for one of them to be chosen over another.
-			new RecordAST([['choices', lit(false)]])
-		)
-	),
-	new RecordAST([
-		['name', lit('Sketch')],
-		['summary', lit('Sketch')],
-		['icon', lit('ph:tree-view')],
-	])
+const sketchShape = makeTupleType(
+	[],
+	withTypeMeta(
+		makeUnionType([pathType, styledType, point, lineType, rayType, rectType, artboardType, sketchRef]),
+		// Any of these may be on a sketch: it is not for one of them to be chosen over another.
+		new RecordAST([['choices', lit(false)]])
+	)
+)
+const sketchMeta = new RecordAST([
+	['name', lit('Sketch')],
+	['summary', lit('Sketch')],
+	['item', lit('shape')],
+	['icon', lit('ph:tree-view')],
+])
+sketchType = withTypeMeta(sketchShape, sketchMeta)
+const anyVector = makeTupleType([], evaluate(parse('_'), buildPrelude()).value as TypeValue)
+sketchGiven = withTypeMeta(
+	Object.create(sketchShape, {
+		fits: { value: (value: unknown) => Array.isArray(value) },
+		includes: { value: () => [anyVector] },
+	}) as TypeValue,
+	sketchMeta
 )
 
 /**
@@ -2726,7 +2972,7 @@ export const SHOWN_WHOLE: readonly TypeValue[] = [pathType, styledType, artboard
 // What the brushes draw, each of which comes to the same however often it is worked out
 // -----------------------------------------------------------------------------
 
-const placesType = makeTupleType([], point)
+const placesType = pointCloudType
 
 /** Where a Dubins path stops on the way, the way it goes through there, and how tightly it came there if it says. */
 type DubinsStop = readonly [Vec, number, number?]
@@ -2976,6 +3222,56 @@ const makeDubinsChain = makeTypedFn(
 const painted = (path: Path, fill: string): StyledValue =>
 	new StyledValue(new PathValue(path), { ...NO_PAINT, fill })
 
+/** Several paths, each drawn as one is, as the cells of something divided are. */
+const manyPaths = makeTupleType([], pathType)
+/** No more than this many places are divided between or joined, however many are given. */
+const MOST_DIVIDED = 5000
+
+/** What `name` makes of `outline` and `places`, each path of it apart: nothing until it is worked out. */
+const dividedBy = (name: 'voronoi' | 'delaunay', outline: unknown, places: unknown): PathValue[] => {
+	const all = (places as Vec[]).slice(0, MOST_DIVIDED)
+	if (all.length === 0) return []
+	// Places go as a line through them, so that how many there are counts as how much work it is.
+	const made = heavyPath(name, [pathOf(outline), polyline(...all)], empty) as Packed
+	return unpacked(made).map(path => new PathValue(path))
+}
+
+const makeVoronoi = makeTypedFn(
+	[pathType, pointCloudType],
+	manyPaths,
+	(outline, places) => dividedBy('voronoi', outline, places),
+	['outline', 'points']
+)
+const makeDelaunay = makeTypedFn(
+	[pathType, pointCloudType],
+	manyPaths,
+	(outline, places) => dividedBy('delaunay', outline, places),
+	['outline', 'points']
+)
+
+/** No more than this many places are scattered, however many are asked for. */
+const MOST_SCATTERED = 10000
+
+/** No more than this many times are places pushed apart, however many are asked for. */
+const MOST_RELAXED = 100
+
+/** Places inside `path`, as pave scatters them, by what `seed` gives one after another. */
+const makeScatter = withOptional(
+	makeTypedFn(
+	[pathType, countType(20), seedType, countType(0)],
+	placesType,
+	(value, count, seed, relax) => {
+		let i = 0
+		return scatter(pathOf(value), Math.min(count as number, MOST_SCATTERED), {
+			random: () => randomAt(seed, i++),
+			relax: Math.min(relax as number, MOST_RELAXED),
+		}) as unknown as Vec[]
+	},
+	['path', 'count', 'seed', 'relax']
+	),
+	['seed', 'relax']
+)
+
 const makeSpray = withDoc(
 	makeTypedFn(
 		[placesType, seedType, numberOf(5), numberOf(20), numberOf(40), colorType, colorType],
@@ -3015,40 +3311,46 @@ const makeTriangleStrip = withDoc(
 
 withMembers(pathType, {
 	dubinsChain: withDoc(makeDubinsChain, 'The shortest way between each two of `stops`, each a place, the way it is going, and how tightly it can turn on the way to there, or else as tightly as `radius`.', 'Dubins Chain'),
-	bounds: withDoc(makeBounds, 'The area that `path` just fits in.', 'Bounds'),
-	offset: withDoc(makeOffset, 'The outline of `path`, this `distance` out from it, or in, if that is below 0, going around corners by `join`.', 'Offset'),
-	offsetStroke: withDoc(makeOffsetStroke, 'The outline of a line along `path`, this `width`, ending by `cap` and going around corners by `join`.', 'Offset Stroke'),
-	roundCorners: withDoc(makeRoundCorners, 'The same `path`, with its corners rounded by `radius`.', 'Round Corners'),
-	chamfer: withDoc(makeChamfer, 'The same `path`, with its corners cut off `distance` back along each side.', 'Chamfer'),
-	mirror: withDoc(makeMirror, 'The `path`, and what it is across `line`, as one, on the side of `line` its way keeps, or the other side with `flip`.', 'Mirror'),
-	reflect: withDoc(makeReflect, 'What `path` is across `line`.', 'Reflect'),
+	voronoi: withDoc(makeVoronoi, 'The `outline` divided between `points`: a path for each, of what is nearer to it than to any other of them.', 'Voronoi', ['cells', 'tessellation', 'diagram', 'divide']),
+	delaunay: withDoc(makeDelaunay, 'Triangles joining `points`, as near to even as they can be, of those that are inside `outline`: a path for each.', 'Delaunay', ['triangulation', 'triangulate', 'triangles', 'mesh']),
+	scatter: withDoc(makeScatter, 'This many places inside `path`, wherever chance has them, as `seed` has it, then pushed apart `relax` times, for them to be more evenly spaced. Asking for more keeps the ones there were, unless they are pushed apart.', 'Scatter', ['random points', 'point cloud', 'sample', 'sprinkle', 'distribute']),
+	area: withDoc(makeAreaOfPath, 'How much `path` has inside it, whichever way round it goes.', 'Area'),
+	length: withDoc(makeLengthOfPath, 'How long `path` is, along all of it.', 'Length', ['perimeter', 'circumference', 'arc length']),
+	bounds: withDoc(makeBounds, 'The area that `path` just fits in.', 'Bounds', ['bounding box', 'bbox', 'extent']),
+	offset: withDoc(makeOffset, 'The outline of `path`, this `distance` out from it, or in, if that is below 0, going around corners by `join`.', 'Offset', ['inset', 'outset', 'expand', 'contract', 'grow', 'shrink']),
+	offsetStroke: withDoc(makeOffsetStroke, 'The outline of a line along `path`, this `width`, ending by `cap` and going around corners by `join`.', 'Offset Stroke', ['outline stroke', 'expand stroke', 'stroke to path']),
+	roundCorners: withDoc(makeRoundCorners, 'The same `path`, with its corners rounded by `radius`.', 'Round Corners', ['fillet', 'rounded', 'corner radius']),
+	chamfer: withDoc(makeChamfer, 'The same `path`, with its corners cut off `distance` back along each side.', 'Chamfer', ['bevel', 'cut corners']),
+	mirror: withDoc(makeMirror, 'The `path`, and what it is across `line`, as one, on the side of `line` its way keeps, or the other side with `flip`.', 'Mirror', ['symmetry', 'reflect', 'flip']),
+	reflect: withDoc(makeReflect, 'What `path` is across `line`.', 'Reflect', ['flip', 'mirror']),
 	kaleidoscope: withDoc(makeKaleidoscope, 'What of `path` is in the wedge from `angle` in degrees around `center`, reflected back and forth around it between as many mirrors as `count`.', 'Kaleidoscope'),
 	kaleidoscopeTile: withDoc(makeKaleidoscopeTile, 'What of `path` is in `cell`, reflected back and forth across its sides, as far as it takes to cover `area`. A `cell` is a rectangle, or a triangle of 60-60-60, 45-45-90 or 30-60-90 degrees, the only shapes whose reflections fit together.', 'Kaleidoscope Tile'),
-	zigzag: withDoc(makeZigzag, 'The `path`, going from side to side by `amplitude`, once every `wavelength` along it.', 'Zigzag'),
-	wave: withDoc(makeWave, 'The `path`, moved by a wave of this `amplitude` and `wavelength`.', 'Wave'),
-	twirl: withDoc(makeTwirl, 'The `path`, turned around `center` by `angle` in degrees, less so out to `radius`.', 'Twirl'),
-	bulge: withDoc(makeBulge, 'The `path`, pushed out from `center` by `strength`, less so out to `radius`.', 'Bulge'),
-	pixelate: withDoc(makePixelate, 'The `path` as cells of a grid, which is `cell` repeated on all sides. Each `mode` fills different ones: those with their center inside (`center`), those it gets into at all (`overlap`), or those wholly inside (`full`). The outline has `anchors` only where it turns (`corners`), or at every cell along it (`cells`).', 'Pixelate'),
-	dash: withDoc(makeDash, 'The parts of `path` that a line with this `pattern` of dashes and gaps would draw.', 'Dash'),
-	subdivide: withDoc(makeSubdivide, 'The same `path`, with each segment made into `division` of them.', 'Subdivide'),
-	flatten: withDoc(makeFlatten, 'The `path` in straight lines, as close to it as `tolerance`.', 'Flatten'),
-	simplify: withDoc(makeSimplify, 'The `path` with as few points as keep it within `tolerance` of where it was.', 'Simplify'),
-	reverse: withDoc(makeReverse, 'The same `path`, going the other way.', 'Reverse'),
-	trim: withDoc(makeTrim, 'The part of `path` from `start` to `end` of the way along it, by length. On a closed path, from past `end` goes round past its start.', 'Trim'),
+	zigzag: withDoc(makeZigzag, 'The `path`, going from side to side by `amplitude`, once every `wavelength` along it.', 'Zigzag', ['sawtooth']),
+	wave: withDoc(makeWave, 'The `path`, moved by a wave of this `amplitude` and `wavelength`.', 'Wave', ['wiggle', 'ripple', 'sine']),
+	twirl: withDoc(makeTwirl, 'The `path`, turned around `center` by `angle` in degrees, less so out to `radius`.', 'Twirl', ['swirl', 'twist']),
+	bulge: withDoc(makeBulge, 'The `path`, pushed out from `center` by `strength`, less so out to `radius`.', 'Bulge', ['pinch', 'inflate', 'bloat', 'pucker']),
+	pixelate: withDoc(makePixelate, 'The `path` as cells of a grid, which is `cell` repeated on all sides. Each `mode` fills different ones: those with their center inside (`center`), those it gets into at all (`overlap`), or those wholly inside (`full`). The outline has `anchors` only where it turns (`corners`), or at every cell along it (`cells`).', 'Pixelate', ['mosaic', 'rasterize']),
+	dash: withDoc(makeDash, 'The parts of `path` that a line with this `pattern` of dashes and gaps would draw.', 'Dash', ['dashed', 'dotted']),
+	subdivide: withDoc(makeSubdivide, 'The same `path`, with each segment made into `division` of them.', 'Subdivide', ['divide', 'add anchors', 'resample']),
+	flatten: withDoc(makeFlatten, 'The `path` in straight lines, as close to it as `tolerance`.', 'Flatten', ['polygonize', 'straighten']),
+	simplify: withDoc(makeSimplify, 'The `path` with as few points as keep it within `tolerance` of where it was.', 'Simplify', ['reduce', 'decimate', 'smooth']),
+	reverse: withDoc(makeReverse, 'The same `path`, going the other way.', 'Reverse', ['flip direction', 'invert']),
+	trim: withDoc(makeTrim, 'The part of `path` from `start` to `end` of the way along it, by length. On a closed path, from past `end` goes round past its start.', 'Trim', ['trim path', 'cut', 'slice']),
 	close: withDoc(makeClose, 'The same `path`, with each of its curves that is open closed by a straight line from its last point back to its first.', 'Close'),
-	convexHull: withDoc(makeConvexHull, 'The least convex shape that all of them fit in, as a band around them would be.', 'Convex Hull'),
-	shadow: withDoc(makeShadow, 'What `path` passes over, going as far as `by`, as a shadow from a far off light.', 'Shadow'),
+	convexHull: withDoc(makeConvexHull, 'The least convex shape that all of them fit in, as a band around them would be: paths, places, or several of either, as a point cloud is.', 'Convex Hull', ['hull']),
+	shadow: withDoc(makeShadow, 'What `path` passes over, going as far as `by`, as a shadow from a far off light.', 'Shadow', ['extrude', 'sweep']),
 	shadowFrom: withDoc(makeShadowFrom, 'The shadow of `path` from a `light` at a place, reaching `scale` times as far from it.', 'Shadow from a Light'),
 	ray: withDoc(makeRay, 'A line `from` a place `through` another, as far as where it first hits `path`.', 'Ray'),
-	compound: withDoc(makeCompound, 'All of them as one path, side by side, with none of them changed: where they overlap, they go on overlapping.', 'Compound Path'),
-	unite: withDoc(makeUnite, 'What is inside of any of them.', 'Unite'),
-	subtract: withDoc(makeSubtract, 'What is inside of `subject`, and not inside of `tool` or any of `tools`.', 'Subtract'),
-	intersect: withDoc(makeIntersect, 'What is inside of all of them.', 'Intersect'),
-	exclude: withDoc(makeExclude, 'What is inside of one of them, and not where an even number overlap.', 'Exclude'),
-	blend: withDoc(makeBlend, 'What is between `a` and `b`, as far from `a` as `ratio` says.', 'Blend'),
-	blendSteps: withDoc(makeBlendSteps, 'The shapes from `a` to `b`, with as many `steps` evenly between them.', 'Blend Steps'),
-	repeatAlong: withDoc(makeRepeatAlong, 'As many copies of `stamp` as `count` says, each with its middle on `path`, starting `offset` along it, turned the way it goes if `rotate` says.', 'Repeat Along'),
-	d: withDoc(makeD, 'A path from its data, as an SVG path has it.', 'Path Data'),
+	compound: withDoc(makeCompound, 'All of them as one path, side by side, with none of them changed: where they overlap, they go on overlapping.', 'Compound Path', ['combine', 'group']),
+	fuse: withDoc(makeFuse, 'Open paths as one, each going on from where another ends: an end at the end of another becomes one point with it, and what comes back to where it starts is closed. What meets nothing stays as it is.', 'Fuse', ['join', 'connect', 'weld', 'close']),
+	unite: withDoc(makeUnite, 'What is inside of any of them.', 'Unite', ['union', 'merge', 'add', 'or']),
+	subtract: withDoc(makeSubtract, 'What is inside of `subject`, and not inside of `tool` or any of `tools`.', 'Subtract', ['difference', 'minus', 'cut', 'punch']),
+	intersect: withDoc(makeIntersect, 'What is inside of all of them.', 'Intersect', ['intersection', 'and', 'crop']),
+	exclude: withDoc(makeExclude, 'What is inside of one of them, and not where an even number overlap.', 'Exclude', ['xor', 'exclusion', 'symmetric difference']),
+	blend: withDoc(makeBlend, 'What is between `a` and `b`, as far from `a` as `ratio` says.', 'Blend', ['morph', 'interpolate', 'tween']),
+	blendSteps: withDoc(makeBlendSteps, 'The shapes from `a` to `b`, with as many `steps` evenly between them.', 'Blend Steps', ['morph', 'tween']),
+	repeatAlong: withDoc(makeRepeatAlong, 'As many copies of `stamp` as `count` says, each with its middle on `path`, starting `offset` along it, turned the way it goes if `rotate` says.', 'Repeat Along', ['scatter', 'distribute', 'array']),
+	d: withDoc(makeD, 'A path from its data, as an SVG path has it.', 'Path Data', ['svg']),
 	anchors: withDoc(makeAnchors, 'A path through `anchors` in turn, and back to the first if `closed`. Each is a place, or a place with handles, `in` and `out`, that the path curves toward on either side of it.', 'Path by Anchors'),
 	circle: withDoc(makeCircle, 'A circle around `center`, as far out as `radius`.', 'Circle'),
 	circleFromDiameter: withDoc(makeCircleFromDiameter, 'The circle with `a` and `b` at either end of a line through its center.', 'Circle from Diameter'),
@@ -3059,29 +3361,29 @@ withMembers(pathType, {
 		'Circle by Points and a Tangent'
 	),
 	ellipseFromFoci: withDoc(makeEllipseFromFoci, 'An ellipse around `focus1` and `focus2`, going `through` a point, which says how large it is, as an ellipse is where the distances to its foci come to the same.', 'Ellipse from Foci'),
-	ellipse: withDoc(makeEllipse, 'An ellipse around `center`, with a `radius` along each of its axes, turned by `angle`, in degrees.', 'Ellipse'),
-	rect: withDoc(makeRect, 'A rectangle from its `origin`, of this `size`.', 'Rectangle'),
+	ellipse: withDoc(makeEllipse, 'An ellipse around `center`, with a `radius` along each of its axes, turned by `angle`, in degrees.', 'Ellipse', ['oval']),
+	rect: withDoc(makeRect, 'A rectangle from its `origin`, of this `size`.', 'Rectangle', ['box']),
 	square: withDoc(makeSquare, 'A square from its `origin`, with sides of this `size`.', 'Square'),
-	qr: withDoc(makeQr, 'The QR code of `text`, from its `origin`, this `size` across.', 'QR Code'),
-	text: withDoc(makeText, 'The outlines of `text`, set from `origin` on its baseline, at this `size`, in `font`, with `letterSpacing` after each character. `kerning` adds before single characters: where each is in the text, and how much, in thousandths of an em.', 'Text'),
-	textBox: withDoc(makeTextBox, 'The outlines of `text` set inside `outline`, at this `size`, in `font`: its lines break to stay inside, and what there is no room for is left out. `kerning` adds before single characters: where each is in the text, and how much, in thousandths of an em.', 'Text Box'),
-	line: withDoc(makeLine, 'A straight line from `start` to `end`.', 'Line'),
+	qr: withDoc(makeQr, 'The QR code of `text`, from its `origin`, this `size` across.', 'QR Code', ['barcode']),
+	text: withDoc(makeText, 'The outlines of `text`, set from `origin` on its baseline, at this `size`, in `font`, with `letterSpacing` after each character. `kerning` adds before single characters: where each is in the text, and how much, in thousandths of an em.', 'Text', ['type', 'label']),
+	textBox: withDoc(makeTextBox, 'The outlines of `text` set inside `outline`, at this `size`, in `font`: its lines break to stay inside, and what there is no room for is left out. `kerning` adds before single characters: where each is in the text, and how much, in thousandths of an em.', 'Text Box', ['area type', 'paragraph']),
+	line: withDoc(makeLine, 'A straight line from `start` to `end`.', 'Line', ['segment']),
 	polyline: withDoc(makePolyline, 'Straight lines through each of the points, in turn.', 'Polyline'),
 	polygon: withDoc(makePolygon, 'Straight lines through each of the points, and back.', 'Polygon'),
-	ngon: withDoc(makeNgon, 'A regular polygon around `center`, with as many sides as `sides`, and its first vertex toward `angle`, in degrees.', 'Regular Polygon'),
+	ngon: withDoc(makeNgon, 'A regular polygon around `center`, with as many sides as `sides`, and its first vertex toward `angle`, in degrees.', 'Regular Polygon', ['ngon', 'hexagon', 'pentagon', 'triangle']),
 	star: withDoc(makeStar, 'A star around `center`, of as many `points`, going between `outerRadius` and `innerRadius`, with its first point toward `angle`, in degrees.', 'Star'),
 	grid: withDoc(makeGrid, 'A rectangle from its `origin`, of this `size`, with the lines that divide it into this many `columns` and `rows`.', 'Grid'),
-	roundRect: withDoc(makeRoundRect, 'A rectangle from its `origin`, of this `size`, with corners rounded by `radius`.', 'Rounded Rectangle'),
-	capsule: withDoc(makeCapsule, 'What is within `radius` of the line from `start` to `end`: a line with round ends.', 'Capsule'),
-	superellipse: withDoc(makeSuperellipse, 'Between shapes around `center`, by `shape`: 0 is a diamond, 1 an ellipse, 2 a squircle, and more comes toward a rectangle. Less than 0 has its sides drawn in.', 'Superellipse'),
+	roundRect: withDoc(makeRoundRect, 'A rectangle from its `origin`, of this `size`, with corners rounded by `radius`.', 'Rounded Rectangle', ['round rect', 'rounded box']),
+	capsule: withDoc(makeCapsule, 'What is within `radius` of the line from `start` to `end`: a line with round ends.', 'Capsule', ['pill', 'stadium']),
+	superellipse: withDoc(makeSuperellipse, 'Between shapes around `center`, by `shape`: 0 is a diamond, 1 an ellipse, 2 a squircle, and more comes toward a rectangle. Less than 0 has its sides drawn in.', 'Superellipse', ['squircle', 'diamond']),
 	arc: withDoc(makeArc, 'Part of a circle around `center`, from the angle `start` to `end`, in degrees.', 'Arc'),
 	arcThrough: withDoc(makeArcThrough, 'The arc from `start` to `end` that goes through `through`, or a line, for the three in a line.', 'Arc through Points'),
-	fan: withDoc(makeFan, 'What is between `innerRadius` and `outerRadius` around `center`, from the angle `start` to `end`, in degrees.', 'Fan'),
+	fan: withDoc(makeFan, 'What is between `innerRadius` and `outerRadius` around `center`, from the angle `start` to `end`, in degrees.', 'Fan', ['sector', 'wedge', 'pie', 'annulus', 'donut']),
 	spiral: withDoc(makeSpiral, 'A line going around `center` as many `turns`, from `startRadius` out to `endRadius`.', 'Spiral'),
-	clothoid: withDoc(makeClothoid, 'A line from `start`, going at `angle` in degrees, that bends steadily more along its `length`, from `startCurvature` to `endCurvature`. One over a curvature is the radius of the bend.', 'Clothoid'),
-	cubic: withDoc(makeCubic, 'A curve from `start` to `end`, drawn toward `control1` and `control2`.', 'Cubic Curve'),
+	clothoid: withDoc(makeClothoid, 'A line from `start`, going at `angle` in degrees, that bends steadily more along its `length`, from `startCurvature` to `endCurvature`. One over a curvature is the radius of the bend.', 'Clothoid', ['euler spiral', 'cornu']),
+	cubic: withDoc(makeCubic, 'A curve from `start` to `end`, drawn toward `control1` and `control2`.', 'Cubic Curve', ['bezier']),
 	transform: withDoc(makeTransformed, 'The same `path`, moved, turned and scaled `by` a matrix.', 'Transform'),
-	replicate: withDoc(makeReplicate, 'Copies of `path`, with the matrix `by` applied each number of times `from` this `to` this. 0 is the `path` itself, and below 0 goes the other way.', 'Replicate'),
+	replicate: withDoc(makeReplicate, 'Copies of `path`, with the matrix `by` applied each number of times `from` this `to` this. 0 is the `path` itself, and below 0 goes the other way.', 'Replicate', ['repeat', 'array', 'duplicate', 'copies']),
 })
 
 /** What an argument would have to be, `route` going down through calls to it. */
@@ -3160,9 +3462,10 @@ export interface Handle {
 	readonly name?: string
 	/**
 	 * What it is the place of, for something else to refer to: the argument at this
-	 * index, or the whole of what is taken hold of. Otherwise it is only a place.
+	 * index, or one of what that is made of, as `0/1` is the second of the first, or the whole of
+	 * what is taken hold of. Otherwise it is only a place.
 	 */
-	readonly place?: number | 'self'
+	readonly place?: ArgumentPlace | 'self'
 	/** How it is worked out, if it is not the place of anything. */
 	readonly code?: PlaceCode
 	/** What it changes is much smaller than where it is on a canvas, as a scale is. */
@@ -3251,6 +3554,11 @@ export interface HandleMeaning {
 	/** What has to change for it to be `value`, having been let go of at `to`. */
 	set(value: number, to: Vec, how?: HandleDrag): readonly Change[]
 }
+
+/** An argument that is a place, by its index, or a place that is one of what an argument is made of, by both. */
+export type ArgumentPlace = number | `${number}/${number}`
+/** Whether `place` is of an argument, or of something in one, which is written there to be referred to. */
+export const isArgumentPlace = (place: Handle['place']): place is ArgumentPlace => place !== undefined && place !== 'self'
 
 /** All that can be done to a call on a canvas. */
 export interface Grip {
@@ -5117,6 +5425,46 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 		},
 	],
 	[
+		// Each place it takes, and where it takes it to, with which goes to which shown between them.
+		// Moved, it is where they go to that moves, and what they are taken from stays.
+		makeFromPoints,
+		args => {
+			const taken = takenOf(args)
+			const around = (places: readonly Vec[]) => polyline(...places, ...(places.length > 2 ? [places[0]!] : []))
+			// The others of its kind, which it can line up with, where there are any.
+			const lined = (of: 0 | 1, i: number) => (taken.length > 1 ? { linesUpWith: taken[(i + 1) % taken.length]!.pair[of] } : {})
+			return {
+				handles: taken.flatMap(({ arg, pair: [from, to] }, i): Handle[] => [
+					{
+						kind: 'point',
+						crosshair: true,
+						name: `from ${'abc'[arg]}`,
+						at: from,
+						place: `${arg}/0`,
+						...lined(0, i),
+						to: at => [change(arg, [at, to])],
+					},
+					// Where it goes is what is taken hold of there, where both are at first.
+					{
+						kind: 'point',
+						name: `to ${'abc'[arg]}`,
+						at: to,
+						place: `${arg}/1`,
+						...lined(1, i),
+						to: at => [change(arg, [from, at])],
+					},
+				]),
+				guides: [
+					// From each to where it goes, with a head to say which way.
+					...taken.flatMap(({ pair: [from, to] }) => [line(from, to), ...headBetween(from, to)]),
+					// Two are a line between them, and three go round, as what the matrix takes to what.
+					...(taken.length > 1 ? [around(taken.map(({ pair }) => pair[0])), around(taken.map(({ pair }) => pair[1]))] : []),
+				],
+				move: delta => taken.map(({ arg, pair: [from, to] }) => change(arg, [from, add(to, delta)])),
+			}
+		},
+	],
+	[
 		makeRotation,
 		([angle]) => {
 			const turned = angle as number
@@ -5171,7 +5519,7 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 	],
 	[
 		makeTransformed,
-		([, matrix], inner) => {
+		([, matrix], inner, _proportional, free) => {
 			const shape = inner(0)
 			// Not written yet, it does nothing, and there is nothing of it to take hold of.
 			if (matrix === undefined) return shape ?? { handles: [], guides: [] }
@@ -5179,8 +5527,8 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 			const own = inner(1) ?? matrixGrip(m, 1)
 			const [a, b, c, d] = m
 			const det = a * d - b * c
-			// What is moved is the matrix if that can say so. If not, the shape inside,
-			// by as much as that comes to where the matrix has it.
+			// What is moved is the matrix if that can say so. If not, as where it is pinned, the shape
+			// inside, by as much as that comes to where the matrix has it.
 			const inside = (delta: Vec): readonly Change[] =>
 				det === 0 || shape?.move === undefined
 					? []
@@ -5188,10 +5536,29 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 							(d * delta[0] - c * delta[1]) / det,
 							(a * delta[1] - b * delta[0]) / det,
 						])
+			// The places on the shape inside, where the matrix has them, to line something up with: its
+			// corners and its middle, as a rect has. Only where they are, as there is no writing the
+			// matrix applied to a place, for something to refer to.
+			const through = (at: Vec): Vec => [a * at[0] + c * at[1] + m[4], b * at[0] + d * at[1] + m[5]]
+			const places = [
+				...(shape?.handles ?? []).flatMap(({ at, name, place, kind }) =>
+					at === undefined || kind === 'button' || (name === undefined && place === undefined) ? [] : [{ at: through(at), name: name ?? '' }]
+				),
+				...(shape?.snaps?.points ?? []).map(({ at, name }) => ({ at: through(at), name })),
+			]
+			const lines = (shape?.snaps?.lines ?? []).map(({ from, to, name, endless }) => ({
+				from: through(from),
+				to: through(to),
+				name,
+				...(endless === undefined ? {} : { endless }),
+			}))
 			return {
 				handles: own.handles,
 				guides: own.guides,
-				move: own.move ?? inside,
+				...(places.length + lines.length === 0 ? {} : { snaps: { points: places, lines } }),
+				// Where the matrix is, for a place of it to be referred to, where it has any that are.
+				...(own.within !== undefined && own.handles.some(({ place }) => isArgumentPlace(place)) ? { within: own.within } : {}),
+				move: own.move === undefined || !free(1) ? inside : own.move,
 			}
 		},
 	],
@@ -5308,7 +5675,7 @@ const typedGrip = (setting: Setting, origin: Vec, glyphs: Glyphs | null): TextGr
 
 // A box of text is taken by its outline, which is shown, as the text is all that is drawn of it.
 makers.set(makeTextBox, ([outline, ...rest], inner) => {
-	const setting = settingOf(rest)
+	const setting = settingOf(rest, BOX_UNSAID)
 	const set = boxLinesOf(pathOf(outline), setting)
 	return {
 		...(inner(0) ?? NO_GRIP),
@@ -5321,7 +5688,9 @@ makers.set(makeTextBox, ([outline, ...rest], inner) => {
 // its capitals reach, and what is between its characters from the end of the line.
 makers.set(makeText, ([origin, ...rest]) => {
 	const at = origin as Vec
-	const setting = settingOf(rest)
+	const setting = settingOf(rest, TEXT_UNSAID)
+	// Its style with one part of it said differently, the rest of what is said being as it is.
+	const styled = (part: Readonly<Record<string, unknown>>): Change => change(2, { ...styleGiven(rest[1]), ...part })
 	const { size: fontSize, letterSpacing } = setting
 	const move = (delta: Vec): Change[] => [change(0, add(at, delta))]
 	const taken: Handle = { kind: 'translate', name: 'origin', place: 0, at, to: to => [change(0, to)] }
@@ -5362,8 +5731,6 @@ makers.set(makeText, ([origin, ...rest]) => {
 	return {
 		marks: [
 			...pointMarks([0], at, 'below'),
-			{ route: [2], at: pulled.at, side: 'left' },
-			...(letterSpacing === 0 ? [] : [{ route: [4], at: spaced, side: share === 0 ? ('left' as const) : ('right' as const) }]),
 		],
 		handles: [
 			taken,
@@ -5373,7 +5740,7 @@ makers.set(makeText, ([origin, ...rest]) => {
 				at: pulled.at,
 				angle: pulled.rise > 0 ? -90 : 90,
 				// The capitals reach to where it is pulled, whatever size that makes of it.
-				to: to => (Math.abs(pulled.rise) > 1e-6 ? [change(2, Math.max(0, (at[1] - to[1]) / pulled.rise))] : []),
+				to: to => (Math.abs(pulled.rise) > 1e-6 ? [styled({ size: Math.max(0, (at[1] - to[1]) / pulled.rise) })] : []),
 			},
 			{
 				kind: 'arrow',
@@ -5382,7 +5749,7 @@ makers.set(makeText, ([origin, ...rest]) => {
 				angle: share === 0 ? 180 : 0,
 				fine: true,
 				// A line that ends where it is set from goes on to the left for what is added.
-				to: to => (gaps === 0 ? [] : [change(4, letterSpacing + (share === 0 ? spaced[0] - to[0] : (to[0] - spaced[0]) / share) / gaps)]),
+				to: to => (gaps === 0 ? [] : [styled({ letterSpacing: letterSpacing + (share === 0 ? spaced[0] - to[0] : (to[0] - spaced[0]) / share) / gaps })]),
 			},
 		],
 		// The baseline, and how far the line goes along it.
@@ -5502,6 +5869,21 @@ const pointHandle = (arg: number, at: Vec): Handle => ({
 const LINE_REACH = 20000
 /** How long the head is that says which way `lerp` goes, at most. */
 const LERP_HEAD = 12
+/**
+ * A head halfway from `a` to `b`, clear of the handles at either end, for which way it goes to be
+ * seen, as small as it has to be to fit. Nothing, where they are one place.
+ */
+function headBetween(a: Vec, b: Vec): Path[] {
+	const along = sub(b, a)
+	const length = Math.hypot(along[0], along[1])
+	if (length === 0) return []
+	const angle = degrees(along)
+	const head = Math.min(LERP_HEAD, length / 4)
+	const middle: Vec = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+	const tip = add(middle, toward(angle, head / 2))
+	const back = (turn: number): Vec => add(tip, toward(angle + 180 + turn, head))
+	return [polyline(back(-30), tip, back(30))]
+}
 /** A line, as far as it can be seen, and which side of it a mirror keeps. */
 export const lineGuide = (through: Vec, direction: Vec): Path => {
 	const [x, y] = direction
@@ -5523,17 +5905,11 @@ makers.set(makeLerp, ([from, to, ratio]) => {
 	const length = along[0] * along[0] + along[1] * along[1]
 	const angle = (Math.atan2(along[1], along[0]) * 180) / Math.PI
 	const at: Vec = [a[0] + along[0] * t, a[1] + along[1] * t]
-	// A head halfway, clear of the handles at either end, for which way it goes from `a` to `b` to
-	// be seen, as small as it has to be to fit.
-	const head = Math.min(LERP_HEAD, Math.sqrt(length) / 4)
-	const middle: Vec = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
-	const tip = add(middle, toward(angle, head / 2))
-	const back = (turn: number): Vec => add(tip, toward(angle + 180 + turn, head))
 	return {
 		guides: [
 			// As far as it is, if that is past either of them.
 			line(t < 0 ? at : a, t > 1 ? at : b),
-			...(length === 0 ? [] : [polyline(back(-30), tip, back(30))]),
+			...headBetween(a, b),
 		],
 		handles: [
 			{
@@ -5558,9 +5934,11 @@ makers.set(makeLerp, ([from, to, ratio]) => {
 })
 // Where it has got to is what says how far, and it goes along with where it is from.
 // Either end takes the other along, as far apart as they are, and with OPT, the far one says how far.
-makers.set(makePointOffset, ([from, by]) => {
+// Where it is from being pinned, it stays, and how far is all that there is to say.
+makers.set(makePointOffset, ([from, by], _inner, _proportional, free) => {
 	const [at, moved] = [from as Vec, by as Vec]
 	const tip = add(at, moved)
+	const stays = !free(0) && free(1)
 	return {
 		guides: [line(at, tip)],
 		handles: [
@@ -5571,10 +5949,10 @@ makers.set(makePointOffset, ([from, by]) => {
 				place: 'self',
 				at: tip,
 				linesUpWith: at,
-				to: (to, _, how) => (how?.symmetric ? [change(1, sub(to, at))] : [change(0, sub(to, moved))]),
+				to: (to, _, how) => (how?.symmetric || stays ? [change(1, sub(to, at))] : [change(0, sub(to, moved))]),
 			},
 		],
-		move: delta => [change(0, add(at, delta))],
+		move: delta => (stays ? [change(1, add(moved, delta))] : [change(0, add(at, delta))]),
 	}
 })
 makers.set(makeLineFromPoints, ([from, to]) => {
@@ -5978,10 +6356,11 @@ makers.set(makeReplicate, ([path, by], inner) => {
 
 // What is combined shows all that goes into it, and moves as one.
 const isAPath = (arg: unknown): boolean => arg instanceof PathValue || arg instanceof StyledValue
-for (const fn of [makeCompound, makeUnite, makeSubtract, makeIntersect, makeExclude, makeBlendSteps, makeConvexHull, makeRepeatAlong]) {
+for (const fn of [makeCompound, makeFuse, makeUnite, makeSubtract, makeIntersect, makeExclude, makeBlendSteps, makeConvexHull, makeRepeatAlong]) {
 	makers.set(fn, (args, inner) => {
 		const paths = args.filter(isAPath)
-		const shapes = paths.map((_, i) => inner(i))
+		// Each by where it is among all that is given, as a place among them is no path.
+		const shapes = args.flatMap((arg, i) => (isAPath(arg) ? [inner(i)] : []))
 		return {
 			guides: [],
 			handles: [],
@@ -6102,7 +6481,7 @@ const alongAxes = (args: readonly unknown[], angle: number): BoxAnswer => {
 }
 const NOT_BY_A_BOX = (): null => null
 
-type Asked = (args: readonly unknown[], inner: (arg: number) => Grip | null) => BoxAnswer | null
+type Asked = (args: readonly unknown[], inner: (arg: number) => Grip | null, free?: (arg: number) => boolean) => BoxAnswer | null
 
 /** How what is made of `answers` goes, being only what they are and `own` besides. */
 const answeredTogether = (
@@ -6260,7 +6639,7 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 	[makeRay, inProportion(makeRay, { places: [1, 2] })],
 	...[makeSubdivide, makeFlatten, makeSimplify, makeReverse, makeClose, makeTrim].map(fn => [fn, asItsPaths([0])] as const),
 	...[makeBlend, makeBlendSteps].map(fn => [fn, asItsPaths([0, 1])] as const),
-	...[makeCompound, makeUnite, makeSubtract, makeIntersect, makeExclude, makeConvexHull].map(fn => [fn, asItsPaths()] as const),
+	...[makeCompound, makeFuse, makeUnite, makeSubtract, makeIntersect, makeExclude, makeConvexHull].map(fn => [fn, asItsPaths()] as const),
 	[makeBounds, (_, inner) => answeredTogether([inner(0)?.box], { keepsAxes: false, turns: false })],
 	[
 		makeRepeatAlong,
@@ -6276,10 +6655,10 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 	[
 		// One scale from a place is one scale from where that place is inside, whatever the matrix is.
 		makeTransformed,
-		([, matrix], inner) => {
-			// What the matrix says of itself comes first, as that is what this call is about.
+		([, matrix], inner, free) => {
+			// What the matrix says of itself comes first, as that is what this call is about, unless it is pinned.
 			const own = inner(1)?.box
-			if (own !== undefined) return own
+			if (own !== undefined && (free?.(1) ?? true)) return own
 			const within = inner(0)?.box
 			const undo = matrix === undefined ? null : (Mat2d.invert(matrix as Mat) as unknown as Mat | null)
 			if (within === undefined || undo === null) return null
@@ -6465,6 +6844,21 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 			},
 		}),
 	],
+	// Scaled or turned from a place, it is where its places go to that are, and so all that it is applied to.
+	// Two of them cannot say more one way than the other, and one cannot say either, being only moved.
+	[
+		makeFromPoints,
+		args => {
+			const taken = takenOf(args)
+			if (taken.length < 2) return null
+			const even = taken.length < 3
+			return {
+				even,
+				scaled: (x, y, about) => taken.map(({ arg, pair: [from, to] }) => change(arg, [from, scaledPlace(to, x, even ? x : y, about)])),
+				turned: (degrees, about) => taken.map(({ arg, pair: [from, to] }) => change(arg, [from, turnedPlace(to, degrees, about)])),
+			}
+		},
+	],
 	// Copies go by a matrix that says how far, which would have to say it differently.
 	[makeReplicate, NOT_BY_A_BOX],
 ])
@@ -6485,7 +6879,7 @@ export const gripOf = (
 	// A type called is its constructor, and is held as that is
 	const called = isTypeValue(fn) ? (constructorOf(fn) ?? fn) : fn
 	const grip = makers.get(called)?.(args, once, proportional, free) ?? null
-	const box = grip === null ? null : (BOX_ANSWERS.get(called)?.(args, once) ?? null)
+	const box = grip === null ? null : (BOX_ANSWERS.get(called)?.(args, once, free) ?? null)
 	return box === null ? grip : { ...grip!, box }
 }
 
@@ -6660,12 +7054,17 @@ const BINDINGS: Readonly<Record<string, unknown>> = {
 	angle: angleType,
 	range: rangeType,
 	color: colorType,
+	Width: widthType,
+	StrokeWidth: strokeWidthType,
 	style: makeStyled,
+	Paint: paintType,
+	TextStyle: textStyleType,
 	spray: makeSpray,
 	triangleStrip: makeTriangleStrip,
 	solid: makeSolid,
 	artboard: makeArtboard,
 	Sketch: sketchType,
+	PointCloud: pointCloudType,
 	graphPaper: makeGraphPaper,
 	axes: makeAxes,
 	vec2,
@@ -6678,6 +7077,7 @@ const BINDINGS: Readonly<Record<string, unknown>> = {
 /** What is said of a name, for people to read, as what it is written at and not what it comes to. */
 const ABOUT: Readonly<Record<string, { readonly label: string; readonly doc: string }>> = {
 	point: { label: 'Point', doc: 'A place on the canvas, for other things to go by.' },
+	PointCloud: { label: 'Point Cloud', doc: 'Places on the canvas, as many as there are, that no line goes through: `[...point]`.' },
 	vec2: { label: 'Vector', doc: 'Two numbers, X and Y, which say nothing more of what they are.' },
 	size: { label: 'Size', doc: 'How wide and how tall something is, which is nowhere on the canvas by itself.' },
 	mat2d: {

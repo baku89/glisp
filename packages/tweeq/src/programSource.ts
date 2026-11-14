@@ -5,7 +5,7 @@
 
 import { type AST, type Env, lex, LetAST, nameOf, parse, print, unnamed, writtenName } from '@glisp/lang'
 
-import { layersVectorOf, viewOf, type Slot } from './structure'
+import { layersVectorOf, slotCalled, viewOf, type Slot } from './structure'
 
 /** How far in the line that `ast` starts on is, where it was written. */
 function indentWritten({ source }: AST): number | null {
@@ -112,7 +112,7 @@ export function writtenAt(program: LetAST, env: Env, row: string): Written | nul
 	let at = env
 	let written: Written | null = null
 	for (const key of row.split('/')) {
-		const slot: Slot | undefined = viewOf(node, at).slots.find(other => other.key === key)
+		const slot: Slot | undefined = slotCalled(viewOf(node, at), key)
 		if (slot === undefined) return written
 		written = writtenOf(slot) ?? written
 		node = slot.ast

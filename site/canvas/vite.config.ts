@@ -29,7 +29,7 @@ const manifest = {
 	description: 'A vector drawing app, whose drawing is a program',
 	display: 'standalone',
 	display_override: ['window-controls-overlay', 'standalone'],
-	theme_color: '#1473e6',
+	theme_color: '#ffffff',
 	background_color: '#ffffff',
 	icons: [
 		{ src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },

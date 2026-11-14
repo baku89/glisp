@@ -12,6 +12,7 @@
 
 import { isHidden, isPinned, lit } from './build.js'
 import { desugar } from './desugar.js'
+import { childrenOf } from './naming.js'
 import { callParameters } from './infer.js'
 import {
 	enterNode,
@@ -37,6 +38,7 @@ import {
 	type Diagnostic,
 	type Env,
 	type Frame,
+	FnAST,
 	LetAST,
 	type LitAST,
 	MetaAST,
@@ -86,6 +88,16 @@ export interface SolveOptions {
 	 * rest of what it does not to move it.
 	 */
 	readonly held?: ReadonlySet<AST>
+	/**
+	 * Functions a host has gone into, by a call to each: what is written in their bodies can be
+	 * changed, for every call to them. Otherwise it stays, as other calls share it.
+	 */
+	readonly open?: ReadonlySet<FnAST>
+	/**
+	 * Where `node` is in a root, for one in the body of a function, which is somewhere only by
+	 * way of a call: the node there now, and what it sees.
+	 */
+	readonly at?: (root: AST) => { readonly node: AST; readonly env: Env } | null
 }
 
 /**
@@ -96,10 +108,16 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 	const held = options.held ?? new Set<AST>()
 	const locks = new Map<AST, AST>()
 	const places = placesIn(root, env, locks)
-	const nodeEnv = places.get(node)
+	const nodeEnv = places.has(node) ? places.get(node) : options.at?.(root)?.env
 	if (nodeEnv === undefined) {
 		return failure(node, env, 'not a node that can be edited')
 	}
+	const opened = new Set<AST>()
+	const open = (ast: AST): void => {
+		opened.add(ast)
+		childrenOf(ast).forEach(open)
+	}
+	for (const fn of options.open ?? []) if (fn.body !== null) open(fn.body)
 	// What is in something locked is locked too, as a path into it is.
 	const lockedBy = locks.get(node)
 	if (lockedBy !== undefined) return failure(lockedBy, env, 'locked')
@@ -154,7 +172,7 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 
 		switch (ast.kind) {
 			case 'lit':
-				if (probe !== null ? ast !== probe : !places.has(ast)) {
+				if (probe !== null ? ast !== probe : !places.has(ast) && !opened.has(ast)) {
 					return stop(ast, at, 'part of a function, which other calls share')
 				}
 				return typeof ast.value === typeof wanted
@@ -353,8 +371,11 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 	const attempt = (edits: Edits): AST | null => {
 		const rebuilt = new Map<AST, AST>()
 		const next = withEdits(root, edits, rebuilt)
-		const after = placesIn(next, env).get(rebuilt.get(node) ?? node)
-		const got = evaluate(rebuilt.get(node) ?? node, after ?? nodeEnv).value
+		const now = rebuilt.get(node) ?? node
+		const after = placesIn(next, env)
+		// What is in a function is where the host says it is, in what it sees there now.
+		const there = after.has(now) ? null : options.at?.(next)
+		const got = there ? evaluate(there.node, there.env).value : evaluate(now, after.get(now) ?? nodeEnv).value
 		return same(got, value) ? next : null
 	}
 	const ast = attempt(withoutNoise(edits)) ?? attempt(edits)
@@ -383,7 +404,7 @@ function failure(ast: AST, env: Env, message: string): Solved {
 }
 
 /** What a closure's body sees when called with these arguments as written. */
-function bodyEnv(closure: GlispClosure, call: CallAST, callEnv: Env): Env {
+export function bodyEnv(closure: GlispClosure, call: CallAST, callEnv: Env): Env {
 	const bindings = new Map<string, { ast: AST; env: Env }>()
 	closure.ast.params.forEach((param, i) => {
 		const arg = call.kwargs?.get(param.name) ?? call.args[i]
@@ -588,6 +609,10 @@ function withEdits(ast: AST, edits: Edits, rebuilt: Map<AST, AST>): AST {
 			case 'access': {
 				const target = go(node.target)
 				return target === node.target ? node : new AccessAST(target, node.key)
+			}
+			case 'fn': {
+				const body = node.body === null ? null : go(node.body)
+				return body === node.body ? node : new FnAST(node.generics, node.params, node.returnType, body)
 			}
 			default:
 				return node

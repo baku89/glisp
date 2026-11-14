@@ -10,6 +10,7 @@ import {
 	type Env,
 	evaluate,
 	enterNode,
+	type FnAST,
 	freeRefs,
 	infer,
 	LetAST,
@@ -20,18 +21,24 @@ import {
 	print,
 	readByName,
 	mergeBindingIn,
+	promoted,
 	solve,
 	SymAST,
+	toAst,
 	typeFits,
 	UNSET,
 	unwrapLazy,
 	isPinned,
+	withoutParameter,
+	withParameter,
+	withParameterRenamed,
 } from '@glisp/lang'
 
 import { iconOf, iconOfType } from './icons'
 import { reach, withParent } from './rowsClipboard'
 import {
 	aboutType,
+	BODY,
 	elementOptionsOf,
 	isExpression,
 	layersOf,
@@ -40,6 +47,7 @@ import {
 	numberOptionsAt,
 	nameOfType,
 	type NumberOptions,
+	parameterAt,
 	problemOf,
 	referenceAt,
 	referenceTargetOf,
@@ -673,4 +681,75 @@ export function withBindingsMerged(
 		if (next === null) return { ast: null, problem: 'they are not where they were' }
 	}
 	return { ast: next, problem: null }
+}
+
+/** The function that the row at `path` is, or is a call to by name, with the names on the way to it. */
+function functionAt(root: AST, env: Env, path: string): FnAST | null {
+	const slot = slotAt(root, env, { path, element: null })
+	if (slot === undefined) return null
+	const node = bare(slot.ast)
+	if (node.kind === 'fn') return node
+	if (node.kind !== 'call') return null
+	const head = bare(node.head)
+	const target = head.kind === 'sym' ? lookupBareName(head.name, enterNode(node, slot.env)) : null
+	const fn = target === null ? null : bare(target.ast)
+	return fn?.kind === 'fn' ? fn : null
+}
+
+/** A name near `stem` that `made` can use, with what it makes of it. */
+function firstNamed<T>(stem: string, made: (name: string) => T | null): { ast: T; name: string } | null {
+	for (let n = 1; n <= 32; n++) {
+		const name = n === 1 ? stem : `${stem}${n}`
+		const ast = made(name)
+		if (ast !== null) return { ast, name }
+	}
+	return null
+}
+
+/**
+ * `root` with what is written at `path`, somewhere in the body of a function, promoted to a
+ * parameter of it: the body refers to the parameter there, and each call gives what was written.
+ * It is called what the row is. Null if it is not in a body, or cannot be given from outside:
+ * see `promoted` in `@glisp/lang`.
+ */
+export function promotedAt(root: AST, env: Env, path: string): { ast: AST; name: string } | null {
+	const keys = path.split('/')
+	const at = keys.lastIndexOf(BODY)
+	if (at <= 0 || at === keys.length - 1) return null
+	const fn = functionAt(root, env, keys.slice(0, at).join('/'))
+	const slot = slotAt(root, env, { path, element: null })
+	if (fn === null || slot === undefined) return null
+	// What its place wants is what it is, where that has a name: a size, rather than two numbers.
+	const expected = slot.expected === null ? undefined : toAst(slot.expected, slot.env)
+	return firstNamed(nameFor(root, env, [{ path, element: null }]), name => promoted(root, env, fn, slot.ast, name, expected))
+}
+
+/** `root` with one more parameter for the function at `path`, a number that each call gives as 0. */
+export function parameterAddedAt(root: AST, env: Env, path: string): { ast: AST; name: string } | null {
+	const slot = slotAt(root, env, { path, element: null })
+	const fn = slot === undefined ? null : bare(slot.ast)
+	if (fn?.kind !== 'fn' || fn.body === null) return null
+	return firstNamed('value', name => withParameter(root, env, fn, name, new SymAST('number'), lit(0)))
+}
+
+/** The function and which of its parameters the row at `path` is, if it is one. */
+function parameterOf(root: AST, env: Env, path: string): { fn: FnAST; index: number } | null {
+	const keys = path.split('/')
+	const index = parameterAt(keys.at(-1) ?? '')
+	if (index === null || keys.length < 2) return null
+	const slot = slotAt(root, env, { path: keys.slice(0, -1).join('/'), element: null })
+	const fn = slot === undefined ? null : bare(slot.ast)
+	return fn?.kind === 'fn' ? { fn, index } : null
+}
+
+/** `root` without the parameter that the row at `path` is, which no call gives any more. Null if the body refers to it. */
+export function parameterRemovedAt(root: AST, env: Env, path: string): AST | null {
+	const found = parameterOf(root, env, path)
+	return found === null ? null : withoutParameter(root, env, found.fn, found.index)
+}
+
+/** `root` with the parameter that the row at `path` is called `name`, in the body and in each call. Null if it is not one, or cannot be called that. */
+export function parameterRenamedAt(root: AST, env: Env, path: string, name: string): AST | null {
+	const found = parameterOf(root, env, path)
+	return found === null ? null : withParameterRenamed(root, env, found.fn, found.index, name)
 }
