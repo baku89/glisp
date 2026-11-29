@@ -18,6 +18,8 @@ export interface Guides {
 	readonly lines?: ReadonlyArray<readonly [Vec, Vec]>
 	/** What can be taken hold of, pointing the way it pulls, in degrees. */
 	readonly arrows?: ReadonlyArray<{ readonly at: Vec; readonly angle: number }>
+	/** Circles that what is drawn goes by, each around a place and as far out as it says. */
+	readonly circles?: ReadonlyArray<{ readonly center: Vec; readonly radius: number }>
 }
 
 export interface Brush<S = any> {
@@ -27,6 +29,8 @@ export interface Brush<S = any> {
 	readonly oneStroke?: boolean
 	/** What it drew is left selected, as there is more to do to it than can be seen otherwise. */
 	readonly selectedAfter?: boolean
+	/** Whether that is all of it, as a press can say by where it was, with nothing told to it. */
+	done?(state: S): boolean
 	/** How what it draws takes the paint in hand: as a line, or by the colors it is given. */
 	readonly painted: 'line' | 'itself'
 	start(seed: number): S
@@ -328,6 +332,91 @@ export const dubinsChain: Brush<DubinsState> = {
 }
 
 // -----------------------------------------------------------------------------
+// Belt: a rope around circles, each put down by its center and pulled out to its size
+// -----------------------------------------------------------------------------
+
+interface BeltCircle {
+	readonly at: Vec
+	readonly radius: number
+	/** Where it was pulled out to, which is the side of it that the rope goes by. */
+	readonly pulled: Vec | null
+}
+
+interface BeltState {
+	readonly circles: readonly BeltCircle[]
+	/** The last of them is still being pulled out. */
+	readonly pulling: boolean
+	/** Where the pointer is, which the rope goes on to until the next is put down. */
+	readonly at: Vec | null
+	/** It was pressed where it began, and so goes on around to there. */
+	readonly closed: boolean
+	/** How far on screen one on the canvas is, as of the last press. */
+	readonly zoom: number
+}
+
+/** How far a press goes on screen, before it is more than a click, which is a corner. */
+const BELT_PULLED_FROM = 4
+/** How near on screen a press has to be to where it began, to come back to there. */
+const BELT_REACH = 8
+
+/**
+ * Whether a rope going along `from` to `to` goes clockwise around a circle, as the canvas goes
+ * down, for it to go by the side of the circle that `pulled` is on.
+ */
+const clockwiseBy = (from: Vec, to: Vec, at: Vec, pulled: Vec): boolean =>
+	(to[0] - from[0]) * (pulled[1] - at[1]) - (to[1] - from[1]) * (pulled[0] - at[0]) < 0
+
+/**
+ * The circles as the rope goes around them, with where the pointer is as a corner after them
+ * while there is more to come. Each is gone around the way that takes the rope by the side it was
+ * pulled out to, of the line it comes along from the one before: the first, of the line it leaves along.
+ */
+function wound({ circles, at, pulling, closed }: BeltState, final: boolean): ReadonlyArray<readonly [Vec, number, boolean]> {
+	const all = final || closed || pulling || at === null ? circles : [...circles, { at, radius: 0, pulled: null }]
+	return all.map(({ at: center, radius, pulled }, i) => {
+		const [from, to] = i === 0 ? [center, all[1]?.at] : [all[i - 1]!.at, center]
+		const clockwise = radius === 0 || pulled === null || to === undefined || clockwiseBy(from, to, center, pulled)
+		return [center, radius, clockwise]
+	})
+}
+
+export const belt: Brush<BeltState> = {
+	kind: 'belt',
+	painted: 'line',
+	selectedAfter: true,
+	start: () => ({ circles: [], pulling: false, at: null, closed: false, zoom: 1 }),
+	press: (state, at, { zoom }) => {
+		const first = state.circles[0]
+		if (state.circles.length >= 2 && first !== undefined && distance(first.at, at) <= BELT_REACH / zoom) {
+			return { ...state, closed: true, at: null }
+		}
+		return { ...state, circles: [...state.circles, { at, radius: 0, pulled: null }], pulling: true, at, zoom }
+	},
+	// How far it is pulled is how large the circle is, and which side of it is which way around.
+	drag: (state, at) => {
+		const last = state.circles.at(-1)
+		if (!state.pulling || last === undefined) return state
+		const out = distance(last.at, at)
+		const next: BeltCircle =
+			out < BELT_PULLED_FROM / state.zoom ? { ...last, radius: 0, pulled: null } : { ...last, radius: rounded(out), pulled: at }
+		return { ...state, circles: [...state.circles.slice(0, -1), next], at }
+	},
+	move: (state, at) => (state.closed ? state : { ...state, at }),
+	release: state => ({ ...state, pulling: false }),
+	done: ({ closed }) => closed,
+	source: (state, _, final) => {
+		const all = wound(state, final)
+		return all.length < 2
+			? null
+			: `(path.belt [${all.map(([at, radius, clockwise]) => `[${place(at)} ${radius} ${clockwise}]`).join(' ')}] ${state.closed})`
+	},
+	guides: ({ circles }) => ({
+		points: circles.map(({ at }) => at),
+		circles: circles.flatMap(({ at, radius }) => (radius > 0 ? [{ center: at, radius }] : [])),
+	}),
+}
+
+// -----------------------------------------------------------------------------
 
 export const BRUSHES = {
 	spray,
@@ -335,6 +424,7 @@ export const BRUSHES = {
 	triangleStrip,
 	radial,
 	dubins: dubinsChain,
+	belt,
 } as const
 
 export type BrushName = keyof typeof BRUSHES

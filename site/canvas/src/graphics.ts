@@ -77,6 +77,7 @@ import {
 	star,
 } from 'pave/path/primitives'
 import { dubins } from 'pave/path/dubins'
+import { belt } from 'pave/path/belt'
 import { clothoid, spiral } from 'pave/path/spirals'
 import { superellipse } from 'pave/path/superellipse'
 import { dash } from 'pave/path/dash'
@@ -2990,6 +2991,16 @@ const dubinsStopsType = makeTupleType(
 const flatStop = ([[x, y], angle, ...rest]: DubinsStop): number[] => [x, y, angle, ...(rest as number[])]
 const nestedStop = ([x = 0, y = 0, angle = 0, ...rest]: readonly number[]): DubinsStop =>
 	[[x, y], angle, ...rest] as unknown as DubinsStop
+/** A circle that a belt goes around: where it is, how large, and which way around, clockwise as the canvas goes down. */
+type BeltCircle = readonly [center: Vec, radius: number, clockwise: boolean]
+const beltCirclesType = makeTupleType(
+	[],
+	makeTupleType([
+		withTypeMeta(point, new RecordAST([['title', lit('Center')]])),
+		withTypeMeta(number, new RecordAST([['title', lit('Radius')]])),
+		withTypeMeta(booleanType, new RecordAST([['title', lit('Clockwise')]])),
+	])
+)
 const manyStyled = makeTupleType([], styledType)
 
 const lerped = (a: number, b: number, t: number): number => a + (b - a) * t
@@ -3219,6 +3230,19 @@ const makeDubinsChain = makeTypedFn(
 	['stops', 'radius']
 )
 
+const makeBelt = makeTypedFn(
+	[beltCirclesType, withDefault(booleanType, false)],
+	pathType,
+	(circles, closed) =>
+		new PathValue(
+			belt(
+				(circles as BeltCircle[]).map(([center, radius, clockwise]) => ({ center, radius, clockwise })),
+				{ closed: closed === true }
+			)
+		),
+	['circles', 'closed']
+)
+
 const painted = (path: Path, fill: string): StyledValue =>
 	new StyledValue(new PathValue(path), { ...NO_PAINT, fill })
 
@@ -3310,6 +3334,7 @@ const makeTriangleStrip = withDoc(
 )
 
 withMembers(pathType, {
+	belt: withDoc(makeBelt, 'A rope wound around each of `circles` in order and pulled tight: each a center, a radius, and whether it goes around it clockwise. Between two it is the straight line that touches both, crossing over where it goes around them opposite ways. It goes on around to the first if `closed`.', 'Belt', ['rope', 'pulley', 'wrap', 'wind', 'tangent circles', 'string']),
 	dubinsChain: withDoc(makeDubinsChain, 'The shortest way between each two of `stops`, each a place, the way it is going, and how tightly it can turn on the way to there, or else as tightly as `radius`.', 'Dubins Chain'),
 	voronoi: withDoc(makeVoronoi, 'The `outline` divided between `points`: a path for each, of what is nearer to it than to any other of them.', 'Voronoi', ['cells', 'tessellation', 'diagram', 'divide']),
 	delaunay: withDoc(makeDelaunay, 'Triangles joining `points`, as near to even as they can be, of those that are inside `outline`: a path for each.', 'Delaunay', ['triangulation', 'triangulate', 'triangles', 'mesh']),
@@ -4931,6 +4956,34 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 				}),
 				guides: stops.map(stop => line(atOf(stop), tipOf(stop))),
 				move: delta => [change(0, stops.map(stop => nestedStop(movedTo(stop, add(atOf(stop), delta)))))],
+			}
+		},
+	],
+	[
+		makeBelt,
+		args => {
+			const circles = args[0] as BeltCircle[]
+			const withCircle = (i: number, next: BeltCircle): Change[] => [
+				change(0, circles.map((other, j) => (j === i ? next : other))),
+			]
+			return {
+				handles: circles.flatMap(([center, radius, clockwise], i): Handle[] => [
+					{ ...radiusHandle(0, center, 0, radius), to: to => withCircle(i, [center, Math.max(0, dist(center, to)), clockwise]) },
+					// Pressed, the rope goes around the other way: it points the way it goes now.
+					...(radius > 0
+						? [
+								{
+									kind: 'button',
+									at: add(center, toward(180, Math.max(radius, HANDLE_CLEAR))),
+									angle: clockwise ? -90 : 90,
+									to: () => withCircle(i, [center, radius, !clockwise]),
+								} satisfies Handle,
+							]
+						: []),
+					{ kind: 'point', at: center, to: to => withCircle(i, [to, radius, clockwise]) },
+				]),
+				guides: circles.flatMap(([center, radius]) => (radius > 0 ? [circle(center, radius)] : [])),
+				move: delta => [change(0, circles.map(([center, ...rest]) => [add(center, delta), ...rest]))],
 			}
 		},
 	],
@@ -6758,6 +6811,28 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 						angle + degrees,
 						...rest,
 					])
+				),
+			],
+		}),
+	],
+	[
+		makeBelt,
+		args => ({
+			even: true,
+			scaled: (x, y, about) => [
+				change(
+					0,
+					(args[0] as BeltCircle[]).map(([center, radius, clockwise]) => [
+						scaledPlace(center, x, y, about),
+						radius * Math.abs(x),
+						clockwise,
+					])
+				),
+			],
+			turned: (degrees, about) => [
+				change(
+					0,
+					(args[0] as BeltCircle[]).map(([center, ...rest]) => [turnedPlace(center, degrees, about), ...rest])
 				),
 			],
 		}),

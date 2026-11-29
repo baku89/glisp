@@ -19,6 +19,7 @@ export const SHAPE_ICONS = {
 	fan: 'stroke:M2.36 8.51A15 15 0 0 1 21.64 8.51L15.86 15.4A6 6 0 0 0 8.14 15.4Z',
 	spiral: 'ph:spiral',
 	clothoid: 'stroke:M3 20C10 20 17 19 20 13 22 8 18 4 14 6 10 8 11 13 15 13',
+	belt: 'stroke:M9.25 7.16L18.63 9.58A2.5 2.5 0 0 1 18.63 14.42L9.25 16.84A5 5 0 1 1 9.25 7.16Z',
 } as const
 
 const FUNCTION_ICONS: Readonly<Record<string, string>> = {
@@ -66,6 +67,7 @@ const FUNCTION_ICONS: Readonly<Record<string, string>> = {
 	'path.textBox': 'ph:text-align-left',
 	'path.line': 'ph:line-segment',
 	'path.dubinsChain': 'ph:path',
+	'path.belt': SHAPE_ICONS.belt,
 	spray: 'ph:spray-bottle',
 	triangleStrip: 'ph:triangle',
 	'path.polyline': 'ph:line-segments',

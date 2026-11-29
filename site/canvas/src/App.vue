@@ -274,6 +274,7 @@ const TOOLS = [
 	{ name: 'triangleStrip', label: 'Triangle Strip', icon: 'ph:triangle' },
 	{ name: 'radial', label: 'Radial Lines', icon: 'ph:asterisk' },
 	{ name: 'dubins', label: 'Dubins Path', icon: 'ph:path' },
+	{ name: 'belt', label: 'Belt', icon: SHAPE_ICONS.belt },
 ] as const
 const tool = ref<(typeof TOOLS)[number]['name']>('select')
 
@@ -294,6 +295,7 @@ const FIRST_TOOLS: FirstTools = {
 		'triangleStrip',
 		'radial',
 		'dubins',
+		'belt',
 	],
 }
 const toolsKept = useAppConfigStore().ref<unknown>('glisp.canvas.tools', null)

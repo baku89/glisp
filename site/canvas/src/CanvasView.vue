@@ -1755,11 +1755,17 @@ function draw(): void {
 	}
 
 	if (brushGuides.value !== null) {
-		const { points = [], lines = [], arrows = [] } = brushGuides.value
+		const { points = [], lines = [], arrows = [], circles = [] } = brushGuides.value
 		context.lineWidth = 1
 		context.strokeStyle = accent
 		context.fillStyle = accent
 		context.setLineDash(DASH)
+		for (const { center, radius } of circles) {
+			const [cx, cy] = toScreen(center, view.value)
+			context.beginPath()
+			context.arc(cx, cy, radius * view.value[0], 0, Math.PI * 2)
+			context.stroke()
+		}
 		for (const [from, to] of lines) {
 			const [ax, ay] = toScreen(from, view.value)
 			const [bx, by] = toScreen(to, view.value)
@@ -3806,7 +3812,9 @@ useEventListener(
 	window,
 	'keydown',
 	(event: KeyboardEvent) => {
-		if (event.key !== 'Enter' || (pen === null && extending === null && brush === null) || typing(event)) return
+		// ESC is the end of what a brush draws, as far as it went, as Enter is.
+		const ends = event.key === 'Enter' ? pen !== null || extending !== null || brush !== null : event.key === 'Escape' && brush !== null
+		if (!ends || typing(event)) return
 		event.stopPropagation()
 		event.preventDefault()
 		finishPen()
@@ -4398,7 +4406,7 @@ useEventListener(window, 'pointerup', event => {
 	if (pressed?.kind === 'pencil') finishPencil(snapMark.value)
 	if (pressed?.kind === 'brush' && brush !== null) {
 		brush.state = brush.def.release(brush.state, fromScreen(event.offsetX, event.offsetY))
-		if (brush.def.oneStroke) finishBrush()
+		if (brush.def.oneStroke || brush.def.done?.(brush.state) === true) finishBrush()
 		else writeBrush(false)
 	}
 	// That is how it comes back, and it is done.

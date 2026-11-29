@@ -83,6 +83,7 @@ const SHAPES: Readonly<Record<string, (x: number, y: number) => string>> = {
 	'path.polygon': (x, y) => `[${x - 50} ${y + 30}] [${x} ${y - 30}] [${x + 50} ${y + 30}]`,
 	'path.cubic': (x, y) => `[${x - 50} ${y}] [${x - 20} ${y - 50}] [${x + 20} ${y + 50}] [${x + 50} ${y}]`,
 	'path.ngon': (x, y) => `[${x} ${y}] 50 5`,
+	'path.belt': (x, y) => `[[[${x - 50} ${y}] 30 true] [[${x + 50} ${y}] 15 true]] true`,
 	'path.star': (x, y) => `[${x} ${y}] 50 22 5`,
 	'path.capsule': (x, y) => `[${x - 40} ${y}] [${x + 40} ${y}] 18`,
 	'path.arc': (x, y) => `[${x} ${y}] 50 0 270`,

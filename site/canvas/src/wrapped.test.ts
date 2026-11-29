@@ -119,6 +119,7 @@ describe('what can be turned as it is written', () => {
 		'(path.cubic [0 0] [10 30] [30 30] [40 0])',
 		'(path.arcThrough [0 0] [10 10] [20 0])',
 		'(path.dubinsChain [[[0 0] 0] [[50 50] 0]] 10)',
+		'(path.belt [[[0 0] 10 true] [[50 50] 5 false] [[60 0] 0 true]] true)',
 		'(path.ellipseFromFoci [0 0] [40 0] [20 10])',
 		'(path.capsule [0 0] [40 20] 5)',
 		'(path.clothoid [0 0] 30 100 0 0.01)',
@@ -1322,6 +1323,7 @@ describe('what each thing says to the box around it', () => {
 			`(path.transform ${R} [0 1 -1 0 30 5])`,
 			`(path.arcThrough [0 0] [10 10] [20 0])`,
 			`(path.dubinsChain [[[0 0] 0] [[50 50] 0]] 10)`,
+			`(path.belt [[[0 0] 10 true] [[50 50] 5 false] [[60 0] 0 true]] true)`,
 			`(path.roundCorners (path.mirror (path.mirror ${R} (line.fromPoints [50 0] [50 10])) (line.fromPoints [10 40] [0 40])) 3)`,
 		])('comes out as much larger: %s', src => expectScaled(src))
 

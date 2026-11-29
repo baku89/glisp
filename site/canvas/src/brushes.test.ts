@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
 	arcStrip,
+	belt,
 	type Brush,
 	brushed,
 	type BrushContext,
@@ -253,8 +254,72 @@ describe('dubinsChain', () => {
 	})
 })
 
+describe('belt', () => {
+	const pull = (from: Vec, to: Vec): Step[] => [['press', from], ['drag', to], ['release', to]]
+
+	it('is a circle for each press, as large as it was pulled out, and a corner where it was only clicked', () => {
+		const state = go(belt, [...pull([0, 0], [0, -30]), ...click([200, 0]), ...pull([200, 200], [200, 220])])
+		const { source, shapes } = row(belt, state)
+		expect(source).toContain('(path.belt [[[0 0] 30 true] [[200 0] 0 true] [[200 200] 20 ')
+		expect(source).toContain('] false)')
+		expect(shapes).toHaveLength(1)
+	})
+
+	it('goes around a circle by the side of it that was pulled out, of the line it comes along', () => {
+		// Going right, on a canvas that goes down: pulled up is to the left, which is clockwise.
+		const wayOf = (to: Vec) => row(belt, go(belt, [...click([0, 0]), ...pull([100, 0], to), ...click([200, 0])])).source
+		expect(wayOf([100, -20])).toContain('[[100 0] 20 true]')
+		expect(wayOf([100, 20])).toContain('[[100 0] 20 false]')
+	})
+
+	it('goes around the first by the side that was pulled out, of the line it leaves along', () => {
+		const wayOf = (to: Vec) => row(belt, go(belt, [...pull([0, 0], to), ...click([100, 0])])).source
+		expect(wayOf([0, -20])).toContain('[[0 0] 20 true]')
+		expect(wayOf([0, 20])).toContain('[[0 0] 20 false]')
+	})
+
+	it('touches each circle on the side it was pulled out to', () => {
+		const state = go(belt, [...click([0, 0]), ...pull([100, 0], [100, -20]), ...click([200, 0])])
+		const [, top] = bounds(row(belt, state).shapes[0]!.value as never)[0]
+		expect(top).toBeCloseTo(-20)
+	})
+
+	it('goes on to where the pointer is, until it is done', () => {
+		const state = go(belt, [...pull([0, 0], [0, -30]), ['move', [100, 50]]])
+		expect(row(belt, state, false).source).toContain('[[100 50] 0 true]] false)')
+		expect(row(belt, state).ast).toBe(blank)
+	})
+
+	it('comes back around to the first where that is pressed, and that is all of it', () => {
+		const open = go(belt, [...pull([0, 0], [0, -30]), ...pull([200, 0], [200, -20]), ...click([100, 150])])
+		expect(belt.done!(open)).toBe(false)
+		const closed = go(belt, [...pull([0, 0], [0, -30]), ...pull([200, 0], [200, -20]), ...click([100, 150]), ...click([2, 2])])
+		expect(belt.done!(closed)).toBe(true)
+		const { source } = row(belt, closed)
+		expect(source).toContain('] true)')
+		// Only the three that were put down: where it began is not one more.
+		expect(source.match(/\] \d+ (true|false)\]/g)).toHaveLength(3)
+	})
+
+	it('shows the circles there are, to go by', () => {
+		const state = go(belt, [...pull([0, 0], [0, -30]), ...click([100, 0])])
+		expect(belt.guides(state, context)).toEqual({ points: [[0, 0], [100, 0]], circles: [{ center: [0, 0], radius: 30 }] })
+	})
+})
+
 describe('what a brush has drawn', () => {
 	const gripOf = (source: string) => gripAt(parse(`{[a = ${source}]}`), env, 'binding:a')!
+
+	it('takes a belt by the center and the radius of each circle, and turns it the other way around', () => {
+		const grip = gripOf('(path.belt [[[0 0] 30 true] [[100 0] 20 false]] true)')
+		expect(grip.handles.map(({ kind }) => kind)).toEqual(['arrow', 'button', 'point', 'arrow', 'button', 'point'])
+		const [radius, way, center] = grip.handles
+		expect(radius!.to([50, 0], [30, 0])).toEqual([{ route: [0], value: [[[0, 0], 50, true], [[100, 0], 20, false]] }])
+		expect(way!.to(way!.at!, way!.at!)).toEqual([{ route: [0], value: [[[0, 0], 30, false], [[100, 0], 20, false]] }])
+		expect(center!.to([5, 5], [0, 0])).toEqual([{ route: [0], value: [[[5, 5], 30, true], [[100, 0], 20, false]] }])
+		expect(grip.move!([1, 1])).toEqual([{ route: [0], value: [[[1, 1], 30, true], [[101, 1], 20, false]] }])
+		expect(grip.guides).toHaveLength(2)
+	})
 
 	it('can be taken hold of at its places, and moved as a whole', () => {
 		const grip = gripOf('(triangleStrip [[0 0] [50 50] [100 0]] 3 "#ff0000" "#0000ff")')
