@@ -19,6 +19,7 @@ import {
 	isGlispClosure,
 	isTypedHostFn,
 	LetAST,
+	makeTupleType,
 	makeType,
 	makeTypedFn,
 	MetaAST,
@@ -42,7 +43,8 @@ import {
 } from '@glisp/lang'
 
 import { reach, withParent } from './rowsClipboard'
-import { defaultFor, layersVectorOf } from './structure'
+import { defaultFor, layersEnvOf, layersVectorOf } from './structure'
+import type { Program } from './structure'
 
 /**
  * Say what the rest of what `fn` takes starts as, going by what it is given, where there is no
@@ -97,8 +99,12 @@ function wanted(fn: TypedHostFn, values: readonly unknown[]): number | null {
 	return rest.slice(more).some(type => given.includes(type)) ? null : more
 }
 
-const titled = (name: string, fn: TypedHostFn): string =>
-	(fn as { label?: string }).label ?? name.split('.').at(-1)!
+/** What a function is called: what a host said of it, or what is written as `^{label}` where it is bound, or else its name. */
+const titled = (name: string, fn: TypedHostFn, bound?: AST): string => {
+	const said = bound?.kind === 'meta' ? bound.metadata.get('label') : undefined
+	const written = said?.kind === 'lit' && typeof said.value === 'string' ? said.value : undefined
+	return (fn as { label?: string }).label ?? written ?? name.split('.').at(-1)!
+}
 
 /**
  * What else something is known as: what `withDoc` said of a function a host gave, and what is
@@ -122,7 +128,7 @@ export function functionsIn(env: Env): Filter[] {
 	const found = new Map<string, Filter>()
 	const add = (name: string, value: unknown, bound?: AST): void => {
 		if (!found.has(name) && isTypedHostFn(value)) {
-			found.set(name, { name, label: titled(name, value), ...aliasesOf(value, bound), fn: value, more: [] })
+			found.set(name, { name, label: titled(name, value, bound), ...aliasesOf(value, bound), fn: value, more: [] })
 		}
 	}
 	for (let frame = env; frame !== null; frame = frame.parent) {
@@ -164,12 +170,38 @@ function asHostFn({ ast: { params, returnType }, capturedEnv }: GlispClosure): T
 }
 
 /** The functions that `root` says itself, to be gone about as a host's are. */
-export function functionsOfProgram(root: LetAST, env: Env): Filter[] {
+export function functionsOfProgram(root: Program, env: Env): Filter[] {
 	const frame = pushLetFrame(root, env)
 	return [...(frame?.bindings ?? [])].flatMap(([name, { ast, env: bound }]): Filter[] => {
 		const { value } = evaluate(ast, bound)
 		return isGlispClosure(value) ? [{ name, label: name, ...aliasesOf(null, ast), fn: asHostFn(value), more: [] }] : []
 	})
+}
+
+/**
+ * `fn` as it is for `value`, where it is another function for that: `+` is of numbers, and for a
+ * vector of two numbers it takes and gives those. Itself, for anything else.
+ */
+export function facedFor(fn: TypedHostFn, value: unknown): TypedHostFn {
+	const said = fn.signature?.shape
+	if (said?.kind !== 'function' || said.specialize === undefined) return fn
+	if (!Array.isArray(value) || fn.alsoTakes?.fits(value) !== true) return fn
+	// Only what takes as many as it is given, as `+` does: what is of one number, as `sin` is, is
+	// seldom what is wanted of a vector, and would be listed for every one.
+	const number = fn.variadicTail
+	if (number === undefined || fn.paramTypes.length > 0) return fn
+	const of = said.specialize([makeTupleType(value.map(() => number))])
+	const shape = 'error' in of ? null : of.shape
+	if (shape?.kind !== 'function') return fn
+	return makeTypedFn(
+		shape.paramTypes,
+		shape.returnType,
+		(...args) => fn(...args),
+		fn.paramNames,
+		shape.variadicTail,
+		fn.variadicName,
+		fn.alsoTakes
+	)
 }
 
 /** What takes `values`, one to a parameter from the first, of what `env` has and of `also`. */
@@ -178,7 +210,8 @@ export const filtersFor = (
 	env: Env,
 	also: readonly Filter[] = []
 ): Filter[] =>
-	[...also, ...functionsIn(env).filter(({ name }) => !also.some(other => other.name === name))].flatMap(filter => {
+	[...also, ...functionsIn(env).filter(({ name }) => !also.some(other => other.name === name))].flatMap(found => {
+		const filter = { ...found, fn: facedFor(found.fn, values[0]) }
 		const { fn } = filter
 		const more = wanted(fn, values)
 		if (more === null) return []
@@ -297,14 +330,16 @@ export function nameMadeBy(root: AST, filter: Filter): string {
 
 /** `combined`, of what a block only binds: in place of the last of them, called what the first is. */
 function combinedBindings(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	names: readonly string[],
 	given: readonly AST[],
 	filter: Filter,
 	around: (call: AST) => AST,
 	as: string | undefined
-): LetAST | null {
+): Program | null {
+	// A vector binds nothing apart from what it holds, which is gone about as what it draws is.
+	if (root.kind !== 'let') return null
 	const bound = new Set(root.bindings.map(([name]) => name))
 	if (as === undefined || !names.every(name => bound.has(name))) return null
 	if (as !== names[0] && bound.has(as)) return null
@@ -331,7 +366,7 @@ function combinedBindings(
 		const into = levelsWithin(call, made, after)
 		const to = levelsWithin(made, inside[i]!, after)
 		return from && into && to ? withPathsMoved(moved, env, [name, ...from], [as, ...into, ...to]) : moved
-	}, withPathsFollowed(root, placed, env, fromWhereItIs)) as LetAST
+	}, withPathsFollowed(root, placed, env, fromWhereItIs)) as Program
 	return errorsIn(ast, env) > errorsIn(root, env) ? null : ast
 }
 
@@ -348,14 +383,14 @@ const fromWhereItIs = (path: PathAST): boolean => path.segments[0] !== '/'
  * what it takes. What it comes to goes through `around`, for what else a host has it be.
  */
 export function combined(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	names: readonly string[],
 	given: readonly AST[],
 	filter: Filter,
 	around: (call: AST) => AST = call => call,
 	as: string | undefined = names[0],
-): LetAST | null {
+): Program | null {
 	// What is drawn, by name: what the program's vector holds.
 	const layered = layersVectorOf(root)
 	const elements = layered?.vector.elements ?? []
@@ -378,14 +413,14 @@ export function combined(
 	)
 	const placed = layered.with(new VecAST(held))
 	const prefix = layered.name === null ? [] : [layered.name]
-	const before = enterNode(layered.vector, pushLetFrame(root, env))
-	const after = enterNode(layersVectorOf(placed)!.vector, pushLetFrame(placed, env))
+	const before = layersEnvOf(root, env)
+	const after = layersEnvOf(placed, env)
 	const ast = names.reduce<AST>((moved, name, i) => {
 		const value = unnamed(drawn.get(name)!)
 		const from = levelsWithin(value, inside[i]!, before)
 		const into = levelsWithin(call, made, after)
 		const to = levelsWithin(made, inside[i]!, after)
 		return from && into && to ? withPathsMoved(moved, env, [...prefix, name, ...from], [...prefix, as, ...into, ...to]) : moved
-	}, withPathsFollowed(root, placed, env, fromWhereItIs)) as LetAST
+	}, withPathsFollowed(root, placed, env, fromWhereItIs)) as Program
 	return errorsIn(ast, env) > errorsIn(root, env) ? null : ast
 }

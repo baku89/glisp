@@ -17,7 +17,7 @@ import { CallAST, type Env, evaluate, evaluatedRefs, lookupBareName, type FnAST,
 
 import { type BoxAnswer, type Change, type Grip, type Handle, type HandleDrag, isPath, type Path, type Vec } from './graphics'
 
-const KINDS: ReadonlySet<string> = new Set(['point', 'translate', 'arrow', 'chevron', 'direction', 'dia'])
+const KINDS: ReadonlySet<string> = new Set(['point', 'translate', 'arrow', 'chevron', 'direction', 'dia', 'slide'])
 
 const isVec = (value: unknown): value is Vec =>
 	Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number' && Number.isFinite(n))

@@ -2,8 +2,10 @@
 import { useResizeObserver } from '@vueuse/core'
 import { Icon } from 'tweeq/Icon'
 import { InputButton } from 'tweeq/InputButton'
+import { Menu, type MenuItem } from 'tweeq/Menu'
+import { Popover } from 'tweeq/Popover'
 import { useAppConfigStore } from 'tweeq/stores/appConfig'
-import { computed, inject, onBeforeUnmount, onMounted, ref, useSlots, useTemplateRef } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, type Ref, ref, useSlots, useTemplateRef } from 'vue'
 
 import { draggedHeight, draggedSplit, draggedTop, type Height } from './floatHeight'
 import { GAP, isUpright, MIN_HEIGHT, type PanelBox } from './panelLayout'
@@ -28,11 +30,23 @@ const props = defineProps<{
 	height?: number
 	/** What is wrong with what is in it, to say on its tab. */
 	alert?: string | null
+	/** How narrow it can be made, if not what a panel of rows needs. */
+	minWidth?: number
+	/** Its header is no more than its icon and what there is to do with it, as what is in it is small. */
+	compact?: boolean
+	/** What closing it does, if not putting it away until it is asked for again. */
+	close?: () => void
+	/** What else there is to do with it, which goes before closing it behind the one button. */
+	menu?: readonly MenuItem[]
+	/** It is kept as long as what is in it, so a drag of the line between it and another leaves it as it is. */
+	keepsLength?: boolean
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
 
-const MIN_WIDTH = 200
+const minWidth = computed(() => props.minWidth ?? 200)
+/** Narrower than this, what is in a small panel goes under its icon, rather than beside it. */
+const NARROW = 96
 const MARGIN = 24
 /** What is in the way of taking hold of the header. */
 const NOT_A_HANDLE = 'button, input, textarea, select, a, [contenteditable], .RowName'
@@ -42,10 +56,43 @@ const NO_FIT = -1e9
 const dock = inject(PANEL_DOCK)!
 const config = useAppConfigStore()
 const width = config.ref(`${props.name}.width`, props.width)
-const height = config.ref<Height>(`${props.name}.fixedHeight`, props.height ?? null)
+// What is small is always as tall as what is in it, which how wide it is says: there is no making it otherwise.
+const emit = defineEmits<{
+	/** What is small was pulled to this height: it stays as tall as what is in it, which can say how much that is. */
+	heightAsked: [height: number]
+}>()
+const height: Ref<Height> = props.compact
+	? computed<Height>({
+			get: () => null,
+			set: asked => {
+				// Only while it is the one being pulled by an edge: what fits a stack along its wall sets
+				// heights too, over and over until they hold, which what is always as tall as what is in it never does.
+				if (asked !== null && resizing.value) emit('heightAsked', asked)
+			},
+		})
+	: config.ref<Height>(`${props.name}.fixedHeight`, props.height ?? null)
 const slots = useSlots()
 
 const $root = useTemplateRef<HTMLElement>('$root')
+const $more = useTemplateRef<HTMLElement>('$more')
+const moreOpen = ref(false)
+/** Where its menu was asked for with the other button, on what it is taken by, which is then where it opens. */
+const menuAt = ref<[number, number] | null>(null)
+function closeMore(): void {
+	moreOpen.value = false
+	menuAt.value = null
+}
+/** What is small has no button for its menu: it is asked for where it is taken by, which is anywhere that is not a button of its own. */
+function onBodyMenu(event: MouseEvent): void {
+	if (!inlineHeader.value || (event.target as Element).closest('button:not(.strip-tab), input, a')) return
+	event.preventDefault()
+	menuAt.value = [event.clientX, event.clientY]
+	moreOpen.value = true
+}
+const moreItems = computed((): MenuItem[] => [
+	...(props.menu ?? []),
+	{ label: `Close ${props.label}`, icon: 'ph:x', perform: () => (props.close ?? (() => dock.close(props.name)))() },
+])
 const resizing = ref(false)
 /** The end of it being dragged has come to where it fits. */
 const snapped = ref<'start' | 'end' | 'across' | null>(null)
@@ -96,6 +143,36 @@ const moving = computed(() => dock.held.value.includes(props.name))
 const following = computed(() => !resizing.value && dock.resizing.value.includes(props.name))
 const order = computed(() => dock.layout.value.findIndex(({ groups }) => groups.some(({ tabs }) => tabs.includes(props.name))))
 
+/**
+ * The corners there are to take hold of besides the one away from the wall at its end: where the
+ * side toward its wall or its start can be moved, which is each where it has an edge of its own.
+ */
+const corners = computed(() => {
+	const { side, grows, joinedIn, joinedBefore, joinedAfter } = box.value
+	const hasNear = floating.value && !joinedIn
+	const hasStart = grows === 'forward' && !joinedBefore
+	const hasEnd = !(fills.value && joinedAfter)
+	const opposite = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' } as const
+	const endAt = upright.value ? (grows === 'forward' ? 'bottom' : 'top') : grows === 'forward' ? 'right' : 'left'
+	const startAt = upright.value ? 'top' : 'left'
+	return [
+		{ near: false, start: true, there: hasStart },
+		{ near: true, start: false, there: hasNear && hasEnd },
+		{ near: true, start: true, there: hasNear && hasStart },
+	]
+		.filter(({ there }) => there)
+		.map(({ near, start }) => {
+			const [across, along] = [near ? side : opposite[side], start ? startAt : endAt]
+			const [x, y] = upright.value ? [across, along] : [along, across]
+			// Down to the right, or up to the left, is one way: the other two corners go the other.
+			const falling = (x === 'left') === (y === 'top')
+			return { near, start, style: { [x]: '0', [y]: '0', cursor: falling ? 'nwse-resize' : 'nesw-resize' } }
+		})
+})
+
+/** What is small has no row for a header: its icon, to take it by, and what there is to do with it are either side of what is in it. */
+const inlineHeader = computed(() => props.compact === true && tabs.value.length === 1 && slots.header === undefined)
+
 const px = (value: number | null): string => (value === null ? 'auto' : `${value}px`)
 
 const style = computed(() => ({
@@ -138,6 +215,7 @@ onMounted(() => {
 		label: () => props.label,
 		icon: () => props.icon,
 		alert: () => props.alert ?? null,
+		keepsLength: () => props.keepsLength === true,
 		freeHeight() {
 			const root = $root.value
 			if (root === null) return 0
@@ -160,19 +238,31 @@ function dragFrom(event: PointerEvent, handlers: { move: (move: PointerEvent) =>
 	handle.setPointerCapture(event.pointerId)
 	resizing.value = true
 	dock.resize(props.name)
-	const onUp = () => {
+	const { pointerId } = event
+	let ended = false
+	const onMove = (move: PointerEvent) => {
+		if (move.pointerId === pointerId) handlers.move(move)
+	}
+	const onUp = (up?: PointerEvent) => {
+		if (ended || (up !== undefined && up.pointerId !== pointerId)) return
+		ended = true
 		resizing.value = false
 		dock.resize(null)
 		snapped.value = null
 		reachedWall.value = null
 		handlers.up?.()
-		handle.removeEventListener('pointermove', handlers.move)
-		handle.removeEventListener('pointerup', onUp)
-		handle.removeEventListener('pointercancel', onUp)
+		window.removeEventListener('pointermove', onMove)
+		window.removeEventListener('pointerup', onUp)
+		window.removeEventListener('pointercancel', onUp)
+		handle.removeEventListener('lostpointercapture', onLost)
 	}
-	handle.addEventListener('pointermove', handlers.move)
-	handle.addEventListener('pointerup', onUp)
-	handle.addEventListener('pointercancel', onUp)
+	// However it ends, it ends: what was taken hold of may be gone by then, as an edge is that is no
+	// longer one to move, and what it said of where it had come to would otherwise stay said.
+	const onLost = () => onUp()
+	window.addEventListener('pointermove', onMove)
+	window.addEventListener('pointerup', onUp)
+	window.addEventListener('pointercancel', onUp)
+	handle.addEventListener('lostpointercapture', onLost)
 }
 
 /** How long it is along its edge, which is its height at a side and its width at the top or bottom. */
@@ -185,10 +275,54 @@ function setLength(handle: { width: { value: number }; height: { value: Height }
 }
 const own = { width, height }
 
-function resize(event: PointerEvent, axes: { across?: boolean; along?: boolean }): void {
+/** What a drag does as it goes, and once it is let go: one for each edge that it takes along. */
+interface Part {
+	move(move: PointerEvent): void
+	up?(): void
+}
+
+/** A drag of all that `parts` are: an edge is one, and a corner is the two edges that meet at it. */
+function drag(event: PointerEvent, ...parts: readonly ((event: PointerEvent, root: HTMLElement) => Part)[]): void {
 	const root = $root.value
 	if (event.button !== 0 || !root) return
 	event.preventDefault()
+	const made = parts.map(part => part(event, root))
+	dragFrom(event, {
+		move: move => made.forEach(part => part.move(move)),
+		up: () => made.forEach(part => part.up?.()),
+	})
+}
+
+const resize = (event: PointerEvent, axes: { across?: boolean; along?: boolean }): void => drag(event, (from, root) => endPart(from, root, axes))
+const resizeStart = (event: PointerEvent): void => drag(event, startPart)
+const resizeNear = (event: PointerEvent): void => drag(event, nearPart)
+/** The two edges that meet at a corner, both at once: toward its wall or away, at its start or its end. */
+const resizeCorner = (event: PointerEvent, near: boolean, start: boolean): void =>
+	drag(
+		event,
+		near ? nearPart : (from, root) => endPart(from, root, { across: true }),
+		start ? startPart : (from, root) => endPart(from, root, { along: true })
+	)
+
+/** Moves the side toward its wall, which it is kept from by itself: how far from it, with the other side staying. */
+function nearPart(event: PointerEvent, root: HTMLElement): Part {
+	const { clientX, clientY } = event
+	const start = root.getBoundingClientRect()
+	const toward = box.value.side === 'left' || box.value.side === 'top' ? 1 : -1
+	const [inset, thick, least] = [box.value.inset, upright.value ? start.width : start.height, upright.value ? minWidth.value : MIN_HEIGHT]
+	return {
+		move(move) {
+			const by = (upright.value ? move.clientX - clientX : move.clientY - clientY) * toward
+			// Never onto the wall, where it would be something else, and never thinner than it can be.
+			const next = Math.round(Math.min(Math.max(inset + by, 1), inset + thick - least))
+			dock.setInset(props.name, next)
+			if (upright.value) dock.setWidth(props.name, Math.round(thick - (next - inset)))
+			else dock.setHeight(props.name, Math.round(thick - (next - inset)))
+		},
+	}
+}
+
+function endPart(event: PointerEvent, root: HTMLElement, axes: { across?: boolean; along?: boolean }): Part {
 	const { clientX, clientY } = event
 	const start = root.getBoundingClientRect()
 	const parent = root.parentElement!.getBoundingClientRect()
@@ -204,7 +338,9 @@ function resize(event: PointerEvent, axes: { across?: boolean; along?: boolean }
 	// Going on to the end, it starts where it is now, even from the middle.
 	const fullFrom = typeof startAlong === 'number' ? startAlong : (box.value.start ?? undefined)
 	const before = upright.value ? height.value : width.value
-	const across = axes.along ? dock.acrossLine(props.name, grows) : null
+	const joinedTo = axes.along ? dock.acrossLine(props.name, grows) : null
+	// What is across the line is as long as what is in it, and stays so: only this one is made longer or shorter.
+	const across = joinedTo?.keepsLength?.() ? null : joinedTo
 	const otherRect = across?.root()?.getBoundingClientRect()
 	// Between two that are joined, it divides what they come to, and nothing else moves.
 	const split =
@@ -213,20 +349,21 @@ function resize(event: PointerEvent, axes: { across?: boolean; along?: boolean }
 			: { sum: lengthOf(start) + lengthOf(otherRect), natural: upright.value ? across.naturalHeight() : NO_FIT }
 	const endWall = upright.value ? (grows === 'forward' ? 'bottom' : 'top') : grows === 'forward' ? 'right' : 'left'
 
-	dragFrom(event, {
+	return {
 		move(move) {
 			const [dx, dy] = [move.clientX - clientX, move.clientY - clientY]
 			if (axes.across) {
 				if (upright.value) {
 					const wanted = start.width + dx * toward
 					const most = parent.width - box.value.inset - MARGIN
-					dock.setWidth(props.name, Math.round(Math.min(Math.max(wanted, MIN_WIDTH), most)))
+					dock.setWidth(props.name, Math.round(Math.min(Math.max(wanted, minWidth.value), most)))
 				} else {
 					// How tall it is, for each that it is joined to, as how wide is at a side.
 					const most = parent.height - box.value.inset - MARGIN
-					const dragged = draggedHeight(Math.round(start.height + dy * toward), most, fitAcross, MIN_HEIGHT)
+					// What is small is as tall as what is in it, and is asked for any height at all: what is in it says what comes of that.
+					const dragged = draggedHeight(Math.round(start.height + dy * toward), most, props.compact ? NO_FIT : fitAcross, props.compact ? 1 : MIN_HEIGHT)
 					dock.setHeight(props.name, dragged.reaches ? Math.round(most) : dragged.height)
-					snapped.value = dragged.snapped ? 'across' : null
+					snapped.value = !props.compact && dragged.snapped ? 'across' : null
 				}
 			}
 			if (axes.along) {
@@ -235,7 +372,7 @@ function resize(event: PointerEvent, axes: { across?: boolean; along?: boolean }
 					const divided = draggedSplit(wanted, Math.round(split.sum), fit, split.natural, MIN_HEIGHT)
 					setLength(own, divided.height, lengthOf(start))
 					setLength(across, divided.other, split.sum - wanted)
-					snapped.value = divided.snapped ? 'end' : null
+					snapped.value = !props.compact && divided.snapped ? 'end' : null
 					return
 				}
 				const dragged = draggedHeight(wanted, room, fit, MIN_HEIGHT)
@@ -248,7 +385,7 @@ function resize(event: PointerEvent, axes: { across?: boolean; along?: boolean }
 				} else {
 					setLength(own, dragged.height, lengthOf(start))
 				}
-				snapped.value = dragged.snapped ? 'end' : null
+				snapped.value = !props.compact && dragged.snapped ? 'end' : null
 				reachedWall.value = reaches ? endWall : null
 			}
 		},
@@ -258,14 +395,11 @@ function resize(event: PointerEvent, axes: { across?: boolean; along?: boolean }
 				dock.merge(props.name, neighbor)
 			}
 		},
-	})
+	}
 }
 
 /** Moves its start, with its end staying where it is. */
-function resizeStart(event: PointerEvent): void {
-	const root = $root.value
-	if (event.button !== 0 || !root) return
-	event.preventDefault()
+function startPart(event: PointerEvent, root: HTMLElement): Part {
 	const { clientX, clientY } = event
 	const start = root.getBoundingClientRect()
 	const parent = root.parentElement!.getBoundingClientRect()
@@ -278,14 +412,14 @@ function resizeStart(event: PointerEvent): void {
 	const fit = filling ? Infinity : upright.value ? natural(root) : NO_FIT
 	let reached = false
 
-	dragFrom(event, {
+	return {
 		move(move) {
 			const wanted = Math.round(from + (upright.value ? move.clientY - clientY : move.clientX - clientX))
 			const dragged = draggedTop(wanted, Math.round(to), ceiling, fit, MIN_HEIGHT)
 			reached = dragged.reaches
 			dock.setAlong(props.name, dragged.y)
 			if (!filling) setLength(own, dragged.height, to - dragged.y)
-			snapped.value = dragged.snapped ? 'start' : null
+			snapped.value = !props.compact && dragged.snapped ? 'start' : null
 			reachedWall.value = dragged.reaches ? (upright.value ? 'top' : 'left') : null
 		},
 		up() {
@@ -298,7 +432,7 @@ function resizeStart(event: PointerEvent): void {
 				dock.joinUnder(props.name, before)
 			}
 		},
-	})
+	}
 }
 
 /** Moves the side it is joined to another at, which is how thick that one is. */
@@ -318,7 +452,7 @@ function resizeInner(event: PointerEvent): void {
 			const [dx, dy] = [move.clientX - clientX, move.clientY - clientY]
 			if (upright.value) {
 				const most = parent.width - inset - MARGIN
-				dock.setWidth(beside.name, Math.round(Math.min(Math.max(start.width + dx * toward, MIN_WIDTH), most)))
+				dock.setWidth(beside.name, Math.round(Math.min(Math.max(start.width + dx * toward, minWidth.value), most)))
 			} else {
 				const most = parent.height - inset - MARGIN
 				dock.setHeight(beside.name, Math.round(Math.min(Math.max(start.height + dy * toward, MIN_HEIGHT), most)))
@@ -376,9 +510,16 @@ function grabHeader(event: PointerEvent): void {
 				<Icon class="tab-icon" :icon="icon" />
 				<span class="tab-label">{{ label }}</span>
 			</button>
-			<div class="body" :inert="!open && !(folded && upright)">
+			<!-- What is small has no header to take it by, so it is taken by anywhere in it that is not a button. -->
+			<div
+				class="body"
+				:class="{ inline: inlineHeader, narrow: inlineHeader && width < NARROW }"
+				:inert="!open && !(folded && upright)"
+				@pointerdown="inlineHeader && grabHeader($event)"
+				@contextmenu="onBodyMenu"
+			>
 				<header class="header" data-selects-rows @pointerdown="grabHeader">
-					<div v-if="showsTabs" class="strip" :class="{ alone: tabs.length === 1 }" role="tablist">
+					<div v-if="showsTabs" class="strip" :class="{ alone: tabs.length === 1, compact: compact && tabs.length === 1 }" role="tablist">
 						<button
 							v-for="tab in tabs"
 							:key="tab.name"
@@ -389,7 +530,9 @@ function grabHeader(event: PointerEvent): void {
 							@pointerdown="dock.grab(tab.name, $event, { byTab: true })"
 							@click="dock.activate(tab.name)"
 						>
-							<Icon :icon="tab.icon" />
+							<!-- With no header, it is taken by this, which looks like nothing that is in it. -->
+							<Icon v-if="inlineHeader" class="grip" icon="ph:dots-three-vertical-bold" />
+							<Icon v-else :icon="tab.icon" />
 							<span class="strip-label" :data-label="tab.label">{{ tab.label }}</span>
 							<span v-if="tab.alert" class="alert" :aria-label="tab.alert" />
 						</button>
@@ -404,21 +547,27 @@ function grabHeader(event: PointerEvent): void {
 						@click="dock.setOpen(name, true)"
 					/>
 					<InputButton
-						v-else
+						v-else-if="!compact"
 						class="toggle"
 						:icon="minimizeIcon"
 						ghost
 						:aria-label="`Minimize ${label}`"
 						@click="dock.setOpen(name, false)"
 					/>
-					<InputButton
-						v-if="!folded"
-						class="toggle close"
-						icon="ph:x"
-						ghost
-						:aria-label="`Close ${label}`"
-						@click="dock.close(name)"
-					/>
+					<!-- What else there is to do with it, closing it among that, is behind the one button. -->
+					<span v-if="!folded && !inlineHeader" ref="$more" class="toggle close">
+						<InputButton icon="ph:dots-three" ghost :aria-label="`More for ${label}`" @click="moreOpen = !moreOpen" />
+					</span>
+					<Popover
+						v-if="moreOpen"
+						:open="true"
+						:reference="menuAt === null ? $more : $root"
+						:placement="menuAt ?? 'bottom-end'"
+						teleport=".TqViewport"
+						@update:open="$event || closeMore()"
+					>
+						<Menu :items="moreItems" @close="closeMore" />
+					</Popover>
 				</header>
 				<div
 					v-if="showsTabs && slots.header"
@@ -442,6 +591,8 @@ function grabHeader(event: PointerEvent): void {
 				@pointerdown="resize($event, { across: true })"
 			/>
 			<div v-if="box.joinedIn" class="edge inner" data-selects-rows @pointerdown="resizeInner" />
+			<!-- Kept from its wall by itself, the side toward it is as much to take hold of as the other. -->
+			<div v-else-if="floating" class="edge inner" data-selects-rows @pointerdown="resizeNear" />
 			<div
 				v-if="box.grows === 'forward' && !box.joinedBefore"
 				class="edge start"
@@ -461,6 +612,15 @@ function grabHeader(event: PointerEvent): void {
 				class="edge corner"
 				data-selects-rows
 				@pointerdown="resize($event, { across: true, along: true })"
+			/>
+			<!-- The other corners, wherever two edges that can be moved meet. -->
+			<div
+				v-for="corner in corners"
+				:key="`${corner.near}${corner.start}`"
+				class="edge knob"
+				:style="corner.style"
+				data-selects-rows
+				@pointerdown="resizeCorner($event, corner.near, corner.start)"
 			/>
 		</template>
 	</aside>
@@ -573,6 +733,20 @@ else that blurs. Its shadow is cut off toward whatever it is joined to, which it
 .FloatPanel.upright.flush-start::before {
 	top: 0;
 	border-top: none;
+}
+/*
+ * Up against the top of the window, all of it fades away toward there, into the title bar: the
+ * line around it, its shadow and what it is filled with, so that it does not stand out from a
+ * canvas of another color. What is in it is not behind this, and stays as it is.
+ */
+.FloatPanel.upright.flush-start::before,
+.FloatPanel.top:not(.floating)::before {
+	mask-image: linear-gradient(to bottom, transparent, #000 28px);
+	mask-clip: no-clip;
+	mask-origin: border-box;
+	/* On past the bottom, for the shadow there to be as it is. */
+	mask-size: 100% calc(100% + 96px);
+	mask-repeat: repeat-x;
 }
 .FloatPanel.lying.flush-start::before {
 	left: 0;
@@ -840,9 +1014,14 @@ else that blurs. Its shadow is cut off toward whatever it is joined to, which it
 .lying .edge.start::before {
 	left: -1px;
 }
-.edge.corner {
+.edge.corner,
+.edge.knob {
 	width: 14px;
 	height: 14px;
+}
+/* Over the edges that meet at it, which would otherwise be what is under the pointer there. */
+.edge.knob {
+	z-index: 3;
 }
 .left .edge.corner,
 .lying.forward .edge.corner {
@@ -1102,6 +1281,80 @@ else that blurs. Its shadow is cut off toward whatever it is joined to, which it
 .strip-tab.active .strip-label {
 	font-weight: 600;
 }
+/* What is small is one row: its icon to take it by, what is in it, and what there is to do with it. */
+.body.inline {
+	flex-direction: row;
+	align-items: flex-start;
+	/* Within the line around it, for what is in it to be as far from one side as from the other. */
+	width: calc(var(--panel-width) - 2px);
+	cursor: grab;
+	touch-action: none;
+}
+.body.inline > .header {
+	display: contents;
+}
+.body.inline .strip {
+	flex: none;
+	order: 0;
+	margin: 6px 0 6px 4px;
+}
+.body.inline .strip-tab {
+	/* No wider than the one line of dots it is. */
+	width: 12px;
+	height: 32px;
+	padding-inline: 0;
+	justify-content: center;
+	cursor: grab;
+}
+.body.inline > .content {
+	flex: 1 1 0;
+	order: 1;
+	min-width: 0;
+	padding: 6px;
+}
+/* With nothing that scrolls in it, there is no room to keep for a bar at its side. */
+.body.inline > .content > :deep(*) {
+	margin-right: 0;
+}
+.body.inline .toggle.close {
+	order: 2;
+	margin: 10px 4px 6px 0;
+}
+.body.inline .grip {
+	color: var(--tq-color-text-mute);
+}
+/* Across, where it is above what is in it rather than beside it. */
+.body.inline.narrow .grip {
+	rotate: 90deg;
+}
+.body.inline.narrow .strip-tab {
+	width: 32px;
+	height: 12px;
+}
+/* Too narrow for that, they go one above another. */
+.body.inline.narrow {
+	flex-direction: column;
+	align-items: center;
+}
+.body.inline.narrow .strip {
+	margin: 4px 0 0;
+}
+.body.inline.narrow > .content {
+	flex: 0 1 auto;
+	align-self: stretch;
+	padding-block: 2px;
+}
+.body.inline.narrow .toggle.close {
+	margin: 0 0 4px;
+}
+/* By itself, what is small says what it is by its icon alone. */
+.strip.compact .strip-label {
+	display: none;
+}
+/* With no button to fold it away beside it, what there is to do with it is at the far end. */
+.header > .strip.compact ~ .toggle.close {
+	margin-inline-start: auto;
+}
 /* As wide as it is when bold, whether it is or not, so that the tabs stay where they are. */
 .strip-label {
 	display: inline-grid;
@@ -1151,8 +1404,52 @@ else that blurs. Its shadow is cut off toward whatever it is joined to, which it
 .content > :deep(*) {
 	min-height: 0;
 }
+/*
+ * What goes on past the top or the bottom of what scrolls fades away there, and not where it ends:
+ * how far each fade goes is by how far it is scrolled, which is nothing where it does not scroll.
+ */
+@property --fade-top {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
+@property --fade-bottom {
+	syntax: '<length>';
+	inherits: false;
+	initial-value: 0px;
+}
 .content :deep(.TqScrollArea) {
 	scrollbar-gutter: stable;
+	mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		#000 var(--fade-top),
+		#000 calc(100% - var(--fade-bottom)),
+		transparent
+	);
+	animation:
+		fade-top linear both,
+		fade-bottom linear both;
+	animation-timeline: scroll(self), scroll(self);
+	animation-range:
+		0px 24px,
+		calc(100% - 24px) 100%;
+}
+@keyframes fade-top {
+	from {
+		--fade-top: 0px;
+	}
+	to {
+		--fade-top: 20px;
+	}
+}
+@keyframes fade-bottom {
+	from {
+		--fade-bottom: 20px;
+	}
+	to {
+		--fade-bottom: 0px;
+	}
 }
 .content :deep(.TqScrollArea)::-webkit-scrollbar {
 	width: calc(var(--tq-pane-padding) - 2px);

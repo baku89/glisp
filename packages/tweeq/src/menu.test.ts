@@ -109,3 +109,23 @@ describe('missingMenuItems', () => {
 		vi.unstubAllGlobals()
 	})
 })
+
+describe('pathsTogether', () => {
+	const at = (path: string) => ({ data: { path, element: null } })
+	it('is only the path, unless it is one of several selected', async () => {
+		const { pathsTogether } = await import('./multiInputs')
+		expect(pathsTogether('a', [])).toEqual(['a'])
+		expect(pathsTogether('a', [at('b'), at('c')])).toEqual(['a'])
+		expect(pathsTogether('a', [at('a'), at('b')])).toEqual(['a', 'b'])
+	})
+	it('is at the level of the one asked of, where a vector and its numbers are both selected', async () => {
+		const { pathsTogether } = await import('./multiInputs')
+		const selected = [at('r/arg1/1'), at('r/arg0/0'), at('r/arg0'), at('r/arg1'), at('r/arg1/0')]
+		expect(pathsTogether('r/arg1/0', selected)).toEqual(['r/arg1/1', 'r/arg0/0', 'r/arg1/0'])
+		expect(pathsTogether('r/arg1', selected)).toEqual(['r/arg0', 'r/arg1'])
+	})
+	it('takes one number of a vector as the path under it', async () => {
+		const { pathsTogether } = await import('./multiInputs')
+		expect(pathsTogether('r/arg0/1', [{ data: { path: 'r/arg0', element: 1 } }, at('b')])).toEqual(['r/arg0/1', 'b'])
+	})
+})

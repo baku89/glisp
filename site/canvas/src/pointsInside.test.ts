@@ -10,7 +10,7 @@ const partOf = (handle: Handle): string | undefined => handle.vertex ?? placePar
 
 const env: Env = withGraphics(buildPrelude())
 
-const FUSE = `(path.fuse line = (path.polyline [-50 /main/axes1/origin:/1] [0 40] [(negate ../../points:/0/0) ../points:/0/1]) arc = (path.arcThrough ../line/points:/2 [0 -30] ../line/points:/0))`
+const FUSE = `(path.fuse line = (path.polyline [-50 /axes1/origin:/1] [0 40] [(negate ../../points:/0/0) ../points:/0/1]) arc = (path.arcThrough ../line/points:/2 [0 -30] ../line/points:/0))`
 const root = parse(`{main = [
 	moved = (style (path.transform fuse1 = ${FUSE} (mat2d.translate [100 0])) {stroke: "#000000" width: 9})
 	g = [inner = (path.polyline [300 0] [310 10])]

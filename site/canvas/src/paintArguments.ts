@@ -9,6 +9,7 @@ import { extractedAt, nameFor, sharedWrittenAt } from '@glisp/tweeq/multiRows'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
 import { actionsOf, isExpression, kindIconOf, referenceAt, viewOf, writtenAsType } from '@glisp/tweeq/structure'
 
+import { flatFill } from './gradient'
 import { NO_PAINT, type Paint, PAINT_PARAMETER, PAINT_TYPES } from './graphics'
 import { paintAt, withPaint } from './scene'
 
@@ -103,7 +104,8 @@ export function withPaintsSwapped(root: AST, env: Env, rows: readonly string[]):
 	return [...new Set(rows)].reduce((program, row) => {
 		const { fill, stroke, width } = paintAt(program, env, row) ?? NO_PAINT
 		if (fill === stroke) return program
-		const line = strokeWithWidth(fill, width)
+		// A line has one color: that of a gradient is its first.
+		const line = strokeWithWidth(flatFill(fill), width)
 		return withPaintThrough(program, env, row, fill === 'none' ? { fill: stroke, ...line } : { ...line, fill: stroke })
 	}, root)
 }
@@ -187,7 +189,7 @@ export function paintWritten(
 }
 
 /** `root`, with what is at the row `at` being `code`. */
-function writtenAt(root: AST, env: Env, at: string, code: AST): AST | null {
+export function writtenAt(root: AST, env: Env, at: string, code: AST): AST | null {
 	const chain = reach(root, env, at)?.chain
 	const last = chain?.at(-1)
 	return chain && last ? withParent(chain, last.replace(code)) : null

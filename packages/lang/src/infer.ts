@@ -423,6 +423,18 @@ function typeOfHostValue(value: unknown): TypeValue | null {
 	return null
 }
 
+/**
+ * The type of a value that a host has put with a type, as a member, which is no function: a
+ * number, a text or a truth is that, and anything else is of the type it is with, if it is one
+ * of its values, as `path.empty` is a path.
+ */
+function typeOfConstant(value: unknown, holder: unknown): TypeValue | null {
+	if (typeof value === 'number') return numberType
+	if (typeof value === 'string') return stringType
+	if (typeof value === 'boolean') return booleanType
+	return isTypeValue(holder) && holder.fits(value) ? holder : null
+}
+
 // -----------------------------------------------------------------------------
 // Solving generics
 // -----------------------------------------------------------------------------
@@ -747,9 +759,8 @@ function inferNode(ast: AST, env: Env): TypeValue | null {
 			return infer(ast.expr, env)
 		case 'access': {
 			const held = heldByHost(ast, env)
-			return held === undefined
-				? memberType(infer(ast.target, env), ast.key)
-				: typeOfHostValue(held)
+			if (held === undefined) return memberType(infer(ast.target, env), ast.key)
+			return typeOfHostValue(held) ?? typeOfConstant(held, heldByHost(ast.target, env))
 		}
 		case 'call':
 			return checkCall(ast, env, () => {})
@@ -907,7 +918,8 @@ export function calledType(call: CallAST, env: Env): TypeValue | null {
 	if (overload !== null) return selectOverloadVariant(overload, call, env)?.type ?? null
 	const made = constructorAt(call.head, env)
 	if (made !== null) return functionTypeOfHost(made)
-	return infer(call.head, env)
+	const head = infer(call.head, env)
+	return head === null ? null : specialized(head, call.args, env)
 }
 
 function parametersOfType(type: TypeValue): CallParameters | null {
@@ -935,6 +947,27 @@ function overloadOf(head: AST, env: Env): OverloadValue | null {
 }
 
 /**
+ * What a function is for the arguments it is called with, when it is more than one
+ * function, as `+` is of numbers or of vectors. An argument whose type is not known
+ * says nothing, and arguments that do not go together leave the function as it is.
+ */
+export function specialized(
+	fnType: TypeValue,
+	args: ReadonlyArray<AST>,
+	env: Env,
+	report: (error: string) => void = () => {}
+): TypeValue {
+	const shape = unwrapLazy(fnType).shape
+	if (shape.kind !== 'function' || shape.specialize === undefined) return fnType
+	if (args.some(arg => arg.kind === 'spread')) return fnType
+	const known = args.map(arg => infer(arg, env)).filter(type => type !== null)
+	const result = shape.specialize(known)
+	if (!('error' in result)) return result
+	report(result.error)
+	return fnType
+}
+
+/**
  * Apply a function type to a call's arguments, solving generics as it goes:
  * first the arguments that say their own type, then function literals against
  * what those solved.
@@ -945,8 +978,16 @@ function applyFunctionType(
 	env: Env,
 	report: CallReporter
 ): TypeValue | null {
-	const shape = unwrapLazy(fnType).shape
+	let apart = false
+	const shape = unwrapLazy(
+		specialized(fnType, ast.args, env, error => {
+			apart = true
+			report(ast, error)
+		})
+	).shape
 	if (shape.kind !== 'function') return null
+	// What does not go together is said once, of the call
+	if (apart) return top()
 	const hasGenerics = (shape.generics?.length ?? 0) > 0
 	const solution: Solution = new Map()
 

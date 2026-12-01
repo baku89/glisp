@@ -1,3 +1,4 @@
+import type { SlotCommand } from './structure'
 import type { TypeValue } from '@glisp/lang'
 import type { AST } from '@glisp/lang'
 import { useEventListener } from '@vueuse/core'
@@ -142,9 +143,33 @@ export interface Linker {
 	removeParameter(path: string): void
 	/** Puts what `text` binds where it belongs at `path`, if it reads so and has a place. */
 	pasteInto(path: string, text: string): boolean
+	/** Starts pulling a link from what is written at `path`, by a press, onto what it is to refer to. */
+	pull?(path: string, event: PointerEvent): void
+	/** `path` and what else is selected along with it, if it is one of several fields selected together. */
+	together?(path: string): readonly string[]
+	/** Have all that `write` changes be one thing to undo. */
+	batch?(write: () => void): void
+	/**
+	 * Do one of `SLOT_COMMANDS` to what is written at each of `paths`, which are what `together`
+	 * gave when a menu was opened: by the time something is chosen from it, the fields are no
+	 * longer selected. False if there is only one, for what asked to do it there as it would.
+	 */
+	commandTogether?(paths: readonly string[], command: SlotCommand): boolean
 }
 
 export const LINKER: InjectionKey<Linker> = Symbol('glisp-linker')
+
+/**
+ * How something is worked out a step, or all the way: `run` does it, and what referred into it
+ * is then seen to still come to what it did, by whoever holds the whole program.
+ */
+export const STEPPER: InjectionKey<(run: () => void) => void> = Symbol('glisp-stepper')
+
+/**
+ * What a host shows a block's nodes with, given where the block is. Where there is one, a block
+ * says only that it is one, and is opened there, rather than being a list of what is in it.
+ */
+export const BLOCK_OPENER: InjectionKey<(path: string) => void> = Symbol('glisp-block-opener')
 
 /** A key that the app around an editor has for something else. See `AstEditor`. */
 export const HOST_KEY: InjectionKey<(event: KeyboardEvent) => boolean> = Symbol('glisp-host-key')
@@ -156,6 +181,15 @@ export const COMMANDS_FOR: InjectionKey<(path: string) => MenuItem[]> =
 /** What the app around an editor has for the slot at a path besides, which goes after what is offered here. */
 export const MORE_COMMANDS_FOR: InjectionKey<(path: string) => MenuItem[]> =
 	Symbol('glisp-more-commands-for')
+
+/**
+ * What the row at each path offers as its menu, of the rows that are there to be seen, for the app
+ * around an editor to offer the same somewhere else, as on a canvas. See `AstEditor`.
+ */
+export const ROW_MENUS: InjectionKey<Map<string, RowMenu>> = Symbol('glisp-row-menus')
+
+/** A row's menu, as it is opened from `from`: what it then opens, as its code, opens from there too. */
+export type RowMenu = (from?: HTMLElement) => MenuItem[]
 
 /** An icon for what a row comes to, if a host has one, such as the shape itself. */
 export const VALUE_ICON: InjectionKey<(value: unknown) => string | null> =
@@ -187,7 +221,7 @@ export const VALUE_PICKER: InjectionKey<ValuePicker> = Symbol('glisp-value-picke
  * How a host has something chosen to go where nothing is, `()`, from among what fits there,
  * rather than its being written. `from` is what was pressed, for that to come up by it.
  */
-export const BLANK_FILLER: InjectionKey<(path: string, from: Element) => void> =
+export const BLANK_FILLER: InjectionKey<(path: string, from: Element, blank?: boolean) => void> =
 	Symbol('glisp-blank-filler')
 
 /** Whether what is around a row is locked, and what is in it with it. */

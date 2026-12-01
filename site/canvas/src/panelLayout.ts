@@ -606,7 +606,8 @@ export function besided(layout: PanelLayout, groups: readonly Group[], to: strin
 		side: target.side,
 		inset: 0,
 		along: target.along,
-		full: target.full,
+		// As long as what is in it, however far what it is beside goes: until it is made to go on.
+		full: false,
 		groups,
 		since: latest(rest) + 1,
 		beside: to,
@@ -658,6 +659,13 @@ export function withFull(layout: PanelLayout, name: string, full: boolean, along
 		const from = along ?? (full && typeof stack.along !== 'number' ? 0 : stack.along)
 		return stack.full === full && stack.along === from ? stack : { ...stack, along: from, full }
 	})
+}
+
+/** `layout` with the stack that has `name` this far from its wall, if it is kept from one by itself. */
+export function withInset(layout: PanelLayout, name: string, inset: number): PanelLayout {
+	return layout.map(stack =>
+		!namesOf(stack.groups).includes(name) || stack.beside !== undefined || stack.inset === inset ? stack : { ...stack, inset }
+	)
 }
 
 export type Join = {

@@ -15,12 +15,16 @@ import {
 	shapeAttributesOf,
 	sidesAfterKey,
 	sourceOfAttributes,
+	TEXT_STYLE_ROW,
+	textStyleOf,
 	withAttribute,
 	withPaintAdded,
 	withPaintDrawn,
 	withPaintTaken,
 } from './toolAttributes'
 import { withAdded } from './quickAdd'
+import { reach } from '@glisp/tweeq/rowsClipboard'
+import { rowsWithAbsent, summaryOf, viewOf } from '@glisp/tweeq/structure'
 
 const env: Env = withGraphics(buildPrelude())
 const first = parse(FIRST_SOURCE) as LetAST
@@ -203,5 +207,38 @@ describe('sides, by the arrow keys while drawing', () => {
 		expect(sidesAfterKey('ngon', shape, 'ArrowLeft')).toBeNull()
 		expect(sidesAfterKey('rect', shape, 'ArrowUp')).toBeNull()
 		expect(sidesAfterKey('ellipse', shape, 'ArrowDown')).toBeNull()
+	})
+})
+
+describe('how the tool that types sets text', () => {
+	it('is a style of text, which says nothing at first', () => {
+		expect(textStyleOf(first, env)).toBe('{}')
+		const style = reach(first, env, TEXT_STYLE_ROW)!.chain.at(-1)!
+		// It is said to be one, and what is in it is shown as one, with what it leaves unsaid.
+		const view = viewOf(style.ast, style.env, style.expected)
+		expect(view.castTo?.label).toBe('Text Style')
+		const [said] = view.slots
+		expect(summaryOf(said!.expected)).toBe('Text Style')
+		const inner = viewOf(said!.ast, said!.env, said!.expected)
+		expect(rowsWithAbsent(inner.slots, inner.missing).map(slot => slot.key)).toEqual([
+			'field:size',
+			'field:font',
+			'field:letterSpacing',
+			'field:variation',
+			'field:align',
+			'field:verticalAlign',
+		])
+	})
+
+	it('is written out as what it says, whatever it says it by', () => {
+		const said = parse('{big = 96 textStyle = ^TextStyle {size: big align: "center"} [paint = (style (path.line [0 0] [1 0]) {fill: "#fff"})]}') as LetAST
+		expect(textStyleOf(said, env)).toBe('{size: 96 align: "center"}')
+	})
+
+	it('is there in what was kept before there was one', () => {
+		const kept = loadedSource('{sides = 7 [paint = (style (path.line [0 0] [1 0]) {fill: "#ff0000" stroke: "#000000"})]}')
+		expect(kept).toContain('sides = 7')
+		expect(kept).toContain('textStyle = ^TextStyle {}')
+		expect(loadedSource(kept)).toBe(kept)
 	})
 })

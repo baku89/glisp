@@ -10,7 +10,7 @@
  * Spec: spec/eval.md — Working backward
  */
 
-import { isHidden, isPinned, lit } from './build.js'
+import { isHidden, isPinned, lit, unnamed } from './build.js'
 import { desugar } from './desugar.js'
 import { childrenOf } from './naming.js'
 import { callParameters } from './infer.js'
@@ -107,7 +107,11 @@ export interface SolveOptions {
 export function solve(root: AST, env: Env, node: AST, value: unknown, options: SolveOptions = {}): Solved {
 	const held = options.held ?? new Set<AST>()
 	const locks = new Map<AST, AST>()
-	const places = placesIn(root, env, locks)
+	const named = new Map<AST, AST>()
+	const places = placesIn(root, env, locks, named)
+	// What is named among others is asked of by what it is without its name, which is nowhere in
+	// the root itself: it is the element that has the name.
+	node = named.get(node) ?? node
 	const nodeEnv = places.has(node) ? places.get(node) : options.at?.(root)?.env
 	if (nodeEnv === undefined) {
 		return failure(node, env, 'not a node that can be edited')
@@ -279,11 +283,11 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 		if (inverse === undefined) return stop(ast, at, 'has no way back')
 
 		// As the function itself would get them, with what failed being the default.
-		const { paramTypes, variadicTail } = head as TypedHostFn
+		const { paramTypes, variadicTail, alsoTakes } = head as TypedHostFn
 		const args = ast.args.map((arg, i) => {
 			const { value } = evaluate(arg, inside)
 			const type = paramTypes[i] ?? variadicTail
-			return type === undefined ? value : coerceTo(type, value)
+			return type === undefined || alsoTakes?.fits(value) === true ? value : coerceTo(type, value)
 		})
 		for (const index of argumentOrder(ast.args, inside)) {
 			const needed = askInverse(inverse, index, wanted, args)
@@ -367,6 +371,11 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 	}
 	if (edits.size === 0) return { ast: root, diagnostics: [] }
 
+	// What is wanted as it already is was not asked to change, and can follow what was: as what
+	// refers to a part that is moved does, which wanting it to stay would never allow.
+	const before = evaluate(node, nodeEnv).value
+	const asked = whereChanged(value, before)
+
 	/** The root with these edits, if it does come to the value. */
 	const attempt = (edits: Edits): AST | null => {
 		const rebuilt = new Map<AST, AST>()
@@ -376,12 +385,40 @@ export function solve(root: AST, env: Env, node: AST, value: unknown, options: S
 		// What is in a function is where the host says it is, in what it sees there now.
 		const there = after.has(now) ? null : options.at?.(next)
 		const got = there ? evaluate(there.node, there.env).value : evaluate(now, after.get(now) ?? nodeEnv).value
-		return same(got, value) ? next : null
+		return same(got, value) || (asked !== value && same(got, asked)) ? next : null
 	}
 	const ast = attempt(withoutNoise(edits)) ?? attempt(edits)
 	return ast === null
 		? failure(node, nodeEnv, 'used in places that do not add up to that value')
 		: { ast, diagnostics: [] }
+}
+
+/**
+ * `wanted`, with each part of it that is as it is in `before` left to come to whatever it does:
+ * `wanted` itself if no part of it is, or if all of it is.
+ */
+function whereChanged(wanted: unknown, before: unknown): unknown {
+	const part = (value: unknown, was: unknown): unknown => {
+		if (value === UNSET || same(was, value)) return UNSET
+		if (Array.isArray(value) && Array.isArray(was) && value.length === was.length) {
+			return value.map((each, i) => part(each, was[i]))
+		}
+		if (isRecord(value) && isRecord(was) && Object.keys(value).length === Object.keys(was).length) {
+			return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, key in was ? part(each, was[key]) : each]))
+		}
+		return value
+	}
+	const loosened = part(wanted, before)
+	// All of it as it was is nothing to do, and none of it is what was asked as it was asked.
+	return loosened === UNSET || !hasUnset(loosened, wanted) ? wanted : loosened
+}
+
+/** Whether `loosened` leaves something to come to whatever it does that `wanted` does not. */
+function hasUnset(loosened: unknown, wanted: unknown): boolean {
+	if (loosened === UNSET) return wanted !== UNSET
+	if (Array.isArray(loosened) && Array.isArray(wanted)) return loosened.some((each, i) => hasUnset(each, wanted[i]))
+	if (isRecord(loosened) && isRecord(wanted)) return Object.keys(loosened).some(key => hasUnset(loosened[key], wanted[key]))
+	return false
 }
 
 /** The edits, without what arithmetic left in the last digits of a number. */
@@ -495,12 +532,14 @@ function refersToChangedFirst(arg: AST, env: Env): boolean {
  * Each node of `root` that can be edited, with the env it stands in. Into `locks`, if given, what
  * of them is inside something locked, by the outermost `@` around it.
  */
-function placesIn(root: AST, env: Env, locks?: Map<AST, AST>): Map<AST, Env> {
+function placesIn(root: AST, env: Env, locks?: Map<AST, AST>, named?: Map<AST, AST>): Map<AST, Env> {
 	const places = new Map<AST, Env>()
 	let lock: AST | null = null
 	const visit = (ast: AST, at: Env): void => {
 		if (ast.kind !== 'fn' && desugar(ast).kind === 'fn') return
 		places.set(ast, at)
+		const bare = unnamed(ast)
+		if (bare !== ast && bare !== (ast as MetaAST).expr) named?.set(bare, ast)
 		if (lock !== null) locks?.set(ast, lock)
 		if (ast.kind === 'meta' && isPinned(ast) && lock === null) {
 			lock = ast

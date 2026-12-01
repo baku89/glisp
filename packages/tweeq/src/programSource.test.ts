@@ -121,7 +121,7 @@ describe('what goes on over several lines', () => {
 
 	it('goes back along, from further in', () => {
 		const inVector = program('[\n  s = (style\n    (f))\n]')
-		const [element] = (inVector.body as VecAST).elements
+		const [element] = (inVector as unknown as VecAST).elements
 		const out = new LetAST([['s', unnamed(element!)]], null)
 		expect(sourceOfProgram(out)).toBe('s = (style\n  (f))')
 	})

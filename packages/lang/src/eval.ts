@@ -209,6 +209,14 @@ function invokeClosureFromJS(c: GlispClosure, args: unknown[]): unknown {
  * checker can recurse: `function` has `paramTypes` / `returnType`,
  * `literal` has its one value, `refine` keeps a pointer to the base.
  */
+/**
+ * The function type a call goes by, from the types of its arguments that are known,
+ * or why they do not go together.
+ */
+export type Specialize = (
+	args: ReadonlyArray<TypeValue>
+) => TypeValue | { readonly error: string }
+
 export type TypeShape =
 	| { readonly kind: 'primitive' }
 	| {
@@ -221,6 +229,11 @@ export type TypeShape =
 			readonly variadicName?: string
 			/** Type variables this signature is generic over. */
 			readonly generics?: ReadonlyArray<string>
+			/**
+			 * What this is for the arguments of a call, when it is more than one function:
+			 * `+` is of numbers, and given vectors of two numbers, of those.
+			 */
+			readonly specialize?: Specialize
 	  }
 	/** A value written where a type is wanted: the type of just that value. */
 	| { readonly kind: 'literal'; readonly value: number | string | boolean }
@@ -750,6 +763,7 @@ export function makeFunctionType(
 		variadicTail?: TypeValue
 		variadicName?: string
 		generics?: ReadonlyArray<string>
+		specialize?: Specialize
 	}
 ): TypeValue {
 	const params = paramTypes.map((t, i) => {
@@ -776,6 +790,7 @@ export function makeFunctionType(
 			? { variadicName: options.variadicName }
 			: {}),
 		...(generics.length > 0 ? { generics } : {}),
+		...(options?.specialize !== undefined ? { specialize: options.specialize } : {}),
 	}
 	return makeType(name, v => typeof v === 'function', UNIT, shape)
 }
@@ -922,6 +937,11 @@ export interface TypedHostFn {
 	/** What those arguments are called, for a path to go by (`rest` if unsaid). */
 	readonly variadicName?: string
 	/**
+	 * What else each argument can be, and what the function can give, past what the
+	 * types above say: `+` is of numbers, and takes vectors of numbers too.
+	 */
+	readonly alsoTakes?: TypeValue
+	/**
 	 * The full type, when it says more than the parameter types above, which
 	 * are what values are checked against at run time: `map` is generic here.
 	 */
@@ -991,23 +1011,26 @@ export function makeTypedFn(
 	fn: (...args: unknown[]) => unknown,
 	paramNames?: ReadonlyArray<string>,
 	variadicTail?: TypeValue,
-	variadicName?: string
+	variadicName?: string,
+	alsoTakes?: TypeValue
 ): TypedHostFn {
+	const as = (t: TypeValue, v: unknown): unknown =>
+		alsoTakes?.fits(v) === true ? v : coerceTo(t, v)
 	const wrapped = (...args: unknown[]): unknown => {
 		const cast: unknown[] = []
 		for (let i = 0; i < paramTypes.length; i++) {
 			const t = paramTypes[i]!
 			const provided = i < args.length ? args[i] : t.default
-			cast.push(coerceTo(t, provided))
+			cast.push(as(t, provided))
 		}
 		if (variadicTail !== undefined) {
 			for (let i = paramTypes.length; i < args.length; i++) {
-				cast.push(coerceTo(variadicTail, args[i]))
+				cast.push(as(variadicTail, args[i]))
 			}
 		}
 		const result = fn(...cast)
 		// Coerce the return value as well — guarantees the declared return type.
-		return coerceTo(returnType, result)
+		return as(returnType, result)
 	}
 	Object.defineProperty(wrapped, '__glispTypedFn', { value: true })
 	Object.defineProperty(wrapped, 'paramTypes', { value: paramTypes })
@@ -1020,6 +1043,9 @@ export function makeTypedFn(
 	}
 	if (variadicName !== undefined) {
 		Object.defineProperty(wrapped, 'variadicName', { value: variadicName })
+	}
+	if (alsoTakes !== undefined) {
+		Object.defineProperty(wrapped, 'alsoTakes', { value: alsoTakes })
 	}
 	return wrapped as TypedHostFn
 }
@@ -1090,6 +1116,9 @@ export function argFits(
 	// What brings a value of what it narrows to the nearest of its own takes any of those.
 	const taking = unwrapLazy(expected)
 	if (taking.nearest !== undefined && taking.shape.kind === 'refine') return argFits(arg, inferred, taking.shape.base)
+	// One of several takes what any of them would: a parameter that can be left out, `(| T unit)`,
+	// takes what `T` alone does.
+	if (taking.shape.kind === 'union' && taking.shape.members.some(member => argFits(arg, inferred, member))) return true
 	// What may be any of several is not known to be wrong while one of them would do, and
 	// is checked when it arrives.
 	const shape = unwrapLazy(inferred).shape
@@ -1188,6 +1217,15 @@ export function withDoc<F extends TypedHostFn>(
 	return fn
 }
 
+/**
+ * Say what to call the parameters of a host function, by name, for a function that no
+ * `^{params}` can be written on, as one that comes with a type as a member.
+ */
+export function withParams<F extends TypedHostFn>(fn: F, params: Readonly<Record<string, string>>): F {
+	Object.defineProperty(fn, 'params', { value: params })
+	return fn
+}
+
 export function isTypedHostFn(v: unknown): v is TypedHostFn {
 	return (
 		typeof v === 'function' &&
@@ -1232,15 +1270,65 @@ export function isOverload(v: unknown): v is OverloadValue {
  * name collision when binding) so the host can surface them.
  */
 export class IO {
+	/**
+	 * Do it, and give what it comes to along with what there is to say of it. An effect that
+	 * was only said how to `run` comes to `()`.
+	 */
+	readonly perform: () => { readonly value: unknown; readonly diagnostics: ReadonlyArray<Diagnostic> }
+
 	constructor(
 		public readonly description: string,
-		public readonly run: () => ReadonlyArray<Diagnostic>
-	) {}
+		public readonly run: () => ReadonlyArray<Diagnostic>,
+		perform?: () => { readonly value: unknown; readonly diagnostics: ReadonlyArray<Diagnostic> }
+	) {
+		this.perform = perform ?? (() => ({ value: UNIT, diagnostics: run() }))
+	}
+
+	/** An effect that comes to something: `perform` does it and gives that, with any diagnostics. */
+	static returning(
+		description: string,
+		perform: () => { readonly value: unknown; readonly diagnostics: ReadonlyArray<Diagnostic> }
+	): IO {
+		return new IO(description, () => perform().diagnostics, perform)
+	}
 }
 
 /** Narrow `unknown` to `IO`. */
 export function isIO(v: unknown): v is IO {
 	return v instanceof IO
+}
+
+/**
+ * When something happens, as a host knows it: a key pressed, or some time gone by. It says so
+ * as a value, as an `IO` says what to do, and evaluating it listens to nothing. A host
+ * subscribes, and `next` is called each time it fires, with nothing to tell: a bang. What
+ * `subscribe` gives back stops it.
+ */
+export class Emitter {
+	constructor(
+		public readonly description: string,
+		public readonly subscribe: (next: () => void) => () => void
+	) {}
+}
+
+/** Narrow `unknown` to `Emitter`. */
+export function isEmitter(v: unknown): v is Emitter {
+	return v instanceof Emitter
+}
+
+/** The key of the metadata that says what fires something to do: `^{on: (emitter.key "s")} save`. */
+export const ON = 'on'
+
+/**
+ * The emitter that `^{on: ...}` on `ast` says, for a host to run what `ast` comes to each time
+ * it fires. What is written there is evaluated in `env`, which listens to nothing. Null if it
+ * says none, or what it says is no emitter.
+ */
+export function emitterSaid(ast: AST, env: Env): Emitter | null {
+	const said = ast.kind === 'meta' ? ast.metadata.get(ON) : undefined
+	if (said === undefined) return null
+	const { value } = evaluate(said, env)
+	return isEmitter(value) ? value : null
 }
 
 // Static type inference lives in infer.ts. Internally exposed via the
@@ -1500,7 +1588,11 @@ function callTypedHostFn(
 		// handles top, function-structural compat, and primitive identity
 		// uniformly.
 		const inferred = infer(argAst, env)
-		if (inferred !== null && !argFits(argAst, inferred, paramType)) {
+		if (
+			inferred !== null &&
+			!argFits(argAst, inferred, paramType) &&
+			!(fn.alsoTakes !== undefined && typeFits(inferred, fn.alsoTakes))
+		) {
 			diagnostics.push(
 				diag(
 					argAst,
@@ -1516,6 +1608,10 @@ function callTypedHostFn(
 		const r = evaluate(argAst, env)
 		push(diagnostics, r.diagnostics)
 		const v = r.value
+		if (fn.alsoTakes?.fits(v) === true) {
+			argValues.push(v)
+			continue
+		}
 		if (v !== UNIT && nearestIn(paramType, v) === null) {
 			diagnostics.push(
 				diag(
@@ -2048,7 +2144,10 @@ function lookupBareName(name: string, env: Env): BindingTarget | null {
 	return null
 }
 
-export function pushLetFrame(ast: AST & { bindings: ReadonlyArray<readonly [string, AST]> }, parent: Env): Env {
+export function pushLetFrame(given: AST, parent: Env): Env {
+	// What names its elements is a frame of them as a block is of its bindings, by the same way in.
+	if (given.kind !== 'let' && !('bindings' in given)) return enterNode(given, parent)
+	const ast = given as AST & { bindings: ReadonlyArray<readonly [string, AST]> }
 	const map = new Map<string, BindingTarget>()
 	const frame: Frame = {
 		ast,
@@ -2402,10 +2501,9 @@ function reifyPrimitive(v: unknown): AST {
 	) {
 		return { kind: 'lit', value: v as never } as never
 	}
-	// non-primitive values can't be losslessly wrapped as a single literal
-	// without a fuller toAst implementation. For now, fall back to a sentinel
-	// that will produce a diagnostic if forced.
-	return { kind: 'sym', name: '#non-reifiable-value#' } as never
+	// What is not written as a literal is given as the value it is: a vector, a record, or what a
+	// host made, which a closure takes as much as a number.
+	return new HostASTClass(v)
 }
 
 /**

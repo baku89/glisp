@@ -213,10 +213,12 @@ describe('what goes on being what it was to a parameter, with no parameter aroun
 		expect(extracted(src, path)).toContain(written)
 	})
 
-	it('has nothing to say of a number, which would be taken for one anyway', () => {
-		const next = extracted(`{c = (path.offset ${R} 5)}`, 'binding:c/arg1')
-		expect(next).toContain('distance = 5')
-		expect(next).not.toContain('^distance 5')
+	it('says that a number is a length, when pulled out, and nothing of one that is only a number', () => {
+		expect(extracted(`{c = (path.offset ${R} 5)}`, 'binding:c/arg1')).toContain('distance = ^SignedLength 5')
+		expect(extracted(`{c = (path.circle [0 0] 5)}`, 'binding:c/arg1')).toContain('radius = ^Length 5')
+		const next = extracted(`{c = (path.offset ${R} 5 "miter" 4)}`, 'binding:c/arg3')
+		expect(next).toContain('miterlimit = 4')
+		expect(next).not.toContain('^')
 	})
 
 	it('is the same to what refers to it, and goes on being drawn', () => {
@@ -235,10 +237,10 @@ describe('what goes on being what it was to a parameter, with no parameter aroun
 	})
 
 	it('works out only what is in a cast, which goes on being what it says', () => {
-		const src = '{c = ^point (vec2.add [1 2] [3 4])}'
+		const src = '{c = ^point (+ [1 2] [3 4])}'
 		const next = (id: string) => print(actionOf(src, 'binding:c', id)!.apply!())
-		expect(next('all')).toBe('{main = [c = ^point [4 6]]}')
-		expect(next('step')).toBe('{main = [c = ^point [4 6]]}')
+		expect(next('all')).toBe('[c = ^point [4 6]]')
+		expect(next('step')).toBe('[c = ^point [4 6]]')
 	})
 
 	it('has nothing to work out of a cast of what is written', () => {
@@ -583,7 +585,7 @@ describe('what else goes around a path', () => {
 		const root = parse('{c = (path.mirror c = (path.circle [0 0] 5) (line.fromPoints [0 0] [0 1])) d = (path.circle /c/c/center: 1)}')
 		const next = renameBindingAt(root, env, 'binding:c/arg0', 'inner')!
 		expect(print(next)).toContain('(path.mirror inner = (path.circle')
-		expect(print(next)).toContain('/main/c/inner/center:')
+		expect(print(next)).toContain('/c/inner/center:')
 		expect(evaluate(next, env).diagnostics.filter(({ level }) => level === 'error')).toEqual([])
 	})
 
@@ -945,14 +947,14 @@ describe('what wants a path, of what has a style', () => {
 
 	it('refers to the path in it when one is picked', () => {
 		expect(picked(`{a = ${STYLED} o = (path.offset ${RECT} 5)}`, 'binding:o/arg0', 'binding:a')).toContain(
-			'o = (path.offset ../a/path: 5)'
+			'o = (path.offset /a/path: 5)'
 		)
 	})
 
 	it('finds it however a style is given it', () => {
 		const given = '(style fill: "#ff0000" path: (path.circle [0 0] 5))'
 		expect(picked(`{a = ${given} o = (path.offset ${RECT} 5)}`, 'binding:o/arg0', 'binding:a')).toContain(
-			'o = (path.offset ../a/path: 5)'
+			'o = (path.offset /a/path: 5)'
 		)
 	})
 
@@ -960,7 +962,7 @@ describe('what wants a path, of what has a style', () => {
 		expect(picked(`{a = ${RECT} o = (path.offset ${RECT} 5)}`, 'binding:o/arg0', 'binding:a')).toContain(
 			'o = (path.offset a 5)'
 		)
-		expect(picked(`{a = ${STYLED} o = 0}`, 'binding:o', 'binding:a')).toContain('o = /main/a')
+		expect(picked(`{a = ${STYLED} o = 0}`, 'binding:o', 'binding:a')).toContain('o = a')
 	})
 
 	it('goes no further in than a style, to what only happens to fit', () => {
@@ -974,8 +976,8 @@ describe('what wants a path, of what has a style', () => {
 
 		it('goes to the path in it, drawing as it did', () => {
 			const next = styled()
-			expect(print(next)).toContain('o = (path.offset ../a/path: 5)')
-			expect(print(next)).toContain('../a/path:)')
+			expect(print(next)).toContain('o = (path.offset /a/path: 5)')
+			expect(print(next)).toContain('/a/path:)')
 			expect(errors(next)).toEqual([])
 			for (const row of ['binding:o', 'binding:u']) {
 				expect(toD(pathOfRow(next, env, row)!.path)).toBe(toD(pathOfRow(parse(SRC), env, row)!.path))
@@ -1087,14 +1089,14 @@ describe('what is moved, where it refers to a place on something else', () => {
 		const next = linked(root, env, 'binding:b', 0, middle)!
 		const moved = changed(next, env, 'binding:b', gripAt(next, env, 'binding:b')!.move!([10, 5]))
 		expect(moved.problem).toBe(null)
-		expect(print(moved.ast!)).toContain('(vec2.midpoint ../../a/start: ../../a/end:)')
+		expect(print(moved.ast!)).toContain('(vec2.midpoint /a/start: /a/end:)')
 		expect(print(moved.ast!)).toContain('(path.line [50 60] [170 100])')
 	})
 
 	it('can refer to the top of a circle, where going round is not exact', () => {
 		const root = parse('{a = (path.circle [100 100] 50) b = (path.circle [0 0] 20)}')
 		const top = snapPointsOf(root, env, sceneOf(root, env)).find(point => point.label === 'top' && point.code !== undefined && isPlaceOf(point, 'binding:a'))!
-		expect(print(linked(root, env, 'binding:b', 0, top)!)).toContain('(- ../../../a/center:/1 ../../../a/radius:)')
+		expect(print(linked(root, env, 'binding:b', 0, top)!)).toContain('(- /a/center:/1 /a/radius:)')
 	})
 
 	it.each([[10, 0], [0, 5], [-7.5, 3.25]] as const)('moves it by %s, %s just as well', (x, y) => {
@@ -1978,7 +1980,7 @@ describe('a matrix', () => {
 
 describe('a square stepped to a rect', () => {
 	const about = (wrapped: (call: string) => string) =>
-		`{main = [a = ${wrapped('(path.square [(- /main/x/origin:/0 (/ ../../../size: 2)) (- /main/x/origin:/1 (/ ../../../size: 2))] 120)')} x = (axes @[10 20])]}`
+		`[a = ${wrapped('(path.square [(- /x/origin:/0 (/ ../../../size: 2)) (- /x/origin:/1 (/ ../../../size: 2))] 120)')} x = (axes @[10 20])]`
 
 	it.each([
 		['by itself', (call: string) => call],
@@ -1986,7 +1988,7 @@ describe('a square stepped to a rect', () => {
 	])('goes on being about its middle, %s, by what it was written to go by', (_, wrapped) => {
 		const root = parse(about(wrapped))
 		const next = withSlotCommand(root, env, ['binding:a'], 'step')!
-		expect(print(next)).toContain('(path.rect [(- /main/x/origin:/0 (/ ../../../size:/0 2)) (- /main/x/origin:/1 (/ ../../../size:/1 2))] [120 120])')
+		expect(print(next)).toContain('(path.rect [(- /x/origin:/0 (/ ../../../size:/0 2)) (- /x/origin:/1 (/ ../../../size:/1 2))] [120 120])')
 		const [was, now] = [evaluate(root, env), evaluate(next, env)]
 		expect(now.diagnostics).toEqual([])
 		expect(JSON.stringify(now.value)).toBe(JSON.stringify(was.value))
@@ -2321,7 +2323,7 @@ describe('the anchors of a path', () => {
 
 describe('the two ends of an edge of a polygon, chosen', () => {
 	it('are points, as what each is wanted as says, and not only vectors', () => {
-		const root = parse('{main = [p = (path.polygon [0 0] [10 0] [10 10] [0 10])]}')
+		const root = parse('[p = (path.polygon [0 0] [10 0] [10 10] [0 10])]')
 		const inspection = inspectRows(root, env, ['binding:p/arg1', 'binding:p/arg2'])!
 		expect(inspection.label).toBe('Points')
 		expect(inspection.args.map(({ label }) => label)).toEqual(['Point'])

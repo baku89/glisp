@@ -1,15 +1,21 @@
 /**
  * An MCP server on the dev server, for an agent to read and edit the program open on the canvas:
- * `claude mcp add --transport http glisp http://localhost:8126/canvas/__mcp`. It only passes each
+ * `claude mcp add --transport http glisp http://localhost:8124/canvas/__mcp`. It only passes each
  * call on to the canvas open from this server, which does it to what it has open, and says what
  * came of it. The canvas listens on `__mcp/tab`, and answers to `__mcp/reply`.
+ *
+ * What an agent has to know to write Glisp for a canvas is in `agent/`, a page per topic, which the
+ * `guide` tool gives from here, with no canvas open. The programs marked `<!-- program -->` there
+ * are run by `agentGuide.test.ts`.
  */
 
+import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { fileURLToPath } from 'node:url'
 
 import type { Plugin } from 'vite'
 
-import { MCP_TOOLS } from './src/mcpTools'
+import { GUIDE_TOPICS, type GuideTopic, MCP_INSTRUCTIONS, MCP_TOOLS } from './src/mcpTools'
 
 /** How long a call waits for the canvas to answer. */
 const TIMEOUT_MS = 20_000
@@ -39,6 +45,21 @@ const bodyOf = (req: IncomingMessage): Promise<string> =>
 const json = (res: ServerResponse, status: number, body: unknown): void => {
 	res.writeHead(status, { 'Content-Type': 'application/json' })
 	res.end(JSON.stringify(body))
+}
+
+/** Where the page of a topic is: written for an agent in `agent/`, or the specification itself. */
+export const guideFile = (topic: GuideTopic): URL =>
+	topic.startsWith('spec-')
+		? new URL(`../../spec/${topic.slice('spec-'.length)}.md`, import.meta.url)
+		: new URL(`./agent/${topic}.md`, import.meta.url)
+
+/** The page of a topic, read anew each time, so that what is written there is what is said. */
+async function guideOf(topic: unknown): Promise<{ ok: boolean; text: string }> {
+	const asked = topic === undefined || topic === null || topic === '' ? 'start' : topic
+	if (!GUIDE_TOPICS.some(known => known === asked)) {
+		return { ok: false, text: `There is no topic called ${String(asked)}. The topics are: ${GUIDE_TOPICS.join(', ')}.` }
+	}
+	return { ok: true, text: await readFile(fileURLToPath(guideFile(asked as GuideTopic)), 'utf8') }
 }
 
 const isImage = (value: unknown): value is { image: string; mimeType: string } =>
@@ -83,8 +104,7 @@ export function mcpServer(base: string): Plugin {
 					protocolVersion: params?.protocolVersion ?? PROTOCOL,
 					capabilities: { tools: {} },
 					serverInfo: { name: 'glisp-canvas', version: '0.0.0' },
-					instructions:
-						'Tools for the Glisp program open on the canvas. Read it with read_program, go into it with slots_at, and ask what fits where with type_at and signature before editing with edit_at. Each edit is one undo step on the canvas.',
+					instructions: MCP_INSTRUCTIONS,
 				})
 			case 'ping':
 				return result({})
@@ -93,6 +113,11 @@ export function mcpServer(base: string): Plugin {
 			case 'tools/call': {
 				const name = params?.name ?? ''
 				if (!MCP_TOOLS.some(tool => tool.name === name)) return error(-32602, `There is no tool called ${name}`)
+				// A page of the guide is here, and needs no canvas to be open.
+				if (name === 'guide') {
+					const { ok, text } = await guideOf((params?.arguments as { topic?: unknown } | undefined)?.topic)
+					return result({ content: [{ type: 'text', text }], ...(ok ? {} : { isError: true }) })
+				}
 				const reply = await call(name, params?.arguments ?? {})
 				if (!reply.ok) return result({ content: [{ type: 'text', text: reply.error ?? 'It failed.' }], isError: true })
 				const { result: value } = reply

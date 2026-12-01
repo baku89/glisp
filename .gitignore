@@ -9,8 +9,8 @@ node_modules
 /site/canvas/dist
 
 # local env files
-.env.local
-.env.*.local
+.env
+.env.*
 
 # Log files
 npm-debug.log*

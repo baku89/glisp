@@ -77,7 +77,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 			/>
 			<div class="footer">
 				<p class="problem">{{ problem }}</p>
-				<InputButton icon="mdi:close" subtle :tooltip="{ content: 'Dismiss', shortcut: ['Esc'] }" @click="emit('dismiss')" />
+				<InputButton icon="mdi:close" ghost :tooltip="{ content: 'Dismiss', shortcut: ['Esc'] }" @click="emit('dismiss')" />
 				<InputButton icon="mdi:check" subtle :tooltip="{ content: 'Confirm', shortcut: ['⌘', '↵'] }" @click="emit('finish')" />
 			</div>
 		</div>

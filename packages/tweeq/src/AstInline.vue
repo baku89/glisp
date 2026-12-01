@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { SlotCommand } from './structure'
 import { type AST, type Diagnostic, type Env, isPinned, MetaAST } from '@glisp/lang'
 import { InputGroup } from 'tweeq/InputGroup'
 import type { MenuItem } from 'tweeq/Menu'
@@ -32,7 +33,10 @@ const menuOf = (slot: Slot): MenuItem[] =>
 		slotMenuItems(
 			slot,
 			parent => emit('change', parent),
-			commandsFor?.(`${props.parentPath}/${slot.key}`)
+			commandsFor?.(`${props.parentPath}/${slot.key}`),
+			(paths => (command: SlotCommand) => linker?.commandTogether?.(paths, command) ?? false)(
+				linker?.together?.(`${props.parentPath}/${slot.key}`) ?? []
+			)
 		),
 		linker === null || isPinned(slot.ast)
 			? []
@@ -50,7 +54,7 @@ const menuOf = (slot: Slot): MenuItem[] =>
 			:key="slot.key"
 			:entry="slot"
 			:path="`${parentPath}/${slot.key}`"
-			:menuItems="menuOf(slot)"
+			:menuItems="() => menuOf(slot)"
 			:read="read"
 			:show="show"
 			:bare="fit !== undefined && fit !== 'side'"

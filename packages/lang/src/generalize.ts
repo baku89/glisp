@@ -4,11 +4,12 @@
  * each is a call to it, coming to what it came to. See eval.md (Going up from several).
  */
 
-import { topType } from './build.js'
+import { named as namedAs, topType } from './build.js'
 import { desugar } from './desugar.js'
 import { enterNode, lookupBareName, namedChildrenOf, pathTarget, toAst } from './eval.js'
 import { expectedTypeAt } from './expectedType.js'
 import { callParameters } from './infer.js'
+import { parse } from './parse.js'
 import { childrenOf, withChildren, withReplaced } from './naming.js'
 import { isBindingName } from './rename.js'
 import { framesIn, fromRootToNode, withPathsFollowed } from './rewrap.js'
@@ -23,6 +24,7 @@ import {
 	PathAST,
 	SymAST,
 	UNWRITTEN_RETURN,
+	VecAST,
 } from './types.js'
 
 /** What the expressions say at one place in them. */
@@ -126,7 +128,26 @@ const capitalized = (name: string): string => name.slice(0, 1).toUpperCase() + n
  * is bound, if a path in it reaches what no path from the root does, or if a path from outside
  * of it reaches into it, as none goes into a function.
  */
-function alone(root: LetAST, env: Env, node: AST, name: string, frames: Map<AST, Env>, definedIn: Env): LetAST | null {
+/**
+ * `called`, with `entries` bound ahead of what first holds one of `instances`: bindings of a
+ * block, or, of a vector, what it names ahead of all it holds, where there is no before or after.
+ */
+function withBoundAhead(
+	root: LetAST | VecAST,
+	called: LetAST | VecAST,
+	entries: readonly (readonly [string, AST])[],
+	holds: (value: AST) => boolean
+): LetAST | VecAST {
+	if (called.kind === 'vec' || root.kind === 'vec') {
+		const elements = called.kind === 'vec' ? called.elements : []
+		return new VecAST([...entries.map(([name, value]) => namedAs(name, value)), ...elements])
+	}
+	const at = root.bindings.findIndex(([, value]) => holds(value))
+	const index = at === -1 ? root.bindings.length : at
+	return new LetAST([...called.bindings.slice(0, index), ...entries, ...called.bindings.slice(index)], called.body)
+}
+
+function alone(root: LetAST | VecAST, env: Env, node: AST, name: string, frames: Map<AST, Env>, definedIn: Env): LetAST | VecAST | null {
 	const inside = new Set<AST>()
 	const gather = (ast: AST): void => {
 		inside.add(ast)
@@ -179,10 +200,8 @@ function alone(root: LetAST, env: Env, node: AST, name: string, frames: Map<AST,
 	if (!closed(node, new Set())) return null
 
 	const made = new FnAST([], [], UNWRITTEN_RETURN, withReplaced(node, fromRoot))
-	const called = withReplaced(root, new Map<AST, AST>([[node, new CallAST(new SymAST(name), [])]])) as LetAST
-	const at = root.bindings.findIndex(([, value]) => contains(value, node))
-	const index = at === -1 ? root.bindings.length : at
-	return new LetAST([...called.bindings.slice(0, index), [name, made] as const, ...called.bindings.slice(index)], called.body)
+	const called = withReplaced(root, new Map<AST, AST>([[node, new CallAST(new SymAST(name), [])]])) as LetAST | VecAST
+	return withBoundAhead(root, called, [[name, made]], value => contains(value, node))
 }
 
 /**
@@ -198,7 +217,7 @@ function alone(root: LetAST, env: Env, node: AST, name: string, frames: Map<AST,
  * Null if `name` is taken or cannot be a name, if a node is not in `root` or is in a function,
  * or if several say nothing in common or nothing differently.
  */
-export function generalized(root: LetAST, env: Env, nodes: readonly AST[], name: string): LetAST | null {
+export function generalized<T extends LetAST | VecAST>(root: T, env: Env, nodes: readonly AST[], name: string): T | null {
 	const taken = namesIn(root)
 	if (!isBindingName(name) || taken.has(name) || nodes.length === 0) return null
 	const frames = framesIn(root, env)
@@ -209,7 +228,7 @@ export function generalized(root: LetAST, env: Env, nodes: readonly AST[], name:
 	if (instances.some(a => instances.some(b => a !== b && contains(a, b)))) return null
 
 	const definedIn = enterNode(root, env)
-	if (instances.length === 1) return alone(root, env, instances[0]!, name, frames, definedIn)
+	if (instances.length === 1) return alone(root, env, instances[0]!, name, frames, definedIn) as T | null
 	const inInstance = (node: AST): boolean => instances.some(instance => instance !== node && contains(instance, node))
 
 	/** Whether a name means the same in the body as it does where `node` is. */
@@ -410,17 +429,12 @@ export function generalized(root: LetAST, env: Env, nodes: readonly AST[], name:
 	const calls = new Map<AST, AST>(
 		instances.map((instance, i) => [instance, new CallAST(new SymAST(name), holes.map(hole => hole.each[i]!))])
 	)
-	const called = withReplaced(root, calls) as LetAST
-	const at = root.bindings.findIndex(([, value]) => instances.some(instance => contains(value, instance)))
-	const index = at === -1 ? root.bindings.length : at
-	const placed = new LetAST(
-		[
-			...called.bindings.slice(0, index),
-			...[...beside].map(([first, { name: constant }]) => [constant, first] as const),
-			[name, made] as const,
-			...called.bindings.slice(index),
-		],
-		called.body
+	const called = withReplaced(root, calls) as LetAST | VecAST
+	const placed = withBoundAhead(
+		root,
+		called,
+		[...[...beside].map(([first, { name: constant }]) => [constant, first] as const), [name, made] as const],
+		value => instances.some(instance => contains(value, instance))
 	)
 
 	// Paths go on reaching what is still there, and what is bound beside is referred to by name.
@@ -439,5 +453,68 @@ export function generalized(root: LetAST, env: Env, nodes: readonly AST[], name:
 		const constant = 'message' in target ? undefined : values.get(bare(target.ast))
 		if (constant !== undefined) byName.set(ast, new SymAST(constant))
 	}
-	return withReplaced(followed, byName) as LetAST
+	return withReplaced(followed, byName) as T
+}
+
+/** The names written anywhere in `ast`, for a parameter not to be taken for one of them. */
+function symbolsIn(ast: AST, found = new Set<string>()): Set<string> {
+	if (ast.kind === 'sym') found.add(ast.name)
+	childrenOf(ast).forEach(child => symbolsIn(child, found))
+	return found
+}
+
+/**
+ * `root`, with a function `name` bound in it that the call `node` is now a call to: the arguments
+ * at `holes` are its parameters, which the call goes on giving it, and the rest of what the call
+ * said is in its body. One parameter alone is written as `%`, where nothing else there is.
+ *
+ * Null if `name` is taken or cannot be a name, if `node` is not a call in `root`, or if `holes`
+ * are not arguments of it, each once.
+ */
+export function partiallyApplied<T extends LetAST | VecAST>(
+	root: T,
+	env: Env,
+	node: AST,
+	holes: readonly number[],
+	name: string
+): T | null {
+	const call = bare(node)
+	if (!isBindingName(name) || namesIn(root).has(name) || call.kind !== 'call') return null
+	const at = [...new Set(holes)].sort((a, b) => a - b)
+	if (at.length === 0 || at.length !== holes.length || at.some(i => !Number.isInteger(i) || i < 0 || i >= call.args.length)) return null
+	const frame = framesIn(root, env).get(call)
+	if (frame === undefined) return null
+
+	// Each parameter is called what the call's function calls it, as far as that is a name to spare.
+	const said = callParameters(call, enterNode(call, frame))?.names
+	const used = symbolsIn(call)
+	const params = at.map((i, n) => {
+		const stem = said?.[i] !== undefined && isBindingName(said[i]) ? said[i] : (['x', 'y', 'z'][n] ?? 'x')
+		let called = stem
+		for (let k = 2; used.has(called); k++) called = `${stem}${k}`
+		used.add(called)
+		return called
+	})
+	// And is of the type wanted where it was, as far as that has a name where the function is bound.
+	const definedIn = enterNode(root, env)
+	const typeOf = (i: number): AST => {
+		const expected = expectedTypeAt(call, i, enterNode(call, frame))
+		const written = expected === null ? topType : toAst(expected, definedIn)
+		return written.kind === 'sym' && lookupBareName(written.name, definedIn) !== null ? written : topType
+	}
+	const bodyWith = (names: readonly string[]): CallAST =>
+		new CallAST(
+			call.head,
+			call.args.map((arg, i) => (at.includes(i) ? new SymAST(names[at.indexOf(i)]!) : arg)),
+			call.kwargs
+		)
+	// `%` belongs to the nearest `#`, so it is only for where none is written already.
+	const short = at.length === 1 && !used.has('%') && !/[#%]/.test(call.print())
+	const made = short
+		? parse(`#${bodyWith(['%']).print()}`)
+		: new FnAST([], params.map((param, n): FnParam => ({ name: param, type: typeOf(at[n]!) })), UNWRITTEN_RETURN, bodyWith(params))
+
+	const called = withReplaced(root, new Map<AST, AST>([[call, new CallAST(new SymAST(name), at.map(i => call.args[i]!))]])) as LetAST | VecAST
+	const placed = withBoundAhead(root, called, [[name, made]], value => contains(value, call))
+	return withPathsFollowed(root, placed, env) as T
 }

@@ -43,6 +43,7 @@ import {
 	tabbed,
 	takenOn,
 	withFull,
+	withInset,
 	without,
 } from './panelLayout'
 
@@ -65,6 +66,8 @@ export interface PanelHandle {
 	readonly freeHeight: () => number
 	/** It is as large as what is in it says, as a toolbar is, and is no tab of anything. */
 	readonly fixed?: boolean
+	/** It is as long as what is in it, which a drag of the line between it and another leaves as it is. */
+	readonly keepsLength?: () => boolean
 }
 
 export interface PanelTab {
@@ -92,6 +95,8 @@ export interface PanelDock {
 	stackOf(name: string): Stack | undefined
 	tabsOf(name: string): readonly PanelTab[]
 	setWidth(name: string, width: number): void
+	/** Sets how wide the one panel is, and none that it is joined to: how long it is, along the top or the bottom. */
+	setOwnWidth(name: string, width: number): void
 	/** How tall it is, and each that it is joined to across the top or the bottom. */
 	setHeight(name: string, height: Height): void
 	setFull(name: string, full: boolean, along?: Stack['along']): void
@@ -99,6 +104,8 @@ export interface PanelDock {
 	merge(name: string, neighbor: string): void
 	/** Moves its stack along its edge, leaving the rest as it is. */
 	setAlong(name: string, along: number): void
+	/** Sets how far from its wall the stack that has `name` is. */
+	setInset(name: string, inset: number): void
 	/** What has to give way when this panel's end is moved, within its stack. */
 	acrossLine(name: string, grows: PanelBox['grows']): PanelHandle | null
 	/** The panel whose side this one is joined to, toward the wall, which gives way at that side. */
@@ -350,23 +357,27 @@ export function usePanelLayout(
 			window.removeEventListener('pointerup', onUp)
 			window.removeEventListener('pointercancel', onCancel)
 			const join = joining.value
-			if (commit && join !== null) {
-				const target = handles.value.get(join.to)
-				layout.value =
-					join.kind === 'tab'
-						? tabbed(layout.value, groups, join.to)
-						: join.kind === 'beside'
-							? besided(layout.value, groups, join.to)
-							: joined(layout.value, groups, join.to, join.at)
-				if (target !== undefined && !target.fixed && join.kind !== 'beside') {
-					setWidth(name, target.width.value)
-					if (join.kind === 'tab') setOpen(name, target.open.value)
+			// Whatever comes of where it lands, it is let go of: nothing is left held once the pointer is up.
+			try {
+				if (commit && join !== null) {
+					const target = handles.value.get(join.to)
+					layout.value =
+						join.kind === 'tab'
+							? tabbed(layout.value, groups, join.to)
+							: join.kind === 'beside'
+								? besided(layout.value, groups, join.to)
+								: joined(layout.value, groups, join.to, join.at)
+					if (target !== undefined && !target.fixed && join.kind !== 'beside') {
+						setWidth(name, target.width.value)
+						if (join.kind === 'tab') setOpen(name, target.open.value)
+					}
+					if (join.kind !== 'tab') fitStack(name)
 				}
-				if (join.kind !== 'tab') fitStack(name)
+				if (commit && join === null && start !== null) layout.value = settled(layout.value, name)
+			} finally {
+				joining.value = null
+				held.value = []
 			}
-			if (commit && join === null && start !== null) layout.value = settled(layout.value, name)
-			joining.value = null
-			held.value = []
 			if (start === null) return
 			options?.onEnd?.()
 			// A click comes after this, on what was only being held.
@@ -431,6 +442,10 @@ export function usePanelLayout(
 			})
 		},
 		setWidth,
+		setOwnWidth(name, width) {
+			const handle = handles.value.get(name)
+			if (handle !== undefined && !handle.fixed) handle.width.value = width
+		},
 		setHeight,
 		setFull(name, full, along) {
 			layout.value = withFull(layout.value, name, full, along)
@@ -448,6 +463,9 @@ export function usePanelLayout(
 			const beside = stackOf(layout.value, name)?.beside
 			const handle = beside === undefined ? undefined : handles.value.get(beside)
 			return beside === undefined || handle === undefined ? null : { name: beside, handle }
+		},
+		setInset(name, inset) {
+			layout.value = withInset(layout.value, name, inset)
 		},
 		setAlong(name, along) {
 			const stack = stackOf(layout.value, name)

@@ -5,9 +5,11 @@
  * One session is one row, however many presses it took, until it is let go of.
  */
 
+import { type Program } from '@glisp/tweeq/structure'
 import { type AST, type Env, type LetAST, parse, print, toAst } from '@glisp/lang'
 import { withLayerAdded } from '@glisp/tweeq/structure'
 
+import { flatFill } from './gradient'
 import { type Paint, PAINT_KEYS, styleOf, type Vec } from './graphics'
 import { nameOfKind, type ShapeAttributes } from './scene'
 import { paintOfLine, withPaintDrawn } from './toolAttributes'
@@ -91,7 +93,7 @@ export const spray: Brush<SprayState> = {
 	source: ({ seed, points }, { paint, shape }) =>
 		points.length === 0
 			? null
-			: `(spray ${places(points)} ${seed} ${shape.sprayMinRadius} ${shape.sprayMaxRadius} ${shape.sprayJitter} ${color(paint.fill)} ${color(shape.fill2)})`,
+			: `(spray ${places(points)} ${seed} ${shape.sprayMinRadius} ${shape.sprayMaxRadius} ${shape.sprayJitter} ${color(flatFill(paint.fill))} ${color(shape.fill2)})`,
 	guides: () => ({}),
 	reach: ({ shape }) => shape.sprayJitter + shape.sprayMaxRadius,
 }
@@ -155,7 +157,7 @@ export const triangleStrip: Brush<PlacesState & { readonly seed: number }> = {
 		const points = through(state, final)
 		return points.length < 3
 			? null
-			: `(triangleStrip ${places(points)} ${state.seed} ${color(paint.fill)} ${color(shape.fill2)})`
+			: `(triangleStrip ${places(points)} ${state.seed} ${color(flatFill(paint.fill))} ${color(shape.fill2)})`
 	},
 	guides: state => {
 		const points = through(state, false)
@@ -431,15 +433,62 @@ export type BrushName = keyof typeof BRUSHES
 
 export const isBrush = (tool: unknown): tool is BrushName => typeof tool === 'string' && tool in BRUSHES
 
+// -----------------------------------------------------------------------------
+// A tool the program says it has: a function of places, called with where it was used
+// -----------------------------------------------------------------------------
+
+/** What the tool a program has is known by among the tools, before the name of its function. */
+export const PROGRAM_TOOL = 'program:'
+export const isProgramTool = (tool: unknown): tool is `program:${string}` => typeof tool === 'string' && tool.startsWith(PROGRAM_TOOL)
+
+/** How a tool a program has is used: a click for a function of one place, a drag for one of two, and a click for each of any number. */
+export type ToolUse = 'click' | 'drag' | 'places'
+
+interface DragState {
+	readonly from: Vec | null
+	readonly to: Vec | null
+}
+
+/**
+ * The tool that the function `fn` of the program is: what it draws is a call of it, with where it
+ * was clicked, from and to where it was dragged, or the places it was clicked at, in order.
+ */
+export function programBrush(fn: string, use: ToolUse): Brush {
+	const call = (given: readonly Vec[]): string => `(${fn} ${given.map(place).join(' ')})`
+	if (use === 'places') {
+		return {
+			kind: fn,
+			painted: 'line',
+			...placing,
+			source: (state: PlacesState, _, final) => {
+				const given = through(state, final)
+				return given.length === 0 ? null : call(given)
+			},
+		}
+	}
+	return {
+		kind: fn,
+		painted: 'line',
+		oneStroke: true,
+		start: (): DragState => ({ from: null, to: null }),
+		press: (_: DragState, at: Vec): DragState => ({ from: at, to: at }),
+		drag: (state: DragState, at: Vec): DragState => ({ ...state, to: at }),
+		move: (state: DragState): DragState => state,
+		release: (state: DragState, at: Vec): DragState => ({ ...state, to: at }),
+		guides: ({ from, to }: DragState): Guides => ({ points: [from, to].filter((at): at is Vec => at !== null) }),
+		source: ({ from, to }: DragState) => (from === null || to === null ? null : call(use === 'click' ? [to] : [from, to])),
+	}
+}
+
 /** `base`, with what `brush` has come to in a row of its own, or as it was if that is nothing. */
 export function brushed<S>(
-	base: LetAST,
+	base: Program,
 	env: Env,
 	brush: Brush<S>,
 	state: S,
 	context: BrushContext,
 	final: boolean
-): LetAST {
+): Program {
 	const source = brush.source(state, context, final)
 	if (source === null) return base
 	const name = nameOfKind(base, brush.kind)

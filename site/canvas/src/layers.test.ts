@@ -1,4 +1,4 @@
-import { type AST, buildPrelude, check, evaluate, infer, LetAST, parse as expression, print, typeFits, type TypeValue } from '@glisp/lang'
+import { type AST, buildPrelude, check, evaluate, infer, LetAST, parse as expression, print, typeFits, type TypeValue, VecAST } from '@glisp/lang'
 import { combined, filtersFor, nameMadeBy, wrappedAt } from '@glisp/tweeq/filters'
 import { isOpenListed, layersOf, moveBinding, renameBindingAt, viewOf, withLayerAdded, withOpenListed, withOpenRow } from '@glisp/tweeq/structure'
 import { pastedRows, reach, withoutRows } from '@glisp/tweeq/rowsClipboard'
@@ -33,16 +33,16 @@ describe('what a program draws', () => {
 
 	it('leaves out what is only named, even if it could be drawn', () => {
 		expect(drawn(`{base = ${P(1)} [a = (path.offset base 2)]}`)).toEqual(['a'])
-		expect(drawn(`{a = ${P(1)} main = []}`)).toEqual([])
+		expect(drawn(`{a = ${P(1)} []}`)).toEqual([])
 	})
 
 	it('draws the same thing twice, if it is held twice', () => {
-		expect(drawn(`[a = ${P(1)} b = ${P(2)} a]`)).toEqual(['element:2', 'b', 'a'])
+		expect(drawn(`[a = ${P(1)} b = ${P(2)} a]`)).toEqual(['2', 'b', 'a'])
 	})
 
 	it('goes into a group, keeping its order in there, and draws what has no name', () => {
 		expect(drawn(`[a = ${P(1)} g = [b = ${P(2)} c = ${P(3)}]]`)).toEqual(['g/c', 'g/b', 'a'])
-		expect(drawn(`{[${P(1)}]}`)).toEqual(['element:0'])
+		expect(drawn(`{[${P(1)}]}`)).toEqual(['0'])
 	})
 
 	it('can be seen from outside of its vector, and sees it', () => {
@@ -54,16 +54,16 @@ describe('a program from before', () => {
 	const after = (source: string) => print(withLayersFromOrder(parse(source), env))
 
 	it('holds what draws anything, what was drawn last coming first', () => {
-		expect(after(`{r = 10 a = ${P(1)} b = ${P(2)}}`)).toBe(`{r = 10 main = [b = ${P(2)} a = ${P(1)}]}`)
+		expect(after(`{r = 10 a = ${P(1)} b = ${P(2)}}`)).toBe(`[r = 10 b = ${P(2)} a = ${P(1)}]`)
 	})
 
 	it('has its groups come to hold what they did', () => {
-		expect(after(`{g = {a = ${P(1)} n = 1}}`)).toBe(`{main = [g = {n = 1 [a = ${P(1)}]}]}`)
+		expect(after(`{g = {a = ${P(1)} n = 1}}`)).toBe(`[g = {n = 1 [a = ${P(1)}]}]`)
 	})
 
 	it('has a vector, even with nothing in it, and is left alone once it has one', () => {
-		expect(after('{n = 1}')).toBe('{n = 1 main = []}')
-		const now = `{n = 1 main = [a = ${P(1)}]}`
+		expect(after('{n = 1}')).toBe('[n = 1]')
+		const now = `[n = 1 a = ${P(1)}]`
 		expect(after(now)).toBe(now)
 	})
 })
@@ -89,11 +89,11 @@ describe('editing what is drawn', () => {
 		expect(order(moveBinding(root(ABC), env, 'binding:a', 'binding:c', 'after'))).toEqual(['b', 'c', 'a'])
 	})
 
-	it('is no longer drawn, dragged beside what is only named, and the other way', () => {
+	it('is drawn as it was wherever it is dragged, among what is not drawn as anywhere else, and so is what is out of sight', () => {
 		const source = `{n = 1 [a = ${P(1)} b = ${P(2)}]}`
-		expect(order(moveBinding(root(source), env, 'binding:a', 'binding:n', 'after'))).toEqual(['b'])
+		expect(order(moveBinding(root(source), env, 'binding:a', 'binding:n', 'before'))).toEqual(['a', 'b'])
 		const unnamed = `{m = ${P(3)} [a = ${P(1)}]}`
-		expect(order(moveBinding(root(unnamed), env, 'binding:m', 'binding:a', 'before'))).toEqual(['m', 'a'])
+		expect(order(moveBinding(root(unnamed), env, 'binding:m', 'binding:a', 'before'))).toEqual(['a'])
 	})
 
 	it('goes into a group by being dragged there', () => {
@@ -103,7 +103,7 @@ describe('editing what is drawn', () => {
 
 	it('shows what is only named first, and then what is held, in its order', () => {
 		const keys = viewOf(root(`{n = 1 [b = ${P(2)} a = ${P(1)} ${P(3)}]}`), env).slots.map(({ key }) => key)
-		expect(keys).toEqual(['binding:n', 'binding:b', 'binding:a', 'element:2'])
+		expect(keys).toEqual(['binding:n', 'binding:b', 'binding:a', '3'])
 	})
 
 	it('goes to the front by what is held', () => {
@@ -175,7 +175,7 @@ describe('what is put around what is drawn', () => {
 		const root = parse(held) as LetAST
 		const value = valueOfRow(root, env, 'binding:b')
 		const next = wrappedAt(root, env, 'binding:b', filter([value], 'path.offset'))
-		expect(next).toBeInstanceOf(LetAST)
+		expect(next).toBeInstanceOf(VecAST)
 		expect(layersOf(next as LetAST)).toEqual(['a', 'b', 'c'])
 		expect(print(bound((next as LetAST))[1]![1])).toContain('path.offset')
 	})
@@ -207,7 +207,7 @@ describe('what is put around what is drawn', () => {
 	it('has a path through what is named again follow it', () => {
 		const root = parse('{c = (path.mirror c = (path.circle [0 0] 5) (line.fromPoints [0 0] [0 1])) d = (path.circle /c/c/center: 1)}')
 		const next = renameBindingAt(root, env, 'binding:c', 'mirror1')!
-		expect(print(next)).toContain('d = (path.circle /main/mirror1/c/center: 1)')
+		expect(print(next)).toContain('d = (path.circle /mirror1/c/center: 1)')
 		expect(print(next)).toContain('mirror1 = (path.mirror c = ')
 	})
 
@@ -233,8 +233,8 @@ describe('what is put around what is drawn', () => {
 
 		it('goes on going there, whichever is the subject', () => {
 			for (const [names, center] of [
-				[['ngon', 'dots'], '/main/ngon/path:/ngon/center:'],
-				[['dots', 'ngon'], '/main/dots/path:/ngon/center:'],
+				[['ngon', 'dots'], '/ngon/path:/ngon/center:'],
+				[['dots', 'ngon'], '/dots/path:/ngon/center:'],
 			] as const) {
 				const next = on(styled)(...names)('path.subtract')
 				expect(next).not.toBeNull()
@@ -245,25 +245,25 @@ describe('what is put around what is drawn', () => {
 
 		it('has what referred to one from elsewhere follow it', () => {
 			const next = on(styled)('ngon', 'dots')('path.subtract')!
-			expect(print(next)).toContain('other = (path.circle /main/ngon/path:/dots/a:/center: 1)')
+			expect(print(next)).toContain('other = (path.circle /ngon/path:/dots/a:/center: 1)')
 			expect(problems(next)).toEqual([])
 		})
 
 		it('goes by the name it had, which it keeps in there', () => {
 			const next = on(`[a = ${NGON} b = ${NGON} c = ${NGON} d = (path.circle /c/center: 1)]`)('a', 'b', 'c')('path.unite')!
-			expect(print(next)).toContain('d = (path.circle /main/a/c/center: 1)')
+			expect(print(next)).toContain('d = (path.circle /a/c/center: 1)')
 			expect(problems(next)).toEqual([])
 		})
 
 		it('has a path that climbs out of what is given go on to what it reached', () => {
-			const climbing = `[a = ${NGON} b = (path.circle ../a/center: 1) c = (path.circle [5 5] ../a/radius:)]`
+			const climbing = `[a = ${NGON} b = (path.circle /a/center: 1) c = (path.circle [5 5] /a/radius:)]`
 			const next = on(climbing)('a', 'b')('path.subtract')!
-			expect(print(next)).toContain('b = (path.circle ../a/center: 1)')
-			expect(print(next)).toContain('c = (path.circle [5 5] ../a/a/radius:)')
+			expect(print(next)).toContain('b = (path.circle /a/a/center: 1)')
+			expect(print(next)).toContain('c = (path.circle [5 5] /a/a/radius:)')
 			expect(problems(next)).toEqual([])
 			const out = on(climbing)('b', 'c')('path.unite')!
-			expect(print(out)).toContain('b = (path.circle ../../a/center: 1)')
-			expect(print(out)).toContain('c = (path.circle [5 5] ../../a/radius:)')
+			expect(print(out)).toContain('b = (path.circle /a/center: 1)')
+			expect(print(out)).toContain('c = (path.circle [5 5] /a/radius:)')
 			expect(problems(out)).toEqual([])
 		})
 
@@ -456,22 +456,13 @@ describe('a vector of what is drawn, with no names, as a spray comes to', () => 
 
 	it('is let go of as a group is, each going where it was held', () => {
 		const result = ungrouped(root as LetAST, env, [S])!
-		expect(result.rows).toEqual(['element:1', 'element:2', 'element:3'])
-		expect(sceneOf(result.ast, env).map(({ row }) => row).filter(row => row.startsWith('element:'))).toEqual([
-			'element:3',
-			'element:2',
-			'element:1',
-		])
-	})
-
-	it('is left as it is, if it is not held, so that nothing goes', () => {
-		const unheld = parse(`{s = [${circle(0)} ${circle(10)}] [o = ${P(1)}]}`) as LetAST
-		expect(ungrouped(unheld, env, [S])).toBeNull()
+		expect(result.rows).toEqual(['1', '2', '3'])
+		expect(sceneOf(result.ast, env).map(({ row }) => row).filter(row => /^\d+$/.test(row))).toEqual(['3', '2', '1'])
 	})
 
 	it('has the one thing a call was made from go by the name of the row, not by its own as well', () => {
 		const held = parse(`[
-			transform1 = ^{open: true} (style (path.transform fuse1 = ^{open: true} (path.fuse line = (path.polyline [-50 /main/axes1/origin:/1] [0 40] [(negate ../../points:/0/0) ../points:/0/1]) arc = (path.arcThrough ../line/points:/2 [0 -30] ../line/points:/0)) (mat2d.translate [60 20])) {stroke: "#a17ec0" width: 9})
+			transform1 = ^{open: true} (style (path.transform fuse1 = ^{open: true} (path.fuse line = (path.polyline [-50 /axes1/origin:/1] [0 40] [(negate ../../points:/0/0) ../points:/0/1]) arc = (path.arcThrough ../line/points:/2 [0 -30] ../line/points:/0)) (mat2d.translate [60 20])) {stroke: "#a17ec0" width: 9})
 			axes1 = (axes @[0 0])
 		]`) as LetAST
 		const result = ungrouped(held, env, ['binding:transform1'])!
@@ -637,14 +628,14 @@ describe('grouping inside of a group', () => {
 
 	it('lets go of a group where it is', () => {
 		const result = ungrouped(root, env, ['binding:o/binding:g'])!
-		expect(print(result.ast)).toBe(`{main = [o = [a = ${X} b = ${Y} d = ${Z}] c = ${P(4)}]}`)
+		expect(print(result.ast)).toBe(`[o = [a = ${X} b = ${Y} d = ${Z}] c = ${P(4)}]`)
 		expect(result.rows).toEqual(['binding:o/binding:a', 'binding:o/binding:b'])
 	})
 
 	it('groups where they are', () => {
 		const result = grouped(root, env, ['binding:o/binding:g', 'binding:o/binding:d'])!
 		expect(result.row).toBe('binding:o/binding:group1')
-		expect(print(result.ast)).toBe(`{main = [o = [group1 = [g = [a = ${X} b = ${Y}] d = ${Z}]] c = ${P(4)}]}`)
+		expect(print(result.ast)).toBe(`[o = [group1 = [g = [a = ${X} b = ${Y}] d = ${Z}]] c = ${P(4)}]`)
 	})
 
 	it('does not group across blocks', () => {
@@ -654,36 +645,36 @@ describe('grouping inside of a group', () => {
 	it('lets go of one in each of two blocks, at once', () => {
 		const two = parse(`[o = [g = [a = ${X}]] h = [b = ${Y}]]`) as LetAST
 		const result = ungrouped(two, env, ['binding:o/binding:g', 'binding:h'])!
-		expect(print(result.ast)).toBe(`{main = [o = [a = ${X}] b = ${Y}]}`)
+		expect(print(result.ast)).toBe(`[o = [a = ${X}] b = ${Y}]`)
 	})
 })
 
 describe('what is taken away, that something was drawn by', () => {
 	it('leaves that drawn where it was, at what it came to', () => {
-		const before = parse('[r = (path.rect [0 0] [100 40]) c = (path.circle [(lerp /main/r/origin:/0 (+ /main/r/origin:/0 /main/r/size:/0) 0.2) /main/r/origin:/1] 10)]')
+		const before = parse('[r = (path.rect [0 0] [100 40]) c = (path.circle [(lerp /r/origin:/0 (+ /r/origin:/0 /r/size:/0) 0.2) /r/origin:/1] 10)]')
 		const { ast, rows } = keptReferences(before, withoutRows(before, env, ['binding:r']), env)
-		expect(print(ast)).toBe('{main = [c = (path.circle [20 0] 10)]}')
+		expect(print(ast)).toBe('[c = (path.circle [20 0] 10)]')
 		expect(rows).toEqual(['binding:c/arg0'])
 	})
 
 	it('leaves what a point is between, and how far, as it was: only the end it lost is what it came to', () => {
 		const before = parse(
-			'[point2 = ^point (vec2.lerp [-222.6 -583.9] ../../line5/path:/end: 0.493) line5 = (style (path.line [-428 -498] [-142.1 -938.8]) {stroke: "#32db86" width: 11})]'
+			'[point2 = ^point (vec2.lerp [-222.6 -583.9] /line5/path:/end: 0.493) line5 = (style (path.line [-428 -498] [-142.1 -938.8]) {stroke: "#32db86" width: 11})]'
 		)
 		const { ast } = keptReferences(before, withoutRows(before, env, ['binding:line5']), env)
-		expect(print(ast)).toBe('{main = [point2 = ^point (vec2.lerp [-222.6 -583.9] [-142.1 -938.8] 0.493)]}')
+		expect(print(ast)).toBe('[point2 = ^point (vec2.lerp [-222.6 -583.9] [-142.1 -938.8] 0.493)]')
 	})
 
 	it('is still a point, as it was cast to one, where all of it is what it came to', () => {
-		const before = parse('[p = ^point (vec2.add ../../l/path:/end: [1 1]) l = (path.line [0 0] [10 10])]')
+		const before = parse('[p = ^point (+ /l/path:/end: [1 1]) l = (path.line [0 0] [10 10])]')
 		const { ast } = keptReferences(before, withoutRows(before, env, ['binding:l']), env)
-		expect(print(ast)).toMatch(/^\{main = \[p = \^point /)
+		expect(print(ast)).toMatch(/^\[p = \^point /)
 	})
 })
 
 describe('rows that are open', () => {
 	const SOURCE =
-		'{main = [a = (path.circle [0 0] 10) g = {b = (path.rect [0 0] [5 5]) [b]} m = ^mat2d [1 0 0 1 0 0] t = (path.transform (path.circle [0 0] 3) (mat2d.trs [5 0]))]}'
+		'[a = (path.circle [0 0] 10) g = {b = (path.rect [0 0] [5 5]) [b]} m = ^mat2d [1 0 0 1 0 0] t = (path.transform (path.circle [0 0] 3) (mat2d.trs [5 0]))]'
 	const ROWS = ['binding:a', 'binding:a/arg0', 'binding:g', 'binding:g/binding:b', 'binding:m', 'binding:m/arg0', 'binding:t', 'binding:t/arg1']
 	const opened = (root: AST, path: string): AST => {
 		const chain = reach(root, env, path)!.chain
@@ -707,7 +698,7 @@ describe('rows that are open', () => {
 
 describe('a double click on a row in a list', () => {
 	const root = parse(
-		'{main = [r = (path.rect [0 0] [10 10]) g = {a = (path.circle [0 0] 5) [a]} t = (path.transform (path.circle [0 0] 3) (mat2d.trs [5 0]))]}'
+		'[r = (path.rect [0 0] [10 10]) g = {a = (path.circle [0 0] 5) [a]} t = (path.transform (path.circle [0 0] 3) (mat2d.trs [5 0]))]'
 	)
 	const dive = (row: string, isolation: readonly string[] = []) => diveIntoRow(root, env, row, isolation, [])
 

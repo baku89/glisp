@@ -1,4 +1,4 @@
-import { buildPrelude, type Env, evaluate, type LetAST, print } from '@glisp/lang'
+import { buildPrelude, type Env, evaluate, type LetAST, print, type VecAST } from '@glisp/lang'
 import { parse } from './program.testing'
 import { describe, expect, it } from 'vitest'
 
@@ -17,6 +17,8 @@ import {
 	viewBetween,
 	viewToFit,
 	withFileDropped,
+	pasteStep,
+	withRowsMoved,
 } from './rows'
 import { layersOf } from '@glisp/tweeq/structure'
 import { sceneOf } from './scene'
@@ -52,7 +54,7 @@ describe('arranged', () => {
 describe('grouped', () => {
 	it('has them in one, where the last of them was', () => {
 		const result = grouped(parse(program) as LetAST, env, ['binding:a', 'binding:c'])!
-		expect(print(result.ast)).toBe('{main = [group1 = [a = 1 c = 3] b = 2 d = 4]}')
+		expect(print(result.ast)).toBe('[group1 = [a = 1 c = 3] b = 2 d = 4]')
 		expect(result.row).toBe('binding:group1')
 	})
 
@@ -68,9 +70,9 @@ describe('grouped', () => {
 	})
 
 	it('has a path go on reaching what it did, however many levels away it is now', () => {
-		const root = parse('{a = (path.circle [0 0] 1) b = (path.rect ../a/center: [1 1])}') as LetAST
+		const root = parse('{a = (path.circle [0 0] 1) b = (path.rect /a/center: [1 1])}') as LetAST
 		const { ast } = grouped(root, env, ['binding:b'])!
-		expect(print(ast)).toBe('{main = [group1 = [b = (path.rect ../../a/center: [1 1])] a = (path.circle [0 0] 1)]}')
+		expect(print(ast)).toBe('[group1 = [b = (path.rect /a/center: [1 1])] a = (path.circle [0 0] 1)]')
 		expect(evaluate(ast, env).diagnostics).toEqual([])
 	})
 
@@ -81,8 +83,8 @@ describe('grouped', () => {
 
 describe('ungrouped', () => {
 	it('lets them go, where it was', () => {
-		const result = ungrouped(parse('{b = 2 main = [g = [a = 1 c = 3] d = 4]}') as LetAST, env, ['binding:g'])!
-		expect(print(result.ast)).toBe('{b = 2 main = [a = 1 c = 3 d = 4]}')
+		const result = ungrouped(parse('[b = 2 g = [a = 1 c = 3] d = 4]') as LetAST, env, ['binding:g'])!
+		expect(print(result.ast)).toBe('[b = 2 a = 1 c = 3 d = 4]')
 		expect(result.rows).toEqual(['binding:a', 'binding:c'])
 	})
 
@@ -102,58 +104,58 @@ describe('ungrouped, of what a path is made from', () => {
 
 	it('leaves what is made from one path as that path, by the same name', () => {
 		const result = of(`[c = (path.offset ${R} 5)]`)!
-		expect(print(result.ast)).toBe(`{main = [c = ${R}]}`)
+		expect(print(result.ast)).toBe(`[c = ${R}]`)
 		expect(result.rows).toEqual(['binding:c'])
 	})
 
 	it('takes off only the one', () => {
-		expect(print(of(`[c = (path.roundCorners (path.offset ${R} 5) 3)]`)!.ast)).toBe(`{main = [c = (path.offset ${R} 5)]}`)
+		expect(print(of(`[c = (path.roundCorners (path.offset ${R} 5) 3)]`)!.ast)).toBe(`[c = (path.offset ${R} 5)]`)
 	})
 
 	it('has what it was made by and what it was drawn by go on', () => {
-		expect(print(of(`[c = (style (path.offset ${R} 5) {fill: "#ff0000"})]`)!.ast)).toBe(`{main = [c = (style ${R} {fill: "#ff0000"})]}`)
+		expect(print(of(`[c = (style (path.offset ${R} 5) {fill: "#ff0000"})]`)!.ast)).toBe(`[c = (style ${R} {fill: "#ff0000"})]`)
 	})
 
 	it('lets all of what is united go, where it was, each by what it is', () => {
 		const result = of(`[b = (path.circle [9 9] 1) c = (path.unite ${R} ${C}) d = (path.circle [8 8] 1)]`)!
-		expect(print(result.ast)).toBe(`{main = [b = (path.circle [9 9] 1) rect1 = ${R} circle1 = ${C} d = (path.circle [8 8] 1)]}`)
+		expect(print(result.ast)).toBe(`[b = (path.circle [9 9] 1) rect1 = ${R} circle1 = ${C} d = (path.circle [8 8] 1)]`)
 		expect(result.rows).toEqual(['binding:rect1', 'binding:circle1'])
 	})
 
 	it('has what had a name in there keep it, under its style too', () => {
 		const result = of(`[c = (style (path.unite a = ${R} b = ${C}) {stroke: "#000000"})]`)!
-		expect(print(result.ast)).toBe(`{main = [a = (style ${R} {stroke: "#000000"}) b = (style ${C} {stroke: "#000000"})]}`)
+		expect(print(result.ast)).toBe(`[a = (style ${R} {stroke: "#000000"}) b = (style ${C} {stroke: "#000000"})]`)
 		expect(result.rows).toEqual(['binding:a', 'binding:b'])
 	})
 
 	it('has each of them drawn by what the whole was', () => {
 		expect(print(of(`[c = (style (path.subtract ${R} ${C}) {fill: "#ff0000"})]`)!.ast)).toBe(
-			`{main = [rect1 = (style ${R} {fill: "#ff0000"}) circle1 = (style ${C} {fill: "#ff0000"})]}`
+			`[rect1 = (style ${R} {fill: "#ff0000"}) circle1 = (style ${C} {fill: "#ff0000"})]`
 		)
 	})
 
 	it('goes for a style that is around what is in it, as that had nothing to say', () => {
 		expect(print(of(`[c = (style (path.offset (style ${R} {fill: "#00ff00"}) 5) {fill: "#ff0000"})]`)!.ast)).toBe(
-			`{main = [c = (style ${R} {fill: "#ff0000"})]}`
+			`[c = (style ${R} {fill: "#ff0000"})]`
 		)
 	})
 
 	it('draws a row that was only referred to, and makes nothing new of it', () => {
 		const result = of(`{a = ${R} b = ${C} c = (path.unite a b) [c]}`)!
-		expect(print(result.ast)).toBe(`{main = [a = ${R} b = ${C}]}`)
+		expect(print(result.ast)).toBe(`[a = ${R} b = ${C}]`)
 		expect(result.rows).toEqual(['binding:a', 'binding:b'])
 	})
 
 	it('does not draw twice what is being drawn already', () => {
-		expect(print(of(`{a = ${R} b = ${C} c = (path.unite a b) [a c]}`)!.ast)).toBe(`{main = [a = ${R} b = ${C}]}`)
+		expect(print(of(`{a = ${R} b = ${C} c = (path.unite a b) [a c]}`)!.ast)).toBe(`[a = ${R} b = ${C}]`)
 	})
 
 	it('takes what is referred to of one, to be what it was made from', () => {
-		expect(print(of(`{a = ${R} c = (path.offset a 5) [c]}`)!.ast)).toBe(`{a = ${R} main = [c = a]}`)
+		expect(print(of(`{a = ${R} c = (path.offset a 5) [c]}`)!.ast)).toBe(`[a = #_${R} c = a]`)
 	})
 
 	it('goes for what has no name', () => {
-		expect(print(of(`{k = 1 [(path.unite ${R} ${C})]}`, 'element:0')!.ast)).toBe(`{k = 1 main = [${R} ${C}]}`)
+		expect(print(of(`{k = 1 [(path.unite ${R} ${C})]}`, '1')!.ast)).toBe(`[k = 1 ${R} ${C}]`)
 	})
 
 	it('leaves what several refer to by a name that would be gone', () => {
@@ -283,11 +285,11 @@ describe('rowsAbout', () => {
 })
 
 describe('grouping what is referred to from the root', () => {
-	const program = '{main = [a = [1 2] b = [[/main/a/1]] c = 0]}'
+	const program = '[a = [1 2] b = [[/a/1]] c = 0]'
 
 	it('has it go on reaching it, in the group and out of it again', () => {
 		const { ast } = grouped(parse(program) as LetAST, env, ['binding:a'])!
-		expect(print(ast)).toBe('{main = [group1 = [a = [1 2]] b = [[/main/group1/a/1]] c = 0]}')
+		expect(print(ast)).toBe('[group1 = [a = [1 2]] b = [[/group1/a/1]] c = 0]')
 		const out = ungrouped(ast, env, ['binding:group1'])!
 		expect(print(out.ast)).toBe(program)
 	})
@@ -301,18 +303,18 @@ describe('withSolid', () => {
 
 	it('adds a row at the top, if nothing says it', () => {
 		expect(given('{c = 1}')).toEqual({
-			source: '{c = 1 main = [solid1 = (solid "#ffffff")]}',
+			source: '[c = 1 solid1 = (solid "#ffffff")]',
 			row: 'binding:solid1',
 		})
 	})
 
 	it('leaves what says it as it is, to be chosen from', () => {
 		const src = '{bg = (solid "#ff0000") c = 1}'
-		expect(given(src)).toEqual({ source: '{c = 1 main = [bg = (solid "#ff0000")]}', row: 'binding:bg' })
+		expect(given(src)).toEqual({ source: '[c = 1 bg = (solid "#ff0000")]', row: 'binding:bg' })
 	})
 
 	it('brings it out of being hidden', () => {
-		expect(given('{bg = #_(solid "#ff0000")}').source).toBe('{main = [bg = (solid "#ff0000")]}')
+		expect(given('{bg = #_(solid "#ff0000")}').source).toBe('[bg = (solid "#ff0000")]')
 	})
 })
 
@@ -335,7 +337,7 @@ describe('a file dropped on the canvas', () => {
 	it('keeps several things together, and their names to themselves', () => {
 		const file = program('{radius = 50 [c = (path.circle [0 0] radius) d = (path.rect [0 0] [1 1])]}')
 		const { ast, row } = withFileDropped(ROOT, env, file, 'other.glisp.svg', [300, 300])!
-		expect(layersOf(ast)).toEqual(['other1', 'c'])
+		expect(layersOf(ast)).toEqual(['other1', 'radius', 'c'])
 		const [[left], [right]] = boundsOfRows(ast, env, ['binding:c'])!
 		expect(right - left).toBeCloseTo(10)
 		const [[l], [r]] = boundsOfRows(ast, env, [`${row}/binding:c`])!
@@ -363,5 +365,23 @@ describe('a file dropped on the canvas', () => {
 		expect(named('dataset_linked_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg')).toBe('binding:dataset_linked1')
 		expect(named('My Logo (2).svg')).toBe('binding:My_Logo_21')
 		expect(named('123.svg')).toBe('binding:drawing1')
+	})
+})
+
+describe('what is pasted goes off of where it was', () => {
+	it('by about as far on the screen, as a round number', () => {
+		expect(pasteStep(1)).toBe(10)
+		expect(pasteStep(2)).toBe(5)
+		expect(pasteStep(8)).toBe(1)
+		expect(pasteStep(0.1)).toBe(100)
+		expect(pasteStep(30)).toBeCloseTo(0.2)
+	})
+
+	it('each of the rows by as much, and nothing else', () => {
+		const root = parse('[a = (path.rect [0 0] [10 20]) b = (path.circle [5 5] 3) c = (path.rect [1 1] [2 2])]') as VecAST
+		const moved = withRowsMoved(root, env, ['binding:a', 'binding:b'], [10, 10])
+		expect(boundsOfRows(moved, env, ['binding:a'])).toEqual([[10, 10], [20, 30]])
+		expect(boundsOfRows(moved, env, ['binding:b'])![0]).toEqual([12, 12])
+		expect(boundsOfRows(moved, env, ['binding:c'])).toEqual(boundsOfRows(root, env, ['binding:c']))
 	})
 })

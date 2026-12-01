@@ -124,7 +124,28 @@ withSignature(
 )
 ```
 
-The options are `paramNames`, `generics`, `variadicTail`, and `variadicName`, which is what a path calls the variadic arguments (`rest` if unsaid).
+The options are `paramNames`, `generics`, `variadicTail`, `variadicName`, which is what a path calls the variadic arguments (`rest` if unsaid), and `specialize` (see [More than one function](#more-than-one-function)).
+
+### More than one function
+
+A function can be another for some arguments, as `+` is of numbers, and of vectors of two numbers when it is given those. Its types are those of the one it is by itself, and two things say the rest:
+
+- The seventh argument of `makeTypedFn` is what else each argument can be, and what it can give, at run time (`alsoTakes`). A value of it is passed as it is.
+- `specialize`, an option of `makeFunctionType`, gives the function type for a call from the types of its arguments that are known, or `{error}` when they do not go together, which is a diagnostic at the call.
+
+```ts
+const numbers = makeTupleType([], numberType)
+const of = (t: TypeValue) => makeFunctionType([t], t, { paramNames: ['x'] })
+withSignature(
+	makeTypedFn([numberType], numberType, double, ['x'], undefined, undefined, numbers),
+	makeFunctionType([numberType], numberType, {
+		paramNames: ['x'],
+		specialize: ([x]) => (x !== undefined && typeFits(x, numbers) ? of(x) : of(numberType)),
+	})
+)
+```
+
+`calledType` and `expectedTypeAt` go by the function a call is of, so a slot beside a vector wants a vector.
 
 ### How it expands
 
@@ -177,7 +198,7 @@ makeTopLevel({
 // (=> [p: vec2]: vec2 (vec2.scale p 2))
 ```
 
-It changes the type it is given, so make one of your own rather than giving members to `number`. A host value that is a plain record of these reads the same way, as `geom.rect.center`, and static analysis can see through both.
+It changes the type it is given, so make one of your own rather than giving members to `number`. A host value that is a plain record of these reads the same way, as `geom.rect.center`, and static analysis can see through both. A member need not be a function: one that is a value of the type it comes with, as `path.empty` is a path, is known to be of that type without being worked out, and a number, a text or a truth is known as that.
 
 ### What it is called as
 
@@ -199,7 +220,7 @@ A `name` on a type is what a host calls it to someone reading it, in place of it
 
 ### What it does
 
-A function that comes with a type, as a member, has no binding to write `^{doc}`, `^{label}` or `^{aliases}` on. `withDoc` says what it does, what to call it, and what else it is known as, for a host to show and to find it by.
+A function that comes with a type, as a member, has no binding to write `^{doc}`, `^{label}` or `^{aliases}` on. `withDoc` says what it does, what to call it, and what else it is known as, for a host to show and to find it by. `withParams(fn, {d: "Data"})` says what to call its parameters, by name, as `^{params}` does on a binding: the names stay what code is written with.
 
 ```ts
 withMembers(path, {
@@ -224,6 +245,15 @@ class Path {
 ```
 
 What it writes should come to a value the same as itself. It is the last rung of its ladder, and `solve` goes back through it like any other call.
+
+A function that a host makes says how it is written in the same way, with `AS_SOURCE` as a property of it. One that another function gives back, as an ease made from a number is, is then written as the call that made it, in a record or wherever else it is a value.
+
+```ts
+const bias = (at: number) =>
+	Object.defineProperty((u: number) => u ** (Math.log(0.5) / Math.log(at)), AS_SOURCE, {
+		value: () => new CallAST(parse('ease.bias'), [lit(at)]),
+	})
+```
 
 Two values are the same if they are written the same. A value can say that another is the same as it although that is written otherwise, with `SAME_AS`, as a closed path drawn from another of its corners is. [Going up](./eval.md#going-up) goes by this.
 
@@ -270,6 +300,33 @@ new IO('description', () => {
 	return []
 })
 ```
+
+One that comes to something says so with `IO.returning`, and `perform()` does it and gives that along with the diagnostics. `run()` does the same and gives only the diagnostics.
+
+```ts
+IO.returning('read the clipboard', () => ({ value: text, diagnostics: [] }))
+```
+
+### Emitters
+
+An `Emitter` says when something happens, as a host knows it: a key pressed, or some time gone by. It is a value, as an `IO` is, and evaluating it listens to nothing.
+
+```ts
+new Emitter('each second', next => {
+	const timer = setInterval(next, 1000)
+	return () => clearInterval(timer) // how to stop
+})
+```
+
+It fires with nothing to tell. `subscribe(next)` begins listening, and what it returns stops it.
+
+A program says what fires something to do with `^{on: ...}`:
+
+```glisp
+save = ^{on: (emitter.key "command+s")} action.fileSave
+```
+
+`emitterSaid(ast, env)` is the emitter a node says, or null. A host that has a program open finds what says one and comes to an `IO`, subscribes, and runs the `IO` each time it fires. What `on` means is the host's to do: the language gives the type `Emitter`, and no emitter of its own.
 
 ### What it has no result for
 
@@ -361,9 +418,11 @@ Either way, a path comes to what it came to: `a/center:` becomes `a/path:/center
 
 A host evaluates what it edits against `session.hostEnv`, not `session.env`, which holds the let-block as it was: there, a path from the root would start at that.
 
-A host making a reference writes the shortest of what reaches it: a name, then a relative path, then a path from the root, the earlier one if they are as short (`shortestPath`). An edit moving a binding to another let-block tells `withPathsMoved(root, env, from, to)`, so that paths from the root go on reaching it. Any edit that moves things around can have every path go on reaching what it reached with `withPathsFollowed(before, after, env)`, where what was reached is the same node in `after`: a path that no longer gets there is written anew, the shortest of a relative path and one from the root. What is reached can be one of the rest of a call's arguments, which a path gets to by what the rest are called and then where it is among them (`points:/0`). A fourth argument says which paths to follow, for a host that has only some of them go on.
+A host making a reference writes the shortest of what reaches it: a name, then a relative path, then a path from the root, the earlier one if they are as short (`shortestPath`). What is under the same name from the root as what refers to it is reached by a relative path whichever is shorter, so that a copy of the whole refers to its own. An edit moving a binding to another let-block tells `withPathsMoved(root, env, from, to)`, so that paths from the root go on reaching it. Any edit that moves things around can have every path go on reaching what it reached with `withPathsFollowed(before, after, env)`, where what was reached is the same node in `after`: a path that no longer gets there is written anew, the shortest of a relative path and one from the root. What is reached can be one of the rest of a call's arguments, which a path gets to by what the rest are called and then where it is among them (`points:/0`). A fourth argument says which paths to follow, for a host that has only some of them go on.
 
-`generalized(root, env, nodes, name)` has `nodes`, expressions somewhere in the let-block `root`, be calls to one function bound there as `name`: what they have in common is its body, and what they have apart its parameters. One node alone is a call to a function of no parameters. It returns null if the name is taken or cannot be one, if a node is inside a function, or if several have nothing in common or nothing apart. See [Going up from several](./eval.md#going-up-from-several).
+`generalized(root, env, nodes, name)` has `nodes`, expressions somewhere in `root`, a let-block or a vector, be calls to one function bound there as `name`, which a vector holds by that name ahead of the rest: what they have in common is its body, and what they have apart its parameters. One node alone is a call to a function of no parameters. It returns null if the name is taken or cannot be one, if a node is inside a function, or if several have nothing in common or nothing apart. See [Going up from several](./eval.md#going-up-from-several).
+
+`partiallyApplied(root, env, node, holes, name)` has the call `node` be a call to a function bound in `root` as `name`, as `generalized` binds one: the arguments at `holes`, each a place among them, are its parameters, and the rest of what the call said is in its body. See [Going up from a call, apart from some of what it is given](./eval.md#going-up-from-a-call-apart-from-some-of-what-it-is-given).
 
 What a function is given changes along with every call to it, so that each call comes to what it came to:
 

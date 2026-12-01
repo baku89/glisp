@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { evaluate, IO, isTypeValue, type TypeValue, typeFits, unwrapLazy } from './eval.js'
+import { host, lit, meta } from './build.js'
+import { Emitter, emitterSaid, evaluate, IO, isEmitter, isTypeValue, type TypeValue, typeFits, unwrapLazy } from './eval.js'
 import { UNIT } from './types.js'
 import { infer } from './infer.js'
 import { parse } from './parse.js'
-import { buildPrelude } from './prelude.js'
+import { buildPrelude, emitterType } from './prelude.js'
 
 describe('prelude — identities', () => {
 	it('an empty arithmetic call is its identity', () => {
@@ -285,9 +286,9 @@ describe('prelude — parametric IO', () => {
 describe('prelude — :type signature display via infer', () => {
 	const env = buildPrelude()
 
-	it('infer(+) yields a function-type with a variadic parameter', () => {
+	it('infer(+) reads as what it is of numbers and of vectors, with a variadic parameter', () => {
 		const t = infer(parse('+'), env)
-		expect(t?.typeName).toBe('(=> [...xs: number]: number)')
+		expect(t?.typeName).toBe('(overload (=> [...xs: number]: number) (=> [...xs: [...number]]: [...number]))')
 	})
 
 	it('infer(==) returns boolean-typed predicate', () => {
@@ -406,3 +407,161 @@ describe('negate', () => {
 		expect(evaluate(parse('(map [1 -2 0] negate)'), buildPrelude()).value).toEqual([-1, 2, -0])
 	})
 })
+
+describe('arithmetic on vectors', () => {
+	const env = buildPrelude()
+	const run = (src: string) => evaluate(parse(src), env)
+	const said = (src: string) => run(src).diagnostics.map(d => d.message)
+
+	it('works on vectors of one length, component by component', () => {
+		expect(run('(+ [1 2] [3 4])').value).toEqual([4, 6])
+		expect(run('(- [5 5] [1 2] [1 1])').value).toEqual([3, 2])
+		expect(run('(- [5 5])').value).toEqual([-5, -5])
+		expect(run('(* [1 2] [3 4])').value).toEqual([3, 8])
+		expect(run('(/ [8 9] [2 3])').value).toEqual([4, 3])
+		expect(run('(+ [1 2 3])').value).toEqual([1, 2, 3])
+		expect(said('(+ [1 2] [3 4])')).toEqual([])
+	})
+
+	it('goes for what is of one number, too', () => {
+		expect(run('(abs [-1 2])').value).toEqual([1, 2])
+		expect(run('(floor [1.5 -1.5])').value).toEqual([1, -2])
+		expect(run('(sqrt [4 9])').value).toEqual([2, 3])
+		expect(run('(mod [5 7] [3 4])').value).toEqual([2, 3])
+	})
+
+	it('has nothing for a number with a vector, as one is not made into the other', () => {
+		expect(run('(+ 1 [2 2])').value).toBe(UNIT)
+		expect(said('(+ 1 [2 2])')).toEqual(['a number and a vector do not go together'])
+		expect(run('(* [1 2] 2)').value).toBe(UNIT)
+	})
+
+	it('has nothing for vectors of different lengths', () => {
+		expect(run('(+ [1 2] [1 2 3])').value).toBe(UNIT)
+		expect(said('(+ [1 2] [1 2 3])')).toEqual(['vectors of different lengths do not go together: 2 and 3'])
+	})
+
+	it('takes a vector of numbers only', () => {
+		expect(said('(+ [[1 2]] [[3 4]])').every(m => m.startsWith('type mismatch'))).toBe(true)
+		expect(said('(+ ["a"] ["b"])').length).toBeGreaterThan(0)
+	})
+
+	it('is found out as it runs where the types are not known', () => {
+		expect(run('{f = (=> [a: _ b: _] (+ a b)) [(f [1 2] [3 4]) (f 1 2)]}').value).toEqual([[4, 6], 3])
+		expect(run('(map [[1 2] [3 4]] #(+ % [10 10]))').value).toEqual([[11, 12], [13, 14]])
+	})
+})
+
+describe('an emitter', () => {
+	const env = buildPrelude()
+	const when = host(new Emitter('each second', next => {
+		next()
+		return () => {}
+	}))
+
+	it('is a value of its own type, which evaluating listens to nothing of', () => {
+		let fired = 0
+		const counted = host(new Emitter('counted', next => {
+			fired++
+			next()
+			return () => {}
+		}))
+		const { value, diagnostics } = evaluate(counted, env)
+		expect(diagnostics).toEqual([])
+		expect(isEmitter(value)).toBe(true)
+		expect(fired).toBe(0)
+		expect(emitterType.fits(value)).toBe(true)
+		expect(emitterType.fits(1)).toBe(false)
+		expect(evaluate(parse('Emitter'), env).value).toBe(emitterType)
+	})
+
+	it('is what `on` says of something, for a host to find', () => {
+		const said = meta({ on: when }, lit(1))
+		expect(emitterSaid(said, env)?.description).toBe('each second')
+		// Nothing said, or something that is no emitter, is none.
+		expect(emitterSaid(lit(1), env)).toBeNull()
+		expect(emitterSaid(meta({ on: lit(5) }, lit(1)), env)).toBeNull()
+		expect(emitterSaid(meta({ label: lit('x') }, lit(1)), env)).toBeNull()
+	})
+
+	it('falls back to one that never fires', () => {
+		let fired = false
+		const stop = (emitterType.default as Emitter).subscribe(() => (fired = true))
+		stop()
+		expect(fired).toBe(false)
+	})
+})
+
+describe('effects put together', () => {
+	const env = buildPrelude()
+	const log: string[] = []
+	/** An effect that says `name` when it is run, and comes to `value`. */
+	const saying = (name: string, value: unknown = UNIT) =>
+		host(IO.returning(name, () => (log.push(name), { value, diagnostics: [] })))
+	const frame = { ast: parse('{}') as never, parent: env, bindings: new Map([
+		['a', { ast: saying('a', 1), env: null }],
+		['b', { ast: saying('b', 2), env: null }],
+		['c', { ast: saying('c', 3), env: null }],
+	]) }
+	/** What `source` comes to once it is run, what was done in doing it, and that nothing was before. */
+	const run = (source: string) => {
+		log.length = 0
+		const { value, diagnostics } = evaluate(parse(source), frame)
+		expect(diagnostics).toEqual([])
+		expect(log).toEqual([])
+		if (!(value instanceof IO)) throw new Error(`${source} is no effect`)
+		const done = value.perform()
+		return { value: done.value, did: [...log], description: value.description }
+	}
+
+	it('is nothing done, or nothing done that comes to a value', () => {
+		expect(run('IO.none')).toMatchObject({ value: UNIT, did: [] })
+		expect(run('(IO.pure 5)')).toMatchObject({ value: 5, did: [] })
+	})
+
+	it('does each in order as one, and comes to what the last does', () => {
+		expect(run('(IO.seq a b c)')).toEqual({ value: 3, did: ['a', 'b', 'c'], description: 'a, then b, then c' })
+		expect(run('(IO.seq)')).toMatchObject({ value: UNIT, did: [] })
+	})
+
+	it('does each in order as one, and comes to what each came to', () => {
+		expect(run('(IO.all [a b c])')).toMatchObject({ value: [1, 2, 3], did: ['a', 'b', 'c'] })
+		expect(run('(IO.all [])')).toMatchObject({ value: [], did: [] })
+	})
+
+	it('comes to what a function makes of what it came to, called once it is run', () => {
+		expect(run('(IO.map b #(* % 10))')).toMatchObject({ value: 20, did: ['b'] })
+	})
+
+	it('goes on to the effect a function gives for what it came to', () => {
+		expect(run('(IO.bind a #(IO.seq b (IO.pure (+ % 100))))')).toMatchObject({ value: 101, did: ['a', 'b'] })
+		// Which one is done is chosen by what the first came to.
+		expect(run('(IO.bind b #(? (> % 1) true c _ a))')).toMatchObject({ value: 3, did: ['b', 'c'] })
+		// What it gives that is no effect is what it comes to.
+		expect(run('(IO.bind a #(+ % 1))')).toMatchObject({ value: 2, did: ['a'] })
+	})
+
+	it('is done only when a condition holds', () => {
+		expect(run('(IO.when true a)')).toMatchObject({ value: 1, did: ['a'] })
+		expect(run('(IO.when false a)')).toMatchObject({ value: UNIT, did: [] })
+	})
+
+	it('still runs as any effect does, for a host that only runs it', () => {
+		log.length = 0
+		const { value } = evaluate(parse('(IO.seq a b)'), frame)
+		expect((value as IO).run()).toEqual([])
+		expect(log).toEqual(['a', 'b'])
+		// One that was only said how to run comes to `()`.
+		expect(new IO('plain', () => []).perform()).toEqual({ value: UNIT, diagnostics: [] })
+	})
+
+	it('says what each comes to, by its type', () => {
+		const typeOf = (source: string) => infer(parse(source), frame)?.typeName
+		expect(typeOf('(IO.pure 5)')).toBe('(IO number)')
+		expect(typeOf('(IO.map (IO.pure 5) #(== % 5))')).toBe('(IO boolean)')
+		expect(typeOf('(IO.all [(IO.pure 1) (IO.pure 2)])')).toBe('(IO [...number])')
+		expect(typeOf('(IO.bind (IO.pure 5) (=> [x: number] (IO.pure "a")))')).toBe('(IO string)')
+		expect(typeOf('(IO.seq a b)')).toBe('IO')
+	})
+})
+

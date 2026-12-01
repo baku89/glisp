@@ -5,6 +5,7 @@
  * becomes bindings.
  */
 
+import { type Program } from '@glisp/tweeq/structure'
 import { type AST, buildPrelude, type Env, LetAST, lex, lit, lookupBareName, named, parse, print, SymAST, toAst, VecAST } from '@glisp/lang'
 import { readProgram, sourceOfProgram } from '@glisp/tweeq/programSource'
 import { copiedRows } from '@glisp/tweeq/rowsClipboard'
@@ -13,7 +14,8 @@ import Color from 'colorjs.io'
 import { bounds } from 'pave/path/metrics'
 import { toD } from 'pave/path/svg'
 
-import { type AxesValue, cornersOf, type GraphPaperValue, LINE_CAPS, LINE_JOINS, NO_PAINT, type Paint, type Path, type RectValue, styleOf, toHex, withGraphics } from './graphics'
+import { endsIn, sampledStops } from './gradient'
+import { type AxesValue, BLEND_MODES, cornersOf, type Frame, type GradientValue, type GraphPaperValue, LINE_CAPS, LINE_JOINS, isGradient, NO_PAINT, type Paint, type Path, type RectValue, styleOf, toHex, withGraphics } from './graphics'
 import { boardsIn } from './artboards'
 import { artboardOfRow, paintedIn } from './scene'
 
@@ -102,7 +104,7 @@ export function svgOfArtboard(root: AST, env: Env, row: string): string | null {
  * A program as a file: all it draws, with all of its code in it, drawn or not. A program
  * that draws nothing still has to be kept, so it is an SVG with nothing to see.
  */
-export function svgOfProgram(root: LetAST, env: Env): string {
+export function svgOfProgram(root: Program, env: Env): string {
 	const code = sourceOfProgram(root)
 	const rows = paintedIn(root, env).map(({ row }) => row)
 	// With artboards, it is the one in front, as a page is what is seen of a drawing of pages.
@@ -126,10 +128,9 @@ export function programInFile(text: string): { readonly source: string; readonly
 	const reading = readProgram(code)
 	if (!('ast' in reading)) return null
 	const { ast } = reading
-	if (layersVectorOf(ast) !== null) return { source: print(ast), whole: true }
+	if (ast.kind === 'vec' || layersVectorOf(ast) !== null) return { source: print(ast), whole: true }
 	// Bindings on their own are what is drawn, in the order of what is in front, as a program's vector is.
-	const held = new VecAST(ast.bindings.map(([name, value]) => named(name, value)))
-	return { source: print(new LetAST([[MAIN, held]], null)), whole: false }
+	return { source: print(new VecAST(ast.bindings.map(([name, value]) => named(name, value)))), whole: false }
 }
 
 function svgWith(
@@ -173,6 +174,21 @@ function svgWith(
 		if (!clips.has(clip)) clips.set(clip, `clip${clips.size + 1}`)
 		return clips.get(clip)!
 	}
+	// Each gradient is where the box of what it fills has it, in the coordinates of the drawing.
+	const gradients: string[] = []
+	const gradientOf = (fill: GradientValue, path: Path, frame?: Frame): string => {
+		const id = `gradient-${gradients.length + 1}`
+		const [[x1, y1], [x2, y2]] = endsIn(fill, bounds(path), frame)
+		const stops = sampledStops(fill)
+			.map(({ offset, color }) => `<stop offset="${Number(offset.toFixed(4))}"${colorAttributes('stop-color', color).replace('stop-color-opacity', 'stop-opacity')}/>`)
+			.join('')
+		gradients.push(
+			fill.kind === 'linear'
+				? `    <linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">${stops}</linearGradient>`
+				: `    <radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${x1}" cy="${y1}" r="${Math.hypot(x2 - x1, y2 - y1)}">${stops}</radialGradient>`
+		)
+		return id
+	}
 	const drawn = painted.flatMap(shape => {
 		const { row, draw, value, paint } = shape
 		const id = row.split('/').at(-1)!.replace(/^binding:/, '')
@@ -184,17 +200,18 @@ function svgWith(
 		if (draw === 'axes') return [axesIn(value as AxesValue, x, y, width, height)]
 		if (!shown.has(shape)) return []
 		const attributes = paint
-			? `${colorAttributes('fill', paint.fill)}${colorAttributes('stroke', paint.stroke)} stroke-width="${paint.width}"${lineAttributes(paint)}`
+			? `${isGradient(paint.fill) ? ` fill="url(#${gradientOf(paint.fill, value as Path, shape.frame)})"` : colorAttributes('fill', paint.fill)}${isGradient(paint.stroke) ? ` stroke="url(#${gradientOf(paint.stroke, value as Path, shape.frame)})"` : colorAttributes('stroke', paint.stroke)} stroke-width="${paint.width}"${lineAttributes(paint)}`
 			: ''
 		const clipped = shape.clip === undefined ? '' : ` clip-path="url(#${clipOf(shape.clip)})"`
 		return [`  <path id="${escaped(id)}" d="${toD(value as Path)}"${attributes}${clipped}/>`]
 	})
 	const defs =
-		clips.size === 0
+		clips.size === 0 && gradients.length === 0
 			? []
 			: [
 					'  <defs>',
 					...[...clips].map(([clip, id]) => `    <clipPath id="${id}"><path d="${toD(clip)}"/></clipPath>`),
+					...gradients,
 					'  </defs>',
 				]
 	return [
@@ -284,8 +301,8 @@ const INHERITED = [
 	'visibility',
 ] as const
 
-/** What can be said of how something is drawn. Only `opacity` and `display` do not go down. */
-const SAID = new Set<string>([...INHERITED, 'opacity', 'display'])
+/** What can be said of how something is drawn. Only `opacity`, `mix-blend-mode` and `display` do not go down. */
+const SAID = new Set<string>([...INHERITED, 'opacity', 'mix-blend-mode', 'display'])
 
 interface Rule {
 	readonly tag: string | null
@@ -363,7 +380,7 @@ function colorOf(paint: string, current: string, gradients: ReadonlyMap<string, 
 }
 
 /** An expression, in a style with how it is drawn, as an SVG takes it where it does not say. */
-function painted(expression: string, said: Declarations, opacity: number, gradients: ReadonlyMap<string, string>): string {
+function painted(expression: string, said: Declarations, opacity: number, blend: string | undefined, gradients: ReadonlyMap<string, string>): string {
 	const {
 		color,
 		fill,
@@ -385,22 +402,27 @@ function painted(expression: string, said: Declarations, opacity: number, gradie
 	const dashes = dash?.split(/[\s,]+/).map(Number.parseFloat)
 	const styled = styleOf(parse(expression), {
 		// As an SVG has it: filled in black unless it says, and with no line.
-		fill: lit(withOpacity(colorOf(fill ?? '#000000', current, gradients), fractionIn(fillOpacity) * opacity)),
-		stroke: lit(withOpacity(colorOf(stroke ?? 'none', current, gradients), fractionIn(strokeOpacity) * opacity)),
+		fill: lit(withOpacity(colorOf(fill ?? '#000000', current, gradients), fractionIn(fillOpacity))),
+		stroke: lit(withOpacity(colorOf(stroke ?? 'none', current, gradients), fractionIn(strokeOpacity))),
 		width: lit(Number.parseFloat(width ?? '1') || 0),
 		...(cap !== undefined && (LINE_CAPS as readonly string[]).includes(cap) ? { cap: lit(cap) } : {}),
 		...(join !== undefined && (LINE_JOINS as readonly string[]).includes(join) ? { join: lit(join) } : {}),
 		...(dashes?.every(Number.isFinite) ? { dash: toAst(dashes, null) } : {}),
 		dashOffset: number(dashOffset),
 		miterLimit: number(miterLimit),
+		// Of the whole of it, with what it is inside of: its fill and its line do not show through each other.
+		...(opacity < 1 ? { opacity: lit(Number(opacity.toFixed(3))) } : {}),
+		...(blend !== undefined && blend !== NO_PAINT.blend && (BLEND_MODES as readonly string[]).includes(blend) ? { blend: lit(blend) } : {}),
 	})
 	// With nothing to say, as where it is neither filled nor has a line, it is what it is.
 	return styled.args.length > 1 ? print(styled) : expression
 }
 
 /** What an SVG would have to be told of a line, past what it takes for granted. */
-function lineAttributes({ cap, join, dash, dashOffset, miterLimit }: Paint): string {
+function lineAttributes({ cap, join, dash, dashOffset, miterLimit, opacity, blend }: Paint): string {
 	const said: Array<[string, unknown, unknown]> = [
+		['opacity', Number(opacity.toFixed(3)), NO_PAINT.opacity],
+		['style', `mix-blend-mode: ${blend}`, `mix-blend-mode: ${NO_PAINT.blend}`],
 		['stroke-linecap', cap, NO_PAINT.cap],
 		['stroke-linejoin', join, NO_PAINT.join],
 		['stroke-dasharray', dash.join(' '), ''],
@@ -488,7 +510,7 @@ export function bindingsOfSvg(text: string): string | null {
 		const binding = bindingOf(tag, attributes)
 		if (binding === null) continue
 		const [kind, shape] = binding
-		const expression = painted(shape, down, opacity, gradients)
+		const expression = painted(shape, down, opacity, own['mix-blend-mode'], gradients)
 		const id = attributes['id']
 		if (id !== undefined && isFreeName(id, used)) {
 			used.add(id)

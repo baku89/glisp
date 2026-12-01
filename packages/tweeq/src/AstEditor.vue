@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useThemeStore } from 'tweeq/stores/theme'
+import { colorOfReference } from './typeColor'
+import { nearestTo, pullLink } from './linkPull'
+import { isProgram, PIPE_ICON } from './structure'
 import { type AST, type Env, isPinned, LetAST, print, solve, toAst, type TypeValue } from '@glisp/lang'
 import { useEventListener } from '@vueuse/core'
 import { InputButton } from 'tweeq/InputButton'
@@ -17,20 +21,25 @@ import { type GlispDocument } from './document'
 import { sourceOfProgram } from './programSource'
 import FunctionAbout from './FunctionAbout.vue'
 import { iconOf } from './icons'
-import { keptReferences } from './keptReferences'
-import { multiSelectHostOf } from './multiInputs'
+import { keptReferences, keptValues } from './keptReferences'
+import { multiSelectHostOf, pathsTogether } from './multiInputs'
 import {
 	copiedRows,
+	outermostRow,
 	pastedArguments,
 	pastedRows,
+	type PasteWhere,
 	reach,
 	withoutNearest,
 	withoutRows,
 	withParent,
+	copiedBySlotCommand,
 	withSlotCommand,
 } from './rowsClipboard'
 import { extractedValueAt, parameterAddedAt, parameterRemovedAt, parameterRenamedAt, promotedAt } from './multiRows'
 import type { MenuItem } from 'tweeq/Menu'
+
+import { type Copied, writeCopied } from './clipboard'
 import {
 	ALSO_SELECTED,
 	ISOLATED,
@@ -44,6 +53,8 @@ import {
 	type RowMark,
 	COMMANDS_FOR,
 	MORE_COMMANDS_FOR,
+	ROW_MENUS,
+	type RowMenu,
 	HOST_KEY,
 	LINKER,
 	VALUE_PICKER,
@@ -60,6 +71,8 @@ import {
 	useDeleteInInspector,
 	FUNCTION_ICON,
 	VALUE_ICON,
+	BLOCK_OPENER,
+	STEPPER,
 } from './selection'
 import {
 	layersVectorOf,
@@ -89,13 +102,18 @@ const props = defineProps<{
 	iconOfValue?: (value: unknown) => string | null
 	/** A function's icon, by how its head is written, over what it says of itself. */
 	iconOfFunction?: (fn: string) => string | null
+	/**
+	 * What the row at a path is, where how it is written says nothing of it: what it is called, what
+	 * it does and an icon, said above what there is to it, as a function called there would be.
+	 */
+	aboutOf?: (path: string) => { readonly label: string; readonly doc: string | null; readonly icon: string | null } | null
 	/** A key that the app around it has for something else, before what it means to a row. */
 	hostKey?: (event: KeyboardEvent) => boolean
 	/** What the app has to offer for the slot at a path, over what is offered here. */
 	/** How a value is chosen by pointing at something, if it can be. */
 	valuePicker?: ValuePicker
 	/** How something is chosen for where nothing is, rather than written there. */
-	fillBlank?: (path: string, from: Element) => void
+	fillBlank?: (path: string, from: Element, blank?: boolean) => void
 	commandsFor?: (path: string) => MenuItem[]
 	/** What the app has for the slot at a path besides, after what is offered here. */
 	moreCommandsFor?: (path: string) => MenuItem[]
@@ -122,7 +140,7 @@ const props = defineProps<{
 	/** Among layers, the icon of the row of all the program draws, which the rest are under. */
 	mainIcon?: string
 	/** What rows are on a clipboard, if not their code, for what is outside of this. */
-	copyAs?: (rows: readonly string[]) => string | null
+	copyAs?: (rows: readonly string[]) => Copied | null
 	/** What is on a clipboard from outside of this, as code, if it can be. */
 	pasteAs?: (text: string) => string | null
 	/** Only the names, as a list of what there is, with the values left to an inspector. */
@@ -132,11 +150,19 @@ const props = defineProps<{
 	 * or the selection, which are for the tree. Null with nothing to inspect.
 	 */
 	inspect?: string | null
+	/**
+	 * Show the block at a path as nodes, for a host that has somewhere to. With it, a block here
+	 * says that it is one and is opened there, rather than listing what is in it.
+	 */
+	openBlock?: (path: string) => void
 }>()
 
+const theme = useThemeStore()
 const emit = defineEmits<{
 	/** A row has been selected, or nothing is any more. */
 	select: [path: string | null]
+	/** A row was dragged out of the list, and let go of at a place on screen. */
+	dragOut: [path: string, x: number, y: number]
 	/** The rows selected together here, as wholes, each of them a parameter, one or more. */
 	selectTogether: [paths: readonly string[]]
 	/** The whole program is to be edited as code, which is elsewhere among layers. */
@@ -206,6 +232,8 @@ provide(LAYERS, props.layers ?? false)
  */
 const main = computed(() => {
 	const { root } = shown.value
+	// A program that is a vector is its layers and nothing else, so they are listed as they are, with
+	// no row over them: one is only for a vector that something else is around.
 	const layered = props.layers && root.kind === 'let' ? layersVectorOf(root) : null
 	if (layered === null || root.kind !== 'let') return null
 	const bound = root.bindings.filter(([name]) => name !== layered.name).length
@@ -343,9 +371,13 @@ provide(VALUE_ICON, value => {
 provide(FUNCTION_ICON, fn => props.iconOfFunction?.(fn) ?? null)
 provide(HOST_KEY, event => props.hostKey?.(event) ?? false)
 if (props.valuePicker) provide(VALUE_PICKER, props.valuePicker)
-if (props.fillBlank) provide(BLANK_FILLER, (path, from) => props.fillBlank?.(path, from))
+if (props.fillBlank) provide(BLANK_FILLER, (path, from, blank) => props.fillBlank?.(path, from, blank))
 if (props.commandsFor) provide(COMMANDS_FOR, path => props.commandsFor!(path))
 if (props.moreCommandsFor) provide(MORE_COMMANDS_FOR, path => props.moreCommandsFor!(path))
+const rowMenus = new Map<string, RowMenu>()
+provide(ROW_MENUS, rowMenus)
+
+const multiSelectStore = useMultiSelectStore()
 
 provide(LINKER, {
 	can: (source, target) => linked(source, target) !== null,
@@ -354,22 +386,22 @@ provide(LINKER, {
 	canExtract: path => extractedValueAt(props.document.root.value, props.document.env.value, path) !== null,
 	extract(path) {
 		const result = extractedValueAt(props.document.root.value, props.document.env.value, path)
-		if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+		if (isProgram(result?.ast)) props.document.setRoot(result.ast)
 	},
 	canPromote: path => promotedAt(props.document.root.value, props.document.env.value, path) !== null,
 	promote(path) {
 		const result = promotedAt(props.document.root.value, props.document.env.value, path)
-		if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+		if (isProgram(result?.ast)) props.document.setRoot(result.ast)
 	},
 	canAddParameter: path => parameterAddedAt(props.document.root.value, props.document.env.value, path) !== null,
 	addParameter(path) {
 		const result = parameterAddedAt(props.document.root.value, props.document.env.value, path)
-		if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+		if (isProgram(result?.ast)) props.document.setRoot(result.ast)
 	},
 	canRemoveParameter: path => parameterRemovedAt(props.document.root.value, props.document.env.value, path) !== null,
 	removeParameter(path) {
 		const next = parameterRemovedAt(props.document.root.value, props.document.env.value, path)
-		if (next?.kind === 'let') props.document.setRoot(next)
+		if (isProgram(next)) props.document.setRoot(next)
 	},
 	copy: copyReference,
 	pasted: pastedReference,
@@ -389,6 +421,39 @@ provide(LINKER, {
 		return true
 	},
 	pasteInto: (path, text) => giveArguments([path], text),
+	together: path => pathsTogether(path, multiSelectStore.selectedInputs),
+	batch: write => props.document.batch(write),
+	commandTogether(paths, command) {
+		if (paths.length < 2) return false
+		const { root, env } = props.document
+		if (command === 'copy') {
+			void navigator.clipboard.writeText(copiedBySlotCommand(root.value, env.value, paths, command))
+			return true
+		}
+		const next = withSlotCommand(root.value, env.value, paths, command)
+		if (next !== null) replaceRoot(next)
+		return true
+	},
+	pull(path, event) {
+		const picker = props.valuePicker
+		// All of the fields selected with it are pulled along, to refer to the same thing.
+		const paths = pathsTogether(path, multiSelectStore.selectedInputs)
+		const color = colorOfReference(theme.monacoTheme.rules)
+		pullLink(event, {
+			...(color === undefined ? {} : { color }),
+			from: nearestTo(`.value[data-path="${CSS.escape(path)}"]`, event),
+			can: target => paths.every(each => linked(each, target) !== null),
+			link: target => props.document.batch(() => paths.forEach(each => void linkReference(each, target))),
+			...(picker?.over && picker.pick
+				? {
+						host: {
+							over: at => picker.over!(path, at),
+							pick: found => void picker.pick!(path, found),
+						},
+					}
+				: {}),
+		})
+	},
 })
 
 /** Why the last value asked of a row could not be, until something changes. */
@@ -443,7 +508,7 @@ provide(QUIETLY, write => {
 })
 
 function replaceRoot(next: AST): void {
-	if (next.kind !== 'let') return
+	if (!isProgram(next)) return
 	if (quiet) props.document.adjust(next)
 	else props.document.setRoot(next)
 }
@@ -461,6 +526,7 @@ const refuseAsEnv = (next: AST): string | null =>
 
 const isInspector = computed(() => props.inspect !== undefined)
 provide(OPEN_ROW, () => props.inspect ?? null)
+if (props.openBlock !== undefined) provide(BLOCK_OPENER, path => props.openBlock?.(path))
 provide(TITLED, isInspector.value)
 
 /** The row being inspected, and the slots down to it, to go back up through. */
@@ -494,19 +560,40 @@ const inspected = computed(() => {
 	const own = chain.at(-1)!
 	// What is neither a call nor a cast says what it is by the type it is wanted as, as a point does.
 	const type = view.head === null && castTo === null ? aboutType(expected, env) : null
+	// A pipe says it is one, by its icon and its name alone, as its rows are what goes into it and
+	// the steps it goes through, and not what it comes to.
+	const bare = node.kind === 'meta' ? node.expr : node
+	if (bare.kind === 'call' && bare.head.kind === 'sym' && bare.head.name === '|>') {
+		return {
+			chain,
+			path: props.inspect ?? '',
+			parentPath: parent,
+			view,
+			castTo: null,
+			icon: PIPE_ICON,
+			label: 'Pipe',
+			isBlock: false,
+			alone: false,
+			doc: null,
+		}
+	}
 	const docs = [own.doc ?? null, type?.doc ?? null].filter((doc): doc is string => doc !== null)
 	const path = value === undefined ? (props.inspect ?? '') : `${props.inspect}/${value.key}`
+	// What says nothing of itself by how it is written, as a function that is not called, a host may know.
+	const said = view.head === null && castTo === null && type === null && docs.length === 0 ? (props.aboutOf?.(path) ?? null) : null
 	return {
 		chain,
 		path,
 		parentPath: value === undefined ? parent : props.inspect,
 		view,
 		castTo,
-		icon: castTo === null ? (type?.icon ?? null) : iconOf(chain.at(-2)!.ast, chain.at(-2)!.env),
-		label: view.head?.label ?? castTo?.label ?? type?.label ?? null,
+		icon: castTo === null ? (type?.icon ?? said?.icon ?? null) : iconOf(chain.at(-2)!.ast, chain.at(-2)!.env),
+		label: view.head?.label ?? castTo?.label ?? type?.label ?? said?.label ?? null,
+		// A block is worked on as nodes, where a host shows those.
+		isBlock: props.openBlock !== undefined && (node.kind === 'meta' ? node.expr : node).kind === 'let',
 		// With nothing inside it, what there is to see of it is itself.
 		alone: view.slots.length === 0 && view.missing.length === 0 && view.append === null,
-		doc: view.head?.doc ?? castTo?.doc ?? (docs.length === 0 ? null : docs.join('\n\n')),
+		doc: view.head?.doc ?? castTo?.doc ?? (docs.length === 0 ? (said?.doc ?? null) : docs.join('\n\n')),
 	}
 })
 
@@ -543,7 +630,7 @@ function copyRows(): boolean {
 		selectedRows()
 	)
 	if (text === '') return false
-	void navigator.clipboard.writeText(props.copyAs?.(selectedRows()) ?? text)
+	writeCopied(props.copyAs?.(selectedRows()) ?? text)
 	return true
 }
 
@@ -556,12 +643,14 @@ function giveArguments(paths: readonly string[], text: string): boolean {
 }
 
 /** What is on the clipboard, as more bindings, if it reads as them. */
-function pasteBindings(text: string): boolean {
+function pasteBindings(text: string, where: PasteWhere = 'after'): boolean {
+	const { root, env } = props.document
 	const rows = pastedRows(
-		props.document.root.value,
-		props.document.env.value,
-		selectedRows().at(-1) ?? null,
-		text
+		root.value,
+		env.value,
+		where === 'after' ? (selectedRows().at(-1) ?? null) : outermostRow(root.value, env.value, selectedRows(), where),
+		text,
+		where
 	)
 	if (rows === null) return false
 	replaceRoot(rows.ast)
@@ -617,6 +706,26 @@ function removing(remove: () => void): void {
 	}
 }
 
+/**
+ * What `run` works out a step, or all the way, as one edit, with what referred into it still
+ * coming to what it did: a reference that the step left with another value is written as the
+ * value it had.
+ */
+function stepping(run: () => void): void {
+	const { root } = props.document
+	const before = root.value
+	props.document.hold()
+	try {
+		run()
+		if (root.value === before) return
+		const { ast } = keptValues(before, root.value, props.document.env.value)
+		if (ast !== root.value) replaceRoot(ast)
+	} finally {
+		props.document.release()
+	}
+}
+provide(STEPPER, stepping)
+
 const selection = shallowRef<Selection | null>(null)
 provide(SELECTION, selection)
 watch(
@@ -658,10 +767,15 @@ defineExpose({
 	/** Have the value at `source` refer to `target`. False if it cannot, from there. */
 	link: linkReference,
 	canLink: (source: string, target: string): boolean => linked(source, target) !== null,
-	/** Open the rows down to one, and select it. */
-	reveal(path: string): void {
-		revealTarget.value = { path }
+	/** Open the rows down to one, and select it: with `rename`, its name is there to be written over. */
+	reveal(path: string, rename = false): void {
+		revealTarget.value = rename ? { path, rename } : { path }
 	},
+	/**
+	 * What the row at `path` offers as its menu, or null if it is not there to be seen. Offered from
+	 * somewhere else, as from a handle on a canvas, what it opens to write in opens from `from`.
+	 */
+	menuAt: (path: string, from?: HTMLElement): MenuItem[] | null => rowMenus.get(path)?.(from) ?? null,
 	/** Select no row. */
 	deselect(): void {
 		selection.value = null
@@ -673,6 +787,9 @@ defineExpose({
 	remove: () => removeRows(),
 	/** These bindings, again, as they are, whatever is selected. */
 	duplicate: (text: string) => void pasteBindings(text),
+	/** What is on the clipboard as more rows, in front of what is selected or behind it. */
+	pasteBeside: (written: string, where: 'front' | 'back') =>
+		void pasteBindings(props.pasteAs?.(written) ?? written, where),
 	/** What is on the clipboard, as a paste would have it. */
 	paste(written: string): void {
 		const copied = props.document.copiedReference.value
@@ -964,13 +1081,18 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 					:doc="inspected.doc"
 					:icon="inspectedFnIcon"
 				/>
-				<ParameterTree name="glisp.inspector" :labelWidth="110">
+				<!-- Nothing is put in order here: a row is only taken hold of to be pulled out, onto what a host has. -->
+				<div v-if="inspected.isBlock" class="block-note">
+					<InputButton icon="ph:graph" label="Open in Node Editor" @click="openBlock?.(inspected.path)" />
+				</div>
+				<ParameterTree v-else name="glisp.inspector" :labelWidth="110" pullOnly @moveOut="(path, x, y) => emit('dragOut', path, x, y)">
 					<AstSlots
 						:key="inspect ?? ''"
 						:slots="inspected.alone ? [inspected.chain.at(-1)!] : inspected.view.slots"
 						:parentPath="inspected.alone ? inspected.parentPath : inspected.path"
 						:missing="inspected.alone ? [] : inspected.view.missing"
 						:append="inspected.alone ? null : inspected.view.append"
+						:sections="inspected.alone ? undefined : inspected.view.sections"
 						:read="document.read"
 						:show="show"
 						@change="replaceInspected"
@@ -1029,7 +1151,7 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 			/>
 		</div>
 		<ScrollArea class="tree">
-			<ParameterTree name="glisp.env" :canDrop="canMove" @move="move">
+			<ParameterTree name="glisp.env" :canDrop="canMove" @move="move" @moveOut="(path, x, y) => emit('dragOut', path, x, y)">
 				<AstSlots
 					:slots="main?.bound ?? bindings"
 					parentPath=""
@@ -1074,6 +1196,14 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 </template>
 
 <style scoped>
+/* A block has only where it is worked on. */
+.block-note {
+	display: flex;
+	flex-direction: column;
+	gap: var(--tq-gap-related, 8px);
+	align-items: flex-start;
+	padding: var(--tq-pane-padding, 8px);
+}
 /* As tall as what it shows, for what holds it to go by. */
 .AstEditor.inspector {
 	height: auto;

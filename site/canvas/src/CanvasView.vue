@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { isProgram } from '@glisp/tweeq/structure'
+import { type Program } from '@glisp/tweeq/structure'
 import type { AST, LetAST } from '@glisp/lang'
 import { type GlispDocument } from '@glisp/tweeq'
 import { copiedRows, pastedRows, reach, withParent } from '@glisp/tweeq/rowsClipboard'
@@ -10,10 +12,13 @@ import { mat2d, vec2 } from 'linearly'
 import { toPath2D } from 'pave/path/canvas'
 import { bounds } from 'pave/path/metrics'
 import { transform } from 'pave/path/modifiers'
+import { useAppConfigStore } from 'tweeq/stores/appConfig'
 import { useZUI } from 'tweeq/use/useZUI'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 import { caretAt, indexAt } from '@qnu/typography'
 
+import Cards from './Cards.vue'
+import { cardsOf, rowsReferringTo, withCardAt, withCardValue, withCardWidth } from './cards'
 import Dimensions from './Dimensions.vue'
 import Rulers from './Rulers.vue'
 import {
@@ -28,7 +33,8 @@ import {
 	withPointRemoved,
 	withPointInserted,
 } from './modulate'
-import { evenFrom, otherControl, type Change, type AxesValue, type Grip, type GraphPaperValue, type Handle, type Mat, NO_PAINT, type Paint, type Path, type Vec, inkOn, isArgumentPlace, onlyShapes } from './graphics'
+import { evenFrom, otherControl, type Change, type AxesValue, type Frame, type Grip, type GraphPaperValue, type Handle, type Mat, NO_PAINT, type Paint, type Path, type Vec, inkOn, isArgumentPlace, isGradient, isGradientEnd, GRADIENT_GUIDES, onlyShapes } from './graphics'
+import { endsIn, flatFill, sampledStops } from './gradient'
 import { dotTile, graphPaperPositions, graphPaperStep } from './graphPaper'
 import { rowsAbout, viewBetween } from './rows'
 import {
@@ -44,12 +50,18 @@ import {
 	dragStep,
 	drawn,
 	drawnFrom,
+	capsuleReaching,
 	drawnThrough,
 	type EllipseMode,
 	type PlaceDrawn,
 	gripAt,
 	TEXT_SIZE,
 	typedAs,
+	typedInto,
+	kerningCopied,
+	kerningPasted,
+	type KerningCopied,
+	holdsText,
 	nameFromText,
 	kerningAfterTyping,
 	typedBetween,
@@ -98,6 +110,7 @@ import {
 	rowsChanged,
 	isRowLocked,
 	rowsWithin,
+	selects,
 	type Anchor,
 	boundsOfRows,
 	cornersOfBox,
@@ -123,6 +136,7 @@ import {
 	pencilled,
 	pencilledAs,
 	rowsOfHandle,
+	parametersOfHandle,
 	isGuide,
 	isPlaced,
 	isDirectlyIn,
@@ -153,9 +167,11 @@ import {
 	penKind,
 } from './scene'
 import { artboardDrawn, boardAt, boardOf, canvasLayersOf, nameForArtboard, presetNamed, sizeOf, withArtboardAdded, withLayersTakenIn, withLayerWhere, withLayerOnto } from './artboards'
+import { htmlOfText, textOfHtml } from './richText'
 import { type GuideEnd, guideDimensions, guideDrawn, type GuideKind } from './guideTool'
 import { type RulerAxis, rulerAt, type RulerPlace } from './rulers'
-import { BRUSHES, type Brush, type BrushContext, brushed, type BrushName, type Guides, isBrush } from './brushes'
+import { BRUSHES, type Brush, type BrushContext, brushed, type BrushName, type Guides, isBrush, isProgramTool, programBrush } from './brushes'
+import { toolsOfProgram } from './programTools'
 import { fitFurther, NOTHING_SETTLED, pathOfFit, type PencilFit, samplesOf, type Steady, steadied } from './pencilFit'
 import { paintOfLine, sidesAfterKey, withPaintDrawn } from './toolAttributes'
 import { useHostDelete } from '@glisp/tweeq'
@@ -169,11 +185,11 @@ const props = defineProps<{
 	/** Where the program's origin is on screen, until the view has been moved. */
 	origin: readonly [number, number]
 	/** What a press does, if it draws. */
-	drawing?: ShapeTool | 'artboard' | 'guide' | 'pen' | 'pencil' | 'text' | BrushName | null
+	drawing?: ShapeTool | 'artboard' | 'guide' | 'pen' | 'pencil' | 'text' | BrushName | `program:${string}` | null
 	/** What is taken hold of is the points of a path, and not the whole of anything. */
 	byPoints?: boolean
 	/** What it draws from, of which what it draws has a copy. */
-	attributes?: { readonly paint: Paint; readonly shape: ShapeAttributes }
+	attributes?: { readonly paint: Paint; readonly shape: ShapeAttributes; readonly textStyle?: string }
 	/** A drag says its numbers exactly, and they can be typed once it is let go of. */
 	dimensions?: boolean
 	/** A drag or a drawing goes to what it comes near. */
@@ -186,14 +202,28 @@ const props = defineProps<{
 	addingAt?: Vec | null
 	/** Where the rulers go, along the top and down the side of it, or none. */
 	rulers?: RulerPlace | null
+	/** Whether what is written at `path` can refer to the card at `row`. */
+	canLinkCard?: (row: string, path: string) => boolean
+	/** Whether the action `id` would be done at once, as what is selected is all it needs. */
+	actionRunsNow?: (id: string) => boolean
+	/** The rows that have just fired, or been done, to light up for a moment. */
+	firing?: readonly string[]
+	/** A field to show: where it has each place go to, over all that is seen. */
+	field?: ((place: Vec) => Vec) | null
 }>()
 
 const emit = defineEmits<{
 	select: [rows: readonly string[]]
+	/** A card was pulled onto what is written at `path`, which is to refer to it. */
+	linkCard: [row: string, path: string]
+	/** The action `id`, kept on the canvas, is to be done once it has what it needs. */
+	askAction: [id: string]
 	/** Something has been pressed on, while choosing, and whether Option was down, which asks for it to be referred to. */
 	pick: [row: string, referring: boolean]
 	/** A right click, and the row of what it was on, if anything. */
 	menu: [x: number, y: number, row: string | null]
+	/** A right click on a handle of the row at `row`, and where what it is about is written. */
+	handleMenu: [x: number, y: number, parameters: readonly string[], row: string]
 	/** One of what the tools draw from has been changed from the canvas, as by a key while drawing. */
 	attribute: [name: keyof ShapeAttributes, value: number]
 	/** The parts of rows that have been chosen, as the rows of the arguments they are, for the inspector to pick out too. */
@@ -205,6 +235,16 @@ const SOURCE_ALPHA = 0.5
 const GUIDE_HIGHLIGHT_ALPHA = 0.25
 const GUIDE_HIGHLIGHT_WIDTH = 7
 const POINT_HIGHLIGHT_RADIUS = 14
+/** How far apart, on the screen, the places are that a field is shown at, about. */
+const FIELD_STEP = 32
+/** How many parts a line of a field is drawn in, each fainter than the one before. */
+const FIELD_PARTS = 8
+/** The same at the least, where they are on a graph paper, which may be finer than can be told apart. */
+const FIELD_LEAST = 16
+/** How see-through what a field is shown by is, over what is drawn. */
+const FIELD_ALPHA = 0.7
+/** The same of a point that is one of several of a row, as those of a point cloud are, which are too near each other for as much. */
+const CLOUD_HIGHLIGHT_RADIUS = 6
 /** How much there is to see of what is outside of what is isolated. */
 const OUTSIDE_ALPHA = 0.25
 const UNPAINTED_ALPHA = 0.25
@@ -298,11 +338,11 @@ const linking = shallowRef<SnapPoint | null>(null)
 const penPulled = shallowRef<{ readonly at: Vec; readonly out: Vec; readonly into?: Vec } | null>(null)
 /** Where a pencil has been, and the program it is being drawn on, until it is let go of. */
 const pencilStroke = shallowRef<readonly Vec[] | null>(null)
-let pencilBase: LetAST | null = null
+let pencilBase: Program | null = null
 let pencilFit: PencilFit = NOTHING_SETTLED
 let pencilSteady: Steady | null = null
 /** A brush while it is in the middle of something, which can take any number of presses. */
-let brush: { readonly def: Brush; state: unknown; readonly base: LetAST; readonly at: Vec } | null = null
+let brush: { readonly def: Brush; state: unknown; readonly base: Program; readonly at: Vec } | null = null
 /** The artboard that what is being drawn will go onto, by where it was begun, while it is drawn. */
 const drawingOnto = shallowRef<string | null>(null)
 /** The layers there were when that was begun: what is not one of them is what is being drawn. */
@@ -442,7 +482,7 @@ const snapAt = (points: readonly SnapPoint[], x: number, y: number): SnapPoint |
 	snapNear(points, fromScreen(x, y))
 
 /** A path being drawn with the pen, which goes on until it is finished. */
-let pen: { base: LetAST; name: string; anchors: readonly Anchor[] } | null = null
+let pen: { base: Program; name: string; anchors: readonly Anchor[] } | null = null
 /** From the last place to where it would go next, on screen, and what that lines up by. */
 const penLine = shallowRef<[Vec, Vec, (readonly (readonly [Vec, Vec])[])?] | null>(null)
 /** Where the pointer last was, for what is held down to say at once where a pen would go. */
@@ -645,7 +685,7 @@ function typeExpression(dimension: Dimension, text: string): string | null {
 function doneTyping(keep: boolean): void {
 	const base = held.value?.base
 	held.value = null
-	if (!keep && base?.kind === 'let' && base !== props.document.root.value) {
+	if (!keep && isProgram(base) && base !== props.document.root.value) {
 		props.document.setRoot(base)
 	}
 }
@@ -766,11 +806,33 @@ const partsChosen = computed((): PartsOfRow[] => {
 })
 
 /** What a tool that draws needs of a path's points is what it finds to go on from, so it has them all. */
+/** Whether the stops of a gradient are open in the paint panel, which is when its ends are shown here. */
+const gradientOpen = useAppConfigStore().ref('glisp.canvas.paint.gradientOpen', false)
+
+/**
+ * `held`, without the ends of gradients unless they are asked for: at first they are where
+ * the sides of a shape are taken hold of, and would be in the way of that.
+ */
+function withoutGradientEnds<G extends { readonly grip: Grip; readonly rowOf: readonly string[] }>(held: G | null): G | null {
+	if (held === null || gradientOpen.value) return held
+	const kept = held.grip.handles.map(handle => !isGradientEnd(handle))
+	if (kept.every(Boolean)) return held
+	return {
+		...held,
+		grip: {
+			...held.grip,
+			handles: held.grip.handles.filter((_, i) => kept[i]),
+			guides: held.grip.guides.filter(guide => !GRADIENT_GUIDES.has(guide)),
+		},
+		rowOf: held.rowOf.filter((_, i) => kept[i]),
+	}
+}
+
 const grippedAtAll = computed(() => {
 	const { root, env } = props.document
 	// What is picked out of what is taken, as a shape's origin that is a point offset from another, is taken by its own handles.
 	const parts = props.selected.filter(row => !taken.value.includes(row))
-	const all = withGripsOfParts(gripOfRows(root.value, env.value, taken.value), root.value, env.value, parts)
+	const all = withoutGradientEnds(withGripsOfParts(gripOfRows(root.value, env.value, taken.value), root.value, env.value, parts))
 	return props.drawing ? gripWithoutSegments(all) : gripOfPointsOrNot(all, props.byPoints === true)
 })
 const gripped = computed((): (NonNullable<typeof grippedAtAll.value> & { readonly around?: readonly [Vec, Vec] | null; readonly angle?: number }) | null => {
@@ -865,12 +927,122 @@ const rewriteOffer = computed(() => {
 			perform: () => {
 				rewriteOpen.value = false
 				const next = withParent(chain, slot.replace(rewrite.ast))
-				if (next.kind === 'let') props.document.setRoot(next)
+				if (isProgram(next)) props.document.setRoot(next)
 			},
 		})),
 	}
 })
 const rewriteOpen = ref(false)
+
+const $cards = useTemplateRef<{ whipFrom(row: string, event: PointerEvent): void }>('$cards')
+
+/** What a program goes by and has put on the canvas, each where it is on screen. */
+const cards = computed(() =>
+	cardsOf(props.document.root.value, props.document.env.value).map(card => {
+		const [left, top] = toScreen(card.at, view.value)
+		return { card, left, top }
+	})
+)
+
+/** How far in from a card's corner a line to what goes by it starts. */
+const CARD_LINK_INSET = 10
+
+/** From each card that is selected to what goes by it: the middle of a shape, or another card. */
+const cardLinks = computed(() => {
+	const { root, env } = props.document
+	return cards.value
+		.filter(({ card }) => props.selected.includes(card.row))
+		.flatMap(({ card, left, top }) =>
+			rowsReferringTo(root.value, env.value, card.row).flatMap(row => {
+				const other = cards.value.find(each => each.card.row === row)
+				const box = other ? null : boundsOfRows(scene.value, [row])
+				if (!other && !box) return []
+				const [x2, y2] = other
+					? [other.left + CARD_LINK_INSET, other.top + CARD_LINK_INSET]
+					: toScreen([(box![0][0] + box![1][0]) / 2, (box![0][1] + box![1][1]) / 2], view.value)
+				return [{ x1: left + CARD_LINK_INSET, y1: top + CARD_LINK_INSET, x2, y2 }]
+			})
+		)
+})
+
+/**
+ * The cards that a range dragged out on the canvas, from one corner to the other, touches: as
+ * large as each is on screen, which is not what it is in the program.
+ */
+function cardsInRange(from: readonly [number, number], to: readonly [number, number]): string[] {
+	const canvas = $canvas.value?.getBoundingClientRect()
+	if (!canvas) return []
+	const [left, right] = [Math.min(from[0], to[0]) + canvas.left, Math.max(from[0], to[0]) + canvas.left]
+	const [top, bottom] = [Math.min(from[1], to[1]) + canvas.top, Math.max(from[1], to[1]) + canvas.top]
+	return [...window.document.querySelectorAll<HTMLElement>('.Cards .card[data-row]')].flatMap(card => {
+		const box = card.getBoundingClientRect()
+		const touches = box.left <= right && box.right >= left && box.top <= bottom && box.bottom >= top
+		return touches ? [card.dataset.row!] : []
+	})
+}
+
+function selectCard(row: string, adding: boolean): void {
+	if (!adding) emit('select', [row])
+	else if (!props.selected.includes(row)) emit('select', [...props.selected, row])
+}
+
+/** A card is taken to where its corner is on screen, to the nearest of what a drag goes by. */
+/**
+ * The card being dragged: the program as it was when it was taken, the copy of it that goes instead
+ * while Option is held, made once, or null if there can be none, and which of the two is selected.
+ */
+let cardDrag: { base: Program; copy?: { ast: Program; row: string } | null; shown: string } | null = null
+
+/** `root` with another of the card at `row` beside it, under a name of its own. */
+function cardCopied(root: Program, row: string): { ast: Program; row: string } | null {
+	const env = props.document.env.value
+	const text = copiedRows(root, env, [row])
+	const pasted = text === '' ? null : pastedRows(root, env, row, text)
+	const [copy, ...more] = pasted?.paths ?? []
+	return pasted && copy !== undefined && more.length === 0 && isProgram(pasted.ast) ? { ast: pasted.ast, row: copy } : null
+}
+
+function moveCard(row: string, left: number, top: number, copy = false): void {
+	const { document } = props
+	cardDrag ??= { base: document.root.value, shown: row }
+	// From what it was when it was taken, each time, so that a copy is there only while it is asked for.
+	const copied = copy ? (cardDrag.copy ??= cardCopied(cardDrag.base, row)) : null
+	const [from, moved] = copied ? [copied.ast, copied.row] : [cardDrag.base, row]
+	const next = withCardAt(from, document.env.value, moved, fromScreen(left, top), pointerStep())
+	if (isProgram(next)) document.setRoot(next)
+	if (cardDrag.shown !== moved) {
+		cardDrag.shown = moved
+		emit('select', [moved])
+	}
+}
+
+/** The card at `row` is as wide as `width`, on screen: which is how much of what it is it shows. */
+function resizeCard(row: string, width: number): void {
+	const { document } = props
+	const next = withCardWidth(document.root.value, document.env.value, row, width)
+	if (isProgram(next)) document.setRoot(next)
+}
+
+function releaseCards(): void {
+	cardDrag = null
+	props.document.release()
+}
+
+/** A card is called `name`, and what refers to it goes on referring to it: it stays selected, as what it is now. */
+function renameCard(row: string, name: string): void {
+	const next = renameBindingAt(props.document.root.value, props.document.env.value, row, name)
+	if (!isProgram(next)) {
+		problem.value = `it cannot be called ${name}`
+		return
+	}
+	props.document.setRoot(next)
+	emit('select', [row.replace(/[^/]*$/, `binding:${name}`)])
+}
+
+function setCard(row: string, value: number | string | boolean | readonly number[]): void {
+	const next = withCardValue(props.document.root.value, props.document.env.value, row, value)
+	if (isProgram(next)) props.document.setRoot(next)
+}
 watch(() => props.selected, () => (rewriteOpen.value = false))
 /** How far to the right of what it is about the offer is. */
 const REWRITE_OFFER_GAP = 10
@@ -907,6 +1079,13 @@ useZUI($canvas, delta => {
 })
 
 defineExpose({
+	/** Where the middle of what is seen of the canvas is, in its own coordinates. */
+	middleSeen: (): Vec => fromScreen(size.value[0] / 2, size.value[1] / 2),
+
+	/** How many times as large as it is the canvas is seen. */
+	scaleSeen: (): number => Math.hypot(view.value[0], view.value[1]),
+	/** The card at `row` is pulled, by the press that `event` is, onto what is to go by it. */
+	whipCard: (row: string, event: PointerEvent): void => $cards.value?.whipFrom(row, event),
 	diveInto,
 	leaveIsolated,
 	/** Have a row drawn as if the pointer were over it, as when something is pulled onto it from elsewhere. */
@@ -917,7 +1096,11 @@ defineExpose({
 	rowAtPoint(clientX: number, clientY: number): string | null {
 		// Not through what floats over it.
 		const canvas = $canvas.value
-		if (!canvas || window.document.elementFromPoint(clientX, clientY) !== canvas) return null
+		const under = window.document.elementFromPoint(clientX, clientY)
+		// A card is over the canvas, and is the row it is of.
+		const card = under?.closest('.Cards .card')?.getAttribute('data-row')
+		if (card != null) return card
+		if (!canvas || under !== canvas) return null
 		const box = canvas.getBoundingClientRect()
 		return rowOfShapeAt(clientX - box.left, clientY - box.top)
 	},
@@ -1007,6 +1190,8 @@ const DIAMOND = new Path2D('M 5 0 L 0 5 L -5 0 L 0 -5 Z')
 const POINTER = new Path2D('M -8 -6 L 0 0 L -8 6')
 /** The head at the end of a line, which is taken hold of: its point is where it is, and the line comes into it. */
 const CHEVRON = new Path2D('M -7 -7 L 0 0 L -7 7')
+/** The head of a `slide` that points the way its angle goes, clear of the dot it is beside. */
+const SLIDE_HEAD = new Path2D('M 7 -4 L 11 0 L 7 4')
 /** How far out from a corner of a box the line is that turns it, and how far to either side of that it can be taken hold of. */
 const TURNER_RADIUS = 13
 /** How far around the corner the arc goes, either way from straight out of it. */
@@ -1163,6 +1348,22 @@ function drawHandle(
 		context.lineCap = 'round'
 		context.lineJoin = 'round'
 		context.stroke(BUTTON_ARROW)
+	} else if (handle.kind === 'slide') {
+		// A dot where it is, and a head each way it can go from there, along the line it goes along.
+		context.rotate(facing(handle.angle ?? 0))
+		context.lineWidth = active ? 1.5 : 1
+		context.lineJoin = 'miter'
+		context.lineCap = 'round'
+		const heads = new Path2D()
+		if (handle.heads !== 'back') heads.addPath(SLIDE_HEAD)
+		if (handle.heads !== 'forward') heads.addPath(SLIDE_HEAD, new DOMMatrix().scale(-1, 1))
+		edged(heads)
+		context.stroke(heads)
+		context.lineWidth = 1
+		context.beginPath()
+		context.arc(0, 0, HANDLE_RADIUS, 0, Math.PI * 2)
+		context.fill()
+		context.stroke()
 	} else if (handle.kind === 'chevron') {
 		context.rotate(facing(handle.angle ?? 0))
 		context.lineWidth = active ? 2 : 1.5
@@ -1237,6 +1438,58 @@ function drawExtended(context: CanvasRenderingContext2D, [ax, ay]: Vec, [bx, by]
  * What has been snapped to, as Illustrator says it: a mark there, the line if it was
  * one, and its name.
  */
+/**
+ * A field, as a line from each place of a grid to where the field has it go, fading away on the
+ * way there, over all that is seen. The grid is of the canvas, so that it stays where it is as the
+ * view moves.
+ */
+function drawField(context: CanvasRenderingContext2D, field: (place: Vec) => Vec, width: number, height: number, accent: string): void {
+	const [left, top] = fromScreen(0, 0)
+	const [right, bottom] = fromScreen(width, height)
+	const across = Math.abs(right - left) / Math.max(width, 1)
+	if (!(across > 0) || !Number.isFinite(across)) return
+	// On the graph paper in front of the rest, if there is one, at every dot of it or every few where
+	// they are too near each other: or else a grid that is twice as fine each time the view is twice as near.
+	const paper = [...layers.value].reverse().find(({ draw }) => draw === 'graphPaper')?.value as GraphPaperValue | undefined
+	const pitch = paper === undefined ? 0 : graphPaperStep(view.value[0], paper.step, paper.adaptive)
+	const step = pitch > 0 ? pitch * Math.max(1, Math.ceil((FIELD_LEAST * across) / pitch)) : 2 ** Math.round(Math.log2(FIELD_STEP * across))
+	const [fromX, fromY] = pitch > 0 ? paper!.origin : [0, 0]
+	context.save()
+	context.globalAlpha = FIELD_ALPHA
+	context.fillStyle = accent
+	context.strokeStyle = accent
+	context.lineWidth = 1.5
+	context.lineCap = 'butt'
+	context.setLineDash([])
+	const lines: [number, number, number, number][] = []
+	// Where each is, whether or not it goes anywhere.
+	context.beginPath()
+	for (let x = fromX + Math.ceil((Math.min(left, right) - fromX) / step) * step; x <= Math.max(left, right); x += step) {
+		for (let y = fromY + Math.ceil((Math.min(top, bottom) - fromY) / step) * step; y <= Math.max(top, bottom); y += step) {
+			const [ax, ay] = toScreen([x, y], view.value)
+			const [bx, by] = toScreen(field([x, y]), view.value)
+			context.moveTo(ax + 1, ay)
+			context.arc(ax, ay, 1, 0, Math.PI * 2)
+			const length = Math.hypot(bx - ax, by - ay)
+			if (length > 0.5 && Number.isFinite(length)) lines.push([ax, ay, bx, by])
+		}
+	}
+	context.fill()
+	// Each line in parts, each fainter than the one before: in the one color all the way, which
+	// fading to a color that is not there would dull on the way.
+	for (let part = 0; part < FIELD_PARTS; part++) {
+		const [from, to] = [part / FIELD_PARTS, (part + 1) / FIELD_PARTS]
+		context.globalAlpha = FIELD_ALPHA * (1 - (part + 0.5) / FIELD_PARTS)
+		context.beginPath()
+		for (const [ax, ay, bx, by] of lines) {
+			context.moveTo(ax + (bx - ax) * from, ay + (by - ay) * from)
+			context.lineTo(ax + (bx - ax) * to, ay + (by - ay) * to)
+		}
+		context.stroke()
+	}
+	context.restore()
+}
+
 function drawSnap(
 	context: CanvasRenderingContext2D,
 	{ at, label, line, beyond, endless, target, code, crossed }: SnapPoint,
@@ -1301,6 +1554,18 @@ function nameOfHandle(i: number): string | null {
 	return slot === undefined ? null : titleOf(slot)
 }
 
+/**
+ * What the place under the pointer is called, where it is one that is marked by itself, as a point
+ * of a program is: there is nothing else there to tell it by.
+ */
+const nameOfPlaceHovered = computed((): string | null => {
+	const row = hovered.value
+	if (row === null || !scene.value.some(shape => shape.row === row && isPlaced(shape.draw))) return null
+	const { root, env } = props.document
+	const slot = reach(root.value, env.value, row)?.chain.at(-1)
+	return slot === undefined ? null : titleOf(slot)
+})
+
 /** `text` at `at` on screen, on the paper, to be read over anything. */
 function drawName(context: CanvasRenderingContext2D, text: string, [x, y]: Vec, accent: string, paper: string): void {
 	context.save()
@@ -1316,12 +1581,13 @@ function drawName(context: CanvasRenderingContext2D, text: string, [x, y]: Vec, 
 }
 
 /**
- * With the tool that goes by points, what the handle under the pointer, or held, is, beside the
- * pointer, and what each that is chosen is, beside it.
+ * What the handle under the pointer is, beside the pointer. With the tool that goes by points, it
+ * is said of the one held as well, and of each that is chosen, beside it: with any other, what is
+ * held says what it comes to there instead.
  */
 function drawHandleNames(context: CanvasRenderingContext2D, accent: string, paper: string): void {
 	const handles = grip.value?.handles ?? []
-	const near = draggedHandle.value ?? hoveredHandle.value
+	const near = props.byPoints ? (draggedHandle.value ?? hoveredHandle.value) : draggedHandle.value === null ? hoveredHandle.value : null
 	// Only of one chosen alone: of several, what each is would be in the way of seeing them.
 	const chosen = handles.flatMap((handle, i) => (handle.at !== undefined && isChosenAt(i) ? [i] : []))
 	for (const i of chosen.length === 1 ? chosen : []) {
@@ -1333,7 +1599,7 @@ function drawHandleNames(context: CanvasRenderingContext2D, accent: string, pape
 		drawName(context, name, [x + NAME_FROM_POINT[0], y + NAME_FROM_POINT[1]], accent, paper)
 	}
 	const pointer = pointerOnCanvas.value
-	const name = near === null ? null : nameOfHandle(near)
+	const name = near === null ? (draggedHandle.value === null ? nameOfPlaceHovered.value : null) : nameOfHandle(near)
 	if (pointer === null || name === null) return
 	drawName(context, name, [pointer[0] + NAME_FROM_POINTER[0], pointer[1] + NAME_FROM_POINTER[1]], accent, paper)
 }
@@ -1380,6 +1646,20 @@ function drawReadout(
 		context.fillText(value, left + 6 + nameWidth, y)
 	})
 	context.restore()
+}
+
+/** What a canvas calls a way of going onto what is under: the same as CSS, but for the plain one. */
+const compositeOf = (blend: Paint['blend']): GlobalCompositeOperation => (blend === 'normal' ? 'source-over' : blend)
+
+/** Where a shape is drawn by itself, before it goes onto the canvas as one thing. */
+let layer: CanvasRenderingContext2D | null = null
+function layerOf(width: number, height: number): CanvasRenderingContext2D {
+	layer ??= document.createElement('canvas').getContext('2d')!
+	if (layer.canvas.width !== width || layer.canvas.height !== height) {
+		layer.canvas.width = width
+		layer.canvas.height = height
+	}
+	return layer
 }
 
 function draw(): void {
@@ -1511,6 +1791,59 @@ function draw(): void {
 		context.fill()
 	}
 
+	// A gradient is across the box of what it fills, wherever that is on screen now.
+	const fillOnScreen = (fill: Paint['fill'], path: Path, frame?: Frame): string | CanvasGradient => {
+		if (!isGradient(fill)) return fill
+		const [from, to] = endsIn(fill, bounds(path), frame).map(at => vec2.transformMat2d(at, view.value)) as [vec2, vec2]
+		const gradient =
+			fill.kind === 'linear'
+				? context.createLinearGradient(from[0], from[1], to[0], to[1])
+				: context.createRadialGradient(from[0], from[1], 0, from[0], from[1], vec2.dist(from, to))
+		for (const { offset, color } of sampledStops(fill)) {
+			try {
+				gradient.addColorStop(offset, color)
+			} catch {
+				// A color that cannot be read is left out, as one that fills is not drawn.
+			}
+		}
+		return gradient
+	}
+
+	const paintOnto = (onto: CanvasRenderingContext2D, paint: Paint, path: Path, onScreenPath: Path2D, frame?: Frame): void => {
+		if (paint.fill !== 'none') {
+			onto.fillStyle = fillOnScreen(paint.fill, path, frame)
+			onto.fill(onScreenPath)
+		}
+		if (paint.stroke !== 'none' && paint.width > 0) {
+			onto.strokeStyle = fillOnScreen(paint.stroke, path, frame)
+			const zoom = view.value[0]
+			onto.lineWidth = paint.width * zoom
+			onto.lineCap = paint.cap
+			onto.lineJoin = paint.join
+			onto.miterLimit = paint.miterLimit
+			onto.setLineDash(paint.dash.map(length => length * zoom))
+			onto.lineDashOffset = paint.dashOffset * zoom
+			onto.stroke(onScreenPath)
+			onto.lineCap = 'butt'
+			onto.lineJoin = 'miter'
+			onto.miterLimit = NO_PAINT.miterLimit
+			onto.setLineDash([])
+			onto.lineDashOffset = 0
+		}
+	}
+
+	/** The pixels of the canvas that a path is drawn in, with its line: left, top, and how many each way. */
+	const pixelsOf = (path: Path, paint: Paint): [number, number, number, number] => {
+		const [a, b] = bounds(path).map(at => toScreen(at as [number, number], view.value))
+		// A mitered corner reaches further than half the width, by as much as it is let.
+		const reach = (paint.width * view.value[0] * Math.max(1, paint.miterLimit)) / 2 + 2
+		const left = Math.max(0, Math.floor((Math.min(a![0], b![0]) - reach) * ratio))
+		const top = Math.max(0, Math.floor((Math.min(a![1], b![1]) - reach) * ratio))
+		const right = Math.min(pixelsWide, Math.ceil((Math.max(a![0], b![0]) + reach) * ratio))
+		const bottom = Math.min(pixelsHigh, Math.ceil((Math.max(a![1], b![1]) + reach) * ratio))
+		return [left, top, right - left, bottom - top]
+	}
+
 	// From the back, whatever it is: what fills all of the canvas is covered like anything else.
 	for (const shape of layers.value) {
 		context.globalAlpha = isOutside(shape.row, isolation.value) ? OUTSIDE_ALPHA : 1
@@ -1530,25 +1863,32 @@ function draw(): void {
 			const clip = shape.clip ?? (isBeingDrawn(shape.row) ? drawnOntoEdge : undefined)
 			if (clip !== undefined) context.clip(pathOnScreen(clip, view.value))
 			if (paint !== undefined) {
-				if (paint.fill !== 'none') {
-					context.fillStyle = paint.fill
-					context.fill(onScreenPath)
-				}
-				if (paint.stroke !== 'none' && paint.width > 0) {
-					context.strokeStyle = paint.stroke
-					const zoom = view.value[0]
-					context.lineWidth = paint.width * zoom
-					context.lineCap = paint.cap
-					context.lineJoin = paint.join
-					context.miterLimit = paint.miterLimit
-					context.setLineDash(paint.dash.map(length => length * zoom))
-					context.lineDashOffset = paint.dashOffset * zoom
-					context.stroke(onScreenPath)
-					context.lineCap = 'butt'
-					context.lineJoin = 'miter'
-					context.miterLimit = NO_PAINT.miterLimit
-					context.setLineDash([])
-					context.lineDashOffset = 0
+				const filled = paint.fill !== 'none'
+				const lined = paint.stroke !== 'none' && paint.width > 0
+				const whole = paint.opacity < 1 || paint.blend !== 'normal'
+				if (!whole || !(filled && lined)) {
+					// One of them alone is all there is of it, and goes onto the canvas as the whole would.
+					context.save()
+					context.globalAlpha *= paint.opacity
+					context.globalCompositeOperation = compositeOf(paint.blend)
+					paintOnto(context, paint, shape.value as Path, onScreenPath, shape.frame)
+					context.restore()
+				} else {
+					// Its line is over its fill before any of it is over anything else: neither shows
+					// through the other, however little of them there is.
+					const [left, top, wide, high] = pixelsOf(shape.value as Path, paint)
+					if (wide > 0 && high > 0) {
+						const onLayer = layerOf(pixelsWide, pixelsHigh)
+						onLayer.setTransform(ratio, 0, 0, ratio, 0, 0)
+						onLayer.clearRect(left / ratio, top / ratio, wide / ratio, high / ratio)
+						paintOnto(onLayer, paint, shape.value as Path, onScreenPath, shape.frame)
+						context.save()
+						context.setTransform(1, 0, 0, 1, 0, 0)
+						context.globalAlpha *= paint.opacity
+						context.globalCompositeOperation = compositeOf(paint.blend)
+						context.drawImage(onLayer.canvas, left, top, wide, high, left, top, wide, high)
+						context.restore()
+					}
 				}
 			}
 			if (paint === undefined && !isMarked(shape)) {
@@ -1564,10 +1904,13 @@ function draw(): void {
 			// An artboard has a faint edge, a pixel wide at any zoom, so that it is seen against
 			// the canvas however it is filled. It is outside the clip, so that nothing on it covers it.
 			if (shape.draw === 'artboard' && !isMarked(shape)) {
-				// The one that is being worked on has it not faint at all.
+				// The one that is being worked on has it not faint at all: a gray of the theme's own, which
+				// stands out from the canvas without being as dark as what is written on it.
 				context.save()
-				if (shape.row !== activeBoard.value) context.globalAlpha *= ARTBOARD_EDGE_ALPHA
-				context.strokeStyle = ink
+				const worked = shape.row === activeBoard.value
+				if (!worked) context.globalAlpha *= ARTBOARD_EDGE_ALPHA
+				else if (solid.value !== null) context.globalAlpha *= ARTBOARD_WORKED_EDGE_ALPHA
+				context.strokeStyle = worked && solid.value === null ? color('--tq-color-text-mute') : ink
 				context.lineWidth = 1
 				context.stroke(onScreenPath)
 				context.restore()
@@ -1597,11 +1940,17 @@ function draw(): void {
 	}
 	context.globalAlpha = 1
 
+	// A field that is pointed at in a list is shown over what is drawn, and under what is selected.
+	if (props.field) drawField(context, props.field, width, height, accent)
+
 	// What is selected or about to be shows over everything drawn, whatever order that is in.
 	context.strokeStyle = accent
 	context.fillStyle = accent
 	// A guide always does, as it is not part of what is drawn, and its handles are what there is of it.
 	const handled = new Set(gripped.value?.rowOf ?? [])
+	// How many places each row is drawn as: one for a point, and as many as there are for a point cloud.
+	const placesOf = new Map<string, number>()
+	for (const { row, draw } of scene.value) if (draw === 'point') placesOf.set(row, (placesOf.get(row) ?? 0) + 1)
 	for (const shape of scene.value) {
 		const marked = isMarked(shape)
 		// A guide is always there only where it is directly in the sketch that is shown, and where it
@@ -1620,7 +1969,7 @@ function draw(): void {
 			} else {
 				const [px, py] = toScreen(shape.value as Vec, view.value)
 				context.beginPath()
-				context.arc(px, py, POINT_HIGHLIGHT_RADIUS, 0, Math.PI * 2)
+				context.arc(px, py, (placesOf.get(shape.row) ?? 1) > 1 ? CLOUD_HIGHLIGHT_RADIUS : POINT_HIGHLIGHT_RADIUS, 0, Math.PI * 2)
 				context.fill()
 			}
 			context.globalAlpha = alpha
@@ -1742,9 +2091,9 @@ function draw(): void {
 	}
 
 	drawReadout(context, ink, color('--tq-color-text-mute'), color('--tq-color-border'), paper)
-	if (props.byPoints && !props.drawing) drawHandleNames(context, accent, paper)
+	if (!props.drawing) drawHandleNames(context, accent, paper)
 
-	const reachOfBrush = isBrush(props.drawing) ? BRUSHES[props.drawing].reach?.(brushContext()) : undefined
+	const reachOfBrush = brushFor(props.drawing)?.reach?.(brushContext())
 	if (brushPointer.value !== null && reachOfBrush !== undefined) {
 		const [x, y] = toScreen(brushPointer.value, view.value)
 		context.lineWidth = 1
@@ -1856,7 +2205,7 @@ watch(hoveredHandle, index => {
 
 /** Where the pointer is, only while what a handle is is said beside it, for that to go with it. */
 const pointerByName = computed(() =>
-	props.byPoints && (hoveredHandle.value !== null || draggedHandle.value !== null) ? pointerOnCanvas.value : null
+	hoveredHandle.value !== null || draggedHandle.value !== null || nameOfPlaceHovered.value !== null ? pointerOnCanvas.value : null
 )
 
 watchEffect(() => {
@@ -1889,6 +2238,7 @@ watchEffect(() => {
 		snapMark.value,
 		readout.value,
 		props.addingAt,
+		props.field,
 		drawingOnto.value,
 		activeBoard.value,
 	]
@@ -1945,9 +2295,10 @@ const CLICKS_WITHIN_MS = 500
 /**
  * Text being typed into where it is: the row it is, or none yet for text that is begun at `at`
  * and is in the program once it says something. `caret` and `anchor` are places in its string,
- * with what is between them selected.
+ * with what is between them selected. Begun on a path, it is `into` that row that it goes, which
+ * is then a box of text with the path as its outline.
  */
-const textTyping = shallowRef<{ row: string | null; at: Vec; caret: number; anchor: number } | null>(null)
+const textTyping = shallowRef<{ row: string | null; at: Vec; caret: number; anchor: number; into?: string } | null>(null)
 /** What takes the keys, and what an input method writes into: it is not seen, as the text is on the canvas. */
 const $typing = useTemplateRef<HTMLTextAreaElement>('$typing')
 
@@ -2086,7 +2437,7 @@ function typeKerning(_: Dimension, value: number): void {
 function doneKerning(keep: boolean): void {
 	const base = kernHeld.value?.base
 	kernHeld.value = null
-	if (!keep && base?.kind === 'let' && base !== props.document.root.value) props.document.setRoot(base)
+	if (!keep && isProgram(base) && base !== props.document.root.value) props.document.setRoot(base)
 	if (textTyping.value !== null) $typing.value?.focus({ preventScroll: true })
 }
 
@@ -2204,28 +2555,115 @@ function beginText(x: number, y: number): void {
 	takeKeys('')
 }
 
+/**
+ * The row of a path that text would be set inside of, from a place on screen: one that closes,
+ * pointed at on its line, as its inside is where text of its own can still be begun.
+ */
+function textBoxRowAt(x: number, y: number): string | null {
+	// What is found there as anything is, and only where that was by its line.
+	const hit = hitAt(x, y)
+	if (hit === null || hit.on !== 'line') return null
+	const { root, env } = props.document
+	const row = rowTakenAt(root.value, env.value, hit.shape.row, taken.value, isolated.value)
+	return holdsText(root.value, env.value, row) ? row : null
+}
+
+/** Begins text inside the path at `row`, which is its outline once it says something. */
+function beginTextIn(row: string): void {
+	const { root, env } = props.document
+	const found = pathOfRow(root.value, env.value, row)
+	if (found === null) return
+	doneTypingText()
+	props.document.hold()
+	// The caret is where the first line would begin, until there is one: at the top of what is around the path.
+	const [[left, top]] = bounds(found.path)
+	const [sx, sy] = toScreen([left, top + TEXT_SIZE * 0.88], gripView(found.transform))
+	textTyping.value = { row: null, at: fromScreen(sx, sy), caret: 0, anchor: 0, into: row }
+	emit('select', [row])
+	takeKeys('')
+}
+
+/**
+ * Copied characters take how they are set along, as rich text: the clipboard has them as they
+ * are, for anything to paste, and as HTML that says their font, their size and what is between
+ * them, for whatever takes rich text, and for text here to be kerned as they were.
+ */
+function onTypingCopy(event: ClipboardEvent): void {
+	const field = $typing.value
+	const text = textTyped.value
+	if (!field || !event.clipboardData) return
+	const [first, last] = [field.selectionStart, field.selectionEnd]
+	if (first === last) return
+	const copied = field.value.slice(first, last)
+	event.preventDefault()
+	event.clipboardData.setData('text/plain', copied)
+	if (text) event.clipboardData.setData('text/html', htmlOfText(copied, kerningCopied(text.kerning, first, last), text))
+	if (event.type === 'cut') {
+		field.setRangeText('', first, last, 'start')
+		onTyped()
+	}
+}
+
+/** The kerning of what is being pasted, and where it goes, until what was typed comes to the program. */
+let kerningComing: { at: number; length: number; kerning: KerningCopied } | null = null
+
+function onTypingPaste(event: ClipboardEvent): void {
+	kerningComing = null
+	const field = $typing.value
+	const html = event.clipboardData?.getData('text/html')
+	if (!field || !html) return
+	const rich = textOfHtml(html)
+	// Only where it says the characters that are pasted, which are those of the plain text beside it.
+	const plain = event.clipboardData!.getData('text/plain').replace(/\r\n?/g, '\n')
+	if (rich === null || rich.text !== plain || rich.kerning.length === 0) return
+	kerningComing = { at: field.selectionStart, length: plain.length, kerning: rich.kerning }
+}
+
 /** What was typed goes into the program, which is where the text on the canvas comes from. */
 function onTyped(): void {
 	const field = $typing.value
 	const now = textTyping.value
+	const coming = kerningComing
+	kerningComing = null
 	if (!field || !now) return
 	const value = field.value
 	const { root } = props.document
+	/** Text that was begun by what was pasted is kerned as that was. */
+	const kernBegun = (row: string): void => {
+		if (coming === null || coming.kerning.length === 0) return
+		commit(withTextTyped(root.value, props.document.env.value, row, value, kerningPasted(new Map(), coming.at, coming.kerning)))
+	}
 	if (now.row === null) {
-		if (value !== '' && root.value.kind === 'let') {
+		if (value !== '' && isProgram(root.value)) {
 			// Text is the color a line would be drawn in, which is what it is read against, or else what a shape is filled with.
 			const paint = props.attributes?.paint
-			const fill = paint && paint.stroke !== 'none' ? paint.stroke : paint && paint.fill !== 'none' ? paint.fill : '#000000'
-			const added = typedAs(root.value, now.at, value, fill)
+			const fill = paint && paint.stroke !== 'none' ? flatFill(paint.stroke) : paint && paint.fill !== 'none' ? flatFill(paint.fill) : '#000000'
+			const style = props.attributes?.textStyle
+			if (now.into !== undefined) {
+				// The path it was begun on is its outline from here on, and is called what it was.
+				const inside = typedInto(root.value, props.document.env.value, now.into, value, fill, style)
+				if (inside !== null && isProgram(inside)) {
+					props.document.setRoot(inside)
+					textTyping.value = { ...now, row: now.into }
+					kernBegun(now.into)
+				}
+				onCaretMoved()
+				return
+			}
+			const added = typedAs(root.value, now.at, value, fill, style)
 			props.document.setRoot(added.ast)
 			textTyping.value = { ...now, row: `binding:${added.name}` }
 			textBegun = `binding:${added.name}`
 			emit('select', [`binding:${added.name}`])
+			kernBegun(`binding:${added.name}`)
 		}
 	} else if (textTyped.value) {
 		const { value: before, kerning } = textTyped.value
 		const { at, removed, inserted } = typedBetween(before, value)
-		const kept = kerning.size === 0 ? undefined : kerningAfterTyping(kerning, at, removed, inserted)
+		// What was pasted goes where the caret was, with what was copied along with it.
+		const pasted = coming !== null && coming.kerning.length > 0 && inserted >= coming.length ? coming : null
+		const moved = kerning.size === 0 && pasted === null ? undefined : kerningAfterTyping(kerning, pasted?.at ?? at, removed, inserted)
+		const kept = moved !== undefined && pasted !== null ? kerningPasted(moved, pasted.at, pasted.kerning) : moved
 		commit(withTextTyped(root.value, props.document.env.value, now.row, value, kept))
 	}
 	onCaretMoved()
@@ -2303,12 +2741,12 @@ function nameTextBegun(): void {
 	const row = textBegun
 	textBegun = null
 	const { root, env } = props.document
-	if (row === null || textTyping.value?.row !== row || root.value.kind !== 'let') return
+	if (row === null || textTyping.value?.row !== row || !isProgram(root.value)) return
 	const said = gripAt(root.value, env.value, row)?.text?.value
-	const name = said === undefined ? null : nameFromText(root.value as LetAST, said)
+	const name = said === undefined ? null : nameFromText(root.value as Program, said)
 	if (name === null) return
 	const next = renameBindingAt(root.value, env.value, row, name)
-	if (next === null || next.kind !== 'let') return
+	if (next === null || !isProgram(next)) return
 	props.document.setRoot(next)
 	emit('select', [`binding:${name}`])
 }
@@ -2423,6 +2861,8 @@ const ARTBOARD_LABEL_HEIGHT = 14
 const ARTBOARD_LABEL_ALPHA = 0.6
 /** How faint the hairline around an artboard is, which tells it from a canvas of the same color. */
 const ARTBOARD_EDGE_ALPHA = 0.15
+/** Over a solid, which has no gray of the theme's to go with it, as much of the ink as stands out from it. */
+const ARTBOARD_WORKED_EDGE_ALPHA = 0.55
 
 /** Where the name of each artboard was last drawn, on screen. */
 let artboardLabels: { row: string; x: number; y: number; width: number; height: number }[] = []
@@ -2433,21 +2873,37 @@ const nameOfRow = (row: string): string => (row.split('/').at(-1) ?? row).replac
 const isEmptyArtboard = (row: string): boolean => !scene.value.some(shape => shape.row.startsWith(`${row}/`))
 
 /** The shape at a place on screen, the last drawn first. */
-function shapeAt(x: number, y: number, outsideToo = false): Shape | null {
+const shapeAt = (x: number, y: number, outsideToo = false): Shape | null => hitAt(x, y, outsideToo)?.shape ?? null
+
+/**
+ * Whether what is drawn as `draw` is there to be taken hold of: with a tool that selects in
+ * hand, only the kinds it is set to take. A tool that draws finds anything, as it selects nothing.
+ */
+const canSelect = (draw: string): boolean => Boolean(props.drawing) || selects(props.attributes?.shape, draw)
+/** Whether the cards of values are taken by selecting. */
+const selectsCards = computed(() => props.attributes?.shape.selectCards ?? true)
+
+/**
+ * What is drawn at a place on screen, what is on top first, and what of it is there: its line, as
+ * wide as it is drawn, or what is inside of it.
+ */
+function hitAt(x: number, y: number, outsideToo = false): { shape: Shape; on: 'line' | 'inside' } | null {
 	const context = $canvas.value?.getContext('2d')
 	if (!context) return null
 	context.save()
 	context.setTransform(1, 0, 0, 1, 0, 0)
 	context.lineWidth = HIT_WIDTH
-	let found: Shape | null = null
+	let found: { shape: Shape; on: 'line' | 'inside' } | null = null
 	// An artboard is taken hold of by its name, before anything, as that is above all else.
 	const label = artboardLabels.find(at => x >= at.x && x <= at.x + at.width && y >= at.y && y <= at.y + at.height)
 	const labelled = label === undefined ? undefined : scene.value.find(({ row }) => row === label.row)
-	if (labelled !== undefined && (outsideToo || isolated.value === null || isWithin(labelled.row, isolated.value))) {
+	if (labelled !== undefined && canSelect(labelled.draw) && (outsideToo || isolated.value === null || isWithin(labelled.row, isolated.value))) {
 		context.restore()
-		return labelled
+		return { shape: labelled, on: 'inside' }
 	}
 	for (const shape of [...scene.value].reverse()) {
+		// What selecting is set to leave is not there to be taken hold of.
+		if (!canSelect(shape.draw)) continue
 		// What is outside of what is isolated is only there to be seen.
 		if (!outsideToo && isolated.value !== null) {
 			const isWithinIsolated = isWithin(shape.row, isolated.value) && insideIsolated.value.length === 0
@@ -2460,19 +2916,25 @@ function shapeAt(x: number, y: number, outsideToo = false): Shape | null {
 			const path = pathOnScreen(outline, view.value)
 			// As wide as its line is drawn, and never too narrow to be found.
 			context.lineWidth = Math.max(HIT_WIDTH, widthOfLine(shape) * view.value[0])
+			if (context.isPointInStroke(path, x, y)) {
+				found = { shape, on: 'line' }
+				break
+			}
 			if (
-				context.isPointInStroke(path, x, y) ||
 				(shape.draw === 'path' && hasInside(shape) && context.isPointInPath(path, x, y)) ||
 				// An artboard with nothing on it is all there is there, to be taken hold of anywhere.
-				(shape.draw === 'artboard' && isEmptyArtboard(shape.row) && context.isPointInPath(path, x, y))
+				(shape.draw === 'artboard' && isEmptyArtboard(shape.row) && context.isPointInPath(path, x, y)) ||
+				// An area that is selected is taken hold of anywhere in it, as its edge is crowded with
+				// its handles: not one that is not, which would be in the way of what is under it.
+				(shape.draw === 'frame' && taken.value.includes(shape.row) && context.isPointInPath(path, x, y))
 			) {
-				found = shape
+				found = { shape, on: 'inside' }
 				break
 			}
 		} else if (isPlaced(shape.draw)) {
 			const [px, py] = toScreen(shape.value as Vec, view.value)
 			if (Math.hypot(px - x, py - y) < HIT_WIDTH) {
-				found = shape
+				found = { shape, on: 'line' }
 				break
 			}
 		}
@@ -2569,12 +3031,21 @@ function handleAt(x: number, y: number): number | null {
 const TURN_CURSOR_ARC =
 	'M9.07 4.93 A10 10 0 0 1 9.07 19.07 M12.57 4.93 H9.07 V8.43 M12.57 19.07 H9.07 V15.57'
 const turnCursors = new Map<number, string>()
-function turnCursor(handle: Handle, x: number, y: number): string {
-	// Out from what it turns around, toward the pointer, to a degree, so that turning does not make a
-	// new one at every move.
+/** Which way a corner is from what it turns around, on screen: the way it faces, with nothing to turn around. */
+function cornerWay(handle: Handle): number {
+	if (handle.pivot === undefined || handle.at === undefined) return facing(handle.angle ?? 0)
+	const [px, py] = toScreen(handle.pivot)
+	const [x, y] = toScreen(handle.at)
+	return px === x && py === y ? facing(handle.angle ?? 0) : Math.atan2(y - py, x - px)
+}
+/** Which way the pointer is from what a corner turns around, on screen. */
+function pointerWay(handle: Handle, x: number, y: number): number {
 	const [px, py] = handle.pivot === undefined ? [x, y] : toScreen(handle.pivot)
-	const way = px === x && py === y ? facing(handle.angle ?? 0) : Math.atan2(y - py, x - px)
-	const degrees = Math.round((way * 180) / Math.PI)
+	return px === x && py === y ? facing(handle.angle ?? 0) : Math.atan2(y - py, x - px)
+}
+function turnCursor(way: number): string {
+	// To a degree, so that turning does not make a new one at every move.
+	const degrees = ((Math.round((way * 180) / Math.PI) % 360) + 360) % 360
 	let cursor = turnCursors.get(degrees)
 	if (cursor === undefined) {
 		const svg =
@@ -2596,9 +3067,12 @@ function shapingHandleAt(x: number, y: number): number | null {
 	return index !== null && onlyShapes(grip.value!.handles[index]!) ? index : null
 }
 
+/** What takes what is dragged onto it: a place that asks for something, in a form or among the rows of an inspector. */
+const TAKES_DROP = '.TqActionForm [data-hole], [data-takes-drop]'
+
 /** The cursor over a handle, and while it is dragged. */
 function cursorOf(handle: Handle, x: number, y: number): string {
-	if (handle.outsideCorner) return turnCursor(handle, x, y)
+	if (handle.outsideCorner) return turnCursor(pointerWay(handle, x, y))
 	if (handle.kind === 'button') return 'pointer'
 	if (handle.kind === 'direction') return 'grab'
 	// A place that goes any way is the pointer as it is, which says enough by being over it.
@@ -2620,11 +3094,14 @@ type MovePress = Extract<NonNullable<typeof pressed>, { kind: 'move' }>
  */
 function copiesToMove(move: MovePress): MovePress {
 	const { document } = props
-	const before = document.root.value
+	// As it was when it was taken, wherever it has been dragged to since.
+	const before = move.base
 	const text = copiedRows(before, document.env.value, move.chosen)
-	if (text === '' || text.split('\n').length !== move.chosen.length) return move
+	if (text === '' || text.split('\n').length !== move.chosen.length) return { ...move, copying: true }
 	const pasted = pastedRows(before, document.env.value, move.chosen.at(-1) ?? null, text)
-	if (pasted === null || pasted.ast.kind !== 'let') return move
+	if (pasted === null || !isProgram(pasted.ast)) return { ...move, copying: true }
+	const selected = props.selected
+	document.rewind(before)
 	document.hold()
 	document.setRoot(pasted.ast)
 	emit('select', pasted.paths)
@@ -2643,13 +3120,25 @@ function copiesToMove(move: MovePress): MovePress {
 		chosen: pasted.paths,
 		collapse: false,
 		before,
+		copying: true,
+		uncopied: { move, selected },
 	}
+}
+
+/** The move that copies were made for, of what they are copies of again, which are gone. */
+function withoutCopies(move: MovePress): MovePress {
+	const { uncopied } = move
+	if (uncopied === undefined) return { ...move, copying: false }
+	props.document.rewind(uncopied.move.base)
+	emit('select', uncopied.selected)
+	// It goes on as one thing to undo, which letting go is the end of.
+	return { ...uncopied.move, moving: move.moving, copying: false, before: uncopied.move.base }
 }
 
 function commit(next: ReturnType<typeof apply>): void {
 	problem.value = next.problem
 	const { root } = props.document
-	if (next.ast?.kind === 'let' && next.ast !== root.value) props.document.setRoot(next.ast)
+	if (isProgram(next.ast) && next.ast !== root.value) props.document.setRoot(next.ast)
 }
 
 /**
@@ -2788,6 +3277,8 @@ let pressed:
 			base: AST
 			/** How far round the box was, when it was taken hold of. */
 			boxTurn: number
+			/** How far round from its corner the pointer was, when a corner that turns was taken. */
+			turnFrom: number
 			/** What goes with it, of several points or segments chosen. */
 			together: ReturnType<typeof chosenByRow> | null
 			/** What it can snap to, none of which is in itself. */
@@ -2807,11 +3298,11 @@ let pressed:
 	| { kind: 'closing'; from: Vec; first: Anchor; at?: Vec }
 	| { kind: 'pencil'; points: readonly SnapPoint[] }
 	| { kind: 'brush' }
-	| { kind: 'artboard'; base: LetAST; name: string; at: Vec; moved: boolean }
+	| { kind: 'artboard'; base: Program; name: string; at: Vec; moved: boolean }
 	/** A guide being put down, which is a point until it is dragged, and a line from then on. */
 	| {
 			kind: 'guide'
-			base: LetAST
+			base: Program
 			at: Vec
 			from: GuideEnd
 			points: readonly SnapPoint[]
@@ -2827,7 +3318,7 @@ let pressed:
 	| {
 			kind: 'draw'
 			tool: ShapeTool
-			base: LetAST
+			base: Program
 			name: string
 			at: Vec
 			to: Vec
@@ -2849,11 +3340,15 @@ let pressed:
 			moving: boolean
 			collapse: boolean
 			/** The program as it was, to go back to if the move is called off. */
-			base: LetAST
+			base: Program
 			/** The rows that were taken, as rows of their own, which are what a copy is made of. */
 			chosen: readonly string[]
 			/** The program before copies were made to be moved instead, if they were. */
-			before?: LetAST
+			before?: Program
+			/** Whether copies were last asked for, which is asked again only as that changes. */
+			copying?: boolean
+			/** The move as it was before copies were made, and what was selected, to be again without them. */
+			uncopied?: { move: MovePress; selected: readonly string[] }
 	  }
 	| null = null
 
@@ -2876,6 +3371,10 @@ useEventListener(window, ['keydown', 'keyup'], (event: KeyboardEvent) => {
 		drawPressed(event.shiftKey, valueOnly, event.altKey)
 	}
 	if (isModifier && pressed?.kind === 'handle') dragHandle(event.altKey, held, event.shiftKey)
+	if (isModifier && pressed?.kind === 'move' && pressed.moving && pointerOnCanvas.value !== null) {
+		const [x, y] = pointerOnCanvas.value
+		dragMove(x, y, event.altKey, held, event.shiftKey)
+	}
 	if (isModifier && pressed?.kind === 'pen' && pressed.at !== undefined) {
 		pullPen(pressed.at[0], pressed.at[1], event.altKey, held, event.shiftKey)
 	}
@@ -2966,7 +3465,7 @@ function nudged(delta: Vec, step: number, held: { readonly even: boolean; readon
 		const others = movedIn(pen.base, moving.filter(row => row !== own && !row.startsWith(`${own}/`)))
 		const itself = moving.some(row => row === own || row.startsWith(`${own}/`))
 		if (others.ast === pen.base && !itself) return false
-		if (others.ast?.kind === 'let') pen.base = others.ast
+		if (isProgram(others.ast)) pen.base = others.ast
 		if (itself) {
 			const by = onCanvasBy(delta, step)
 			const shifted = (at: Vec): Vec => [roundedTo(at[0] + by[0], fine), roundedTo(at[1] + by[1], fine)]
@@ -3015,6 +3514,13 @@ useEventListener(window, 'keyup', (event: KeyboardEvent) => {
  */
 function onContextMenu(event: MouseEvent): void {
 	if (props.byPoints && event.ctrlKey && event.button === 0) return
+	const index = props.drawing ? null : handleAt(event.offsetX, event.offsetY)
+	const row = index === null ? undefined : gripped.value?.rowOf[index]
+	if (index !== null && row !== undefined) {
+		const { root, env } = props.document
+		const parameters = parametersOfHandle(root.value, env.value, row, grip.value!.handles[index]!)
+		if (parameters.length > 0) return emit('handleMenu', event.clientX, event.clientY, parameters, row)
+	}
 	emit('menu', event.clientX, event.clientY, rowOfShapeAt(event.offsetX, event.offsetY))
 }
 
@@ -3041,11 +3547,17 @@ function onPointerDown(event: PointerEvent): void {
 		cursor.value = 'grabbing'
 		return
 	}
+	// A capsule that is following the pointer is as wide as where it is clicked.
+	if (widening !== null) {
+		widenTo(x, y)
+		finishWidening(true)
+		return
+	}
 
 	// Out of a ruler comes a level or an upright guide, whatever tool is in hand.
 	const ruler = props.rulers ? rulerAt(x, y, props.rulers) : null
 	const rulerBase = props.document.root.value
-	if (ruler !== null && rulerBase.kind === 'let') {
+	if (ruler !== null && isProgram(rulerBase)) {
 		props.document.hold()
 		const from = { at: fromScreen(x, y), snap: null }
 		pressed = { kind: 'guide', base: rulerBase, at: [x, y], from, points: snapPoints(), valueOnly: valueOnlyBy(event.metaKey || event.ctrlKey), row: null, axis: ruler, before: props.selected }
@@ -3063,11 +3575,15 @@ function onPointerDown(event: PointerEvent): void {
 		return
 	} else if (props.drawing === 'text') {
 		// On text that is there it is typed into, and anywhere else is where more begins.
+		// On the line of a path that closes, it is inside of that.
 		const row = textRowAt(x, y) ?? rowHeldAt(x, y)
-		if (row === null || !beginTyping(row, x, y)) beginText(x, y)
+		if (row !== null && beginTyping(row, x, y)) return
+		const outline = textBoxRowAt(x, y)
+		if (outline !== null) beginTextIn(outline)
+		else beginText(x, y)
 		return
-	} else if (isBrush(props.drawing)) {
-		pressBrush(props.drawing, x, y)
+	} else if (brushFor(props.drawing) !== null) {
+		pressBrush(brushFor(props.drawing)!, x, y)
 		return
 	} else if (props.drawing === 'pencil') {
 		const points = snapPoints()
@@ -3086,14 +3602,14 @@ function onPointerDown(event: PointerEvent): void {
 		return
 	} else if (props.drawing === 'artboard') {
 		const base = props.document.root.value
-		if (base.kind !== 'let') return
+		if (!isProgram(base)) return
 		// All of it, from where it is begun to what it takes in, undoes as one.
 		props.document.hold()
 		pressed = { kind: 'artboard', base, name: nameForArtboard(base), at: [x, y], moved: false }
 		return
 	} else if (props.drawing === 'guide') {
 		const base = props.document.root.value
-		if (base.kind !== 'let') return
+		if (!isProgram(base)) return
 		const points = snapPoints()
 		const snap = snapAt(points, x, y)
 		const from = { at: snap?.at ?? fromScreen(x, y), snap }
@@ -3108,7 +3624,8 @@ function onPointerDown(event: PointerEvent): void {
 		beginOnto(snap?.at ?? fromScreen(x, y))
 		pressed = {
 			kind: 'draw',
-			tool: props.drawing,
+			// A brush, or a tool of the program's, went before: what is left draws a shape.
+			tool: props.drawing as ShapeTool,
 			base,
 			name: '',
 			at: [x, y],
@@ -3178,6 +3695,7 @@ function onPointerDown(event: PointerEvent): void {
 			at: null,
 			base: props.document.root.value,
 			boxTurn: boxTurn.value,
+			turnFrom: handle.outsideCorner ? pointerWay(handle, x, y) - cornerWay(handle) : 0,
 			together: props.byPoints && chosenPoints.value.length > 1 && partOf(handle) !== undefined ? chosenByRow() : null,
 			// A point of something lines up with its others, as one being drawn with a pen does.
 			siblings:
@@ -3280,12 +3798,12 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 /** With a copy of how what is drawn is painted, in the row just drawn as `name`. */
-const painted = (root: LetAST, name: string): LetAST =>
+const painted = (root: Program, name: string): Program =>
 	props.attributes
 		? withPaintDrawn(root, props.document.env.value, name, props.attributes.paint)
 		: root
 
-const paintedLine = (root: LetAST, name: string, filled: boolean): LetAST =>
+const paintedLine = (root: Program, name: string, filled: boolean): Program =>
 	props.attributes
 		? withPaintDrawn(root, props.document.env.value, name, paintOfLine(props.attributes.paint, filled))
 		: root
@@ -3371,7 +3889,7 @@ function joinPen({ row, end }: { row: string; end: 'start' | 'end' }): void {
 		return { at: anchor.at, ...(i === 0 || into === undefined ? {} : { out: into }), ...(out === undefined ? {} : { in: out }) }
 	})
 	const next = withAnchorsJoined(pen.base, props.document.env.value, row, end, end === 'start' ? added : [...added].reverse(), pointerStep())
-	if (next === null || next.ast.kind !== 'let') return
+	if (next === null || !isProgram(next.ast)) return
 	props.document.setRoot(next.ast)
 	emit('select', [next.row])
 	penPulled.value = null
@@ -3390,7 +3908,7 @@ const MODULATION_LABEL: Readonly<Record<Modulation['kind'], string>> = {
 let extending: { row: string; end: 'start' | 'end' } | null = null
 
 function setModulated(next: { ast: AST; row: string } | null): void {
-	if (next === null || next.ast.kind !== 'let') return
+	if (next === null || !isProgram(next.ast)) return
 	props.document.setRoot(next.ast)
 	if (taken.value[0] !== next.row) emit('select', [next.row])
 }
@@ -3571,7 +4089,7 @@ function pullPen(x: number, y: number, broken: boolean, uneven: boolean, even: b
 const pencilSmoothness = (): number => (props.attributes?.shape ?? SHAPE_ATTRIBUTES).smoothness
 const pencilTolerance = (): number => pencilSmoothness() / view.value[0]
 
-const writePencilled = (next: { ast: LetAST; name: string } | null): void =>
+const writePencilled = (next: { ast: Program; name: string } | null): void =>
 	props.document.setRoot(
 		next === null
 			? pencilBase!
@@ -3605,8 +4123,8 @@ function finishPencil(end: SnapPoint | null): void {
 		}
 	}
 	const drew = was !== null && props.document.root.value !== pencilBase
-	if (drew && was[0] !== undefined && pencilBase?.kind === 'let') {
-		const added = layersOf(props.document.root.value as LetAST).find(name => !layersOf(pencilBase as LetAST).includes(name))
+	if (drew && was[0] !== undefined && isProgram(pencilBase)) {
+		const added = layersOf(props.document.root.value as Program).find(name => !layersOf(pencilBase as Program).includes(name))
 		if (added !== undefined) ontoBoardAt(`binding:${added}`, was[0])
 	}
 	drawingOnto.value = null
@@ -3630,9 +4148,21 @@ function writeBrush(final: boolean): void {
 	brushGuides.value = final ? null : def.guides(state, brushContext())
 }
 
-function pressBrush(name: BrushName, x: number, y: number): void {
+/** The tools the program has of its own, which are used as brushes are. */
+const programTools = computed(() => {
+	const root = props.document.root.value
+	return isProgram(root) ? toolsOfProgram(root, props.document.env.value) : []
+})
+/** What a tool draws with, if it is one that is pressed, perhaps more than once, and let go of: a brush, or a tool of the program's. */
+function brushFor(tool: unknown): Brush | null {
+	if (isBrush(tool)) return BRUSHES[tool] as Brush
+	if (!isProgramTool(tool)) return null
+	const found = programTools.value.find(({ name }) => name === tool)
+	return found === undefined ? null : programBrush(found.fn, found.use)
+}
+
+function pressBrush(def: Brush, x: number, y: number): void {
 	if (brush === null) {
-		const def = BRUSHES[name] as Brush
 		const base = props.document.root.value
 		// All of it, over however many presses, undoes as one. Its seed is chosen here, as an edit
 		// is, and is only a number in the program from then on.
@@ -3653,7 +4183,7 @@ const CLICK_REACH = 3
  * The artboard is as far as it was drawn, or as large as Tool Options says where it was only
  * clicked, and takes in what is wholly within it of what is not on another.
  */
-function finishArtboard({ base, name, at, moved }: { base: LetAST; name: string; at: Vec; moved: boolean }): void {
+function finishArtboard({ base, name, at, moved }: { base: Program; name: string; at: Vec; moved: boolean }): void {
 	const { env } = props.document
 	const shape = props.attributes?.shape ?? SHAPE_ATTRIBUTES
 	if (!moved) {
@@ -3666,7 +4196,7 @@ function finishArtboard({ base, name, at, moved }: { base: LetAST; name: string;
 	const row = `binding:${name}`
 	const loose = canvasLayersOf(root, env.value).filter(other => other !== row)
 	const takenIn = withLayersTakenIn(root, env.value, loose, row)
-	if (takenIn.kind === 'let') props.document.setRoot(takenIn)
+	if (isProgram(takenIn)) props.document.setRoot(takenIn)
 	props.document.release()
 	emit('select', [row])
 }
@@ -3680,7 +4210,7 @@ function holdGuide(row: string, kind: GuideKind, at: Vec): void {
 
 /** The guide is the line it was dragged out to, or the point where it was only clicked, on the artboard it was begun on. */
 function finishGuide(
-	{ base, from, valueOnly, row, guide = 'point', axis, before = [] }: { base: LetAST; from: GuideEnd; valueOnly: boolean; row: string | null; guide?: GuideKind; axis?: RulerAxis; before?: readonly string[] },
+	{ base, from, valueOnly, row, guide = 'point', axis, before = [] }: { base: Program; from: GuideEnd; valueOnly: boolean; row: string | null; guide?: GuideKind; axis?: RulerAxis; before?: readonly string[] },
 	[x, y]: Vec,
 	onCanvas: boolean
 ): void {
@@ -3724,7 +4254,7 @@ function boardToDrawOnto(at: Vec, except: readonly string[] = []): string | null
 /** Says, while drawing, which artboard what is begun at `at` will go onto, which is then the one worked on. */
 function beginOnto(at: Vec): void {
 	drawingOnto.value = boardToDrawOnto(at)
-	drawnBefore = new Set(layersOf(props.document.root.value as LetAST))
+	drawnBefore = new Set(layersOf(props.document.root.value as Program))
 	if (drawingOnto.value !== null) activeBoard.value = drawingOnto.value
 }
 
@@ -3735,7 +4265,7 @@ function ontoBoardAt(row: string, at: Vec): string {
 	const board = boardToDrawOnto(at, [row])
 	if (board === null) return row
 	const moved = withLayerOnto(root.value, env.value, row, board)
-	if (moved === null || moved.ast.kind !== 'let') return row
+	if (moved === null || !isProgram(moved.ast)) return row
 	props.document.setRoot(moved.ast)
 	return moved.row
 }
@@ -3750,7 +4280,7 @@ function finishBrush(): void {
 	// All it drew goes on the artboard it was begun on, a stroke of several rows and all.
 	let selected = `binding:${nameOfKind(base, def.kind)}`
 	if (drew) {
-		const added = layersOf(props.document.root.value as LetAST).filter(name => !layersOf(base).includes(name))
+		const added = layersOf(props.document.root.value as Program).filter(name => !layersOf(base).includes(name))
 		for (const name of added) {
 			const moved = ontoBoardAt(`binding:${name}`, at)
 			if (`binding:${name}` === selected) selected = moved
@@ -3817,7 +4347,7 @@ useEventListener(
 		if (!ends || typing(event)) return
 		event.stopPropagation()
 		event.preventDefault()
-		finishPen()
+		if (event.key === 'Enter') finishPen()
 		finishBrush()
 	},
 	{ capture: true }
@@ -3988,7 +4518,7 @@ const ellipseMode = (): EllipseMode => props.attributes?.shape.ellipseMode ?? 'b
 const drawsThrough = (): boolean => props.drawing === 'ellipse' && ellipseMode() === 'threePoints'
 
 /** A circle being drawn through places clicked, until there are three, and what it is drawn on. */
-let circling: { base: LetAST; name: string; places: readonly PlaceDrawn[] } | null = null
+let circling: { base: Program; name: string; places: readonly PlaceDrawn[] } | null = null
 
 /** The place a circle would go through, here on screen: on something, if it is near. */
 function circleAt(x: number, y: number, valueOnly: boolean): PlaceDrawn {
@@ -4033,6 +4563,38 @@ function cancelCircling(): void {
 watch([() => props.drawing, ellipseMode], cancelCircling)
 useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 	if (event.key === 'Escape' && circling !== null) cancelCircling()
+})
+
+/**
+ * A capsule whose ends have been dragged out, which is as wide as reaches the pointer until the next
+ * click: the program with it as it was let go, and where it was begun, for the artboard it goes on.
+ */
+let widening: { row: string; from: Program; begun: Vec } | null = null
+
+/** The capsule as wide as reaches here on screen: on something, if it is near. */
+function widenTo(x: number, y: number): void {
+	if (widening === null) return
+	const snap = snapAt(snapPoints(widening.from, new Set([widening.row])), x, y)
+	snapMark.value = snap
+	const next = capsuleReaching(widening.from, props.document.env.value, widening.row, snap?.at ?? roundedPlace(x, y), pointerStep())
+	if (next !== null && isProgram(next)) props.document.setRoot(next)
+}
+
+/** That is how wide it is: as it is now, or as it was let go, if that is not to be kept. */
+function finishWidening(keeping: boolean): void {
+	if (widening === null) return
+	const { row, from, begun } = widening
+	widening = null
+	snapMark.value = null
+	if (!keeping) props.document.setRoot(from)
+	// It goes on the artboard it was begun on, as one step to undo with the rest.
+	const onto = ontoBoardAt(row, begun)
+	props.document.release()
+	if (onto !== row) emit('select', [onto])
+}
+watch(() => props.drawing, () => finishWidening(false))
+useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+	if (event.key === 'Escape' && widening !== null) finishWidening(false)
 })
 
 /** The shape being drawn, as far as the pointer has got, and as even as asked. */
@@ -4081,8 +4643,8 @@ function drawPressed(even: boolean, valueOnly: boolean, fromCenter: boolean): vo
 	const ending = reordered ? ordered.to.snap : end
 	const ended = ending === null || valueOnly || byDiameter ? null : drawnOnto(started, env.value, `binding:${name}`, ending, pointerStep() * 1.5)
 	// The mark says that it refers to what it was drawn to, when it does, as a handle's does.
-	linking.value = ended?.kind === 'let' ? end : null
-	props.document.setRoot(painted(ended?.kind === 'let' ? ended : started, name))
+	linking.value = isProgram(ended) ? end : null
+	props.document.setRoot(painted(isProgram(ended) ? ended : started, name))
 	if (name !== pressed.name) emit('select', [`binding:${name}`])
 	pressed.name = name
 	pressed.drawing = true
@@ -4091,6 +4653,67 @@ function drawPressed(even: boolean, valueOnly: boolean, fromCenter: boolean): vo
 		const { dimensions, first } = dimensionsDrawn(props.document.root.value, env.value, row)
 		hold(row, dimensions, [x, y], first, null, true)
 	}
+}
+
+/**
+ * What is being moved goes to where the pointer is, by what is held down: Option for copies of it to
+ * go instead, Shift to go by even angles, Command for what it is put on not to be referred to.
+ */
+function dragMove(x: number, y: number, alt: boolean, held: boolean, shift: boolean): void {
+	if (pressed?.kind !== 'move') return
+	const [fromX, fromY] = pressed.from
+	if (!pressed.moving && Math.hypot(x - fromX, y - fromY) < MOVE_THRESHOLD) return
+	// With Option, what was taken stays where it is, and copies of it go instead: held or let go
+	// at any time while it is dragged, which is then of the copies or of what they are of.
+	if (alt !== (pressed.copying ?? false)) pressed = alt ? copiesToMove(pressed) : withoutCopies(pressed)
+	pressed.moving = true
+	hovered.value = null
+	const { to: snappedTo, by: snappedBy } = snappedMove(pressed.own, pressed.others, pressed.from, [x, y])
+	const [toX, toY] = shift ? evenFrom(pressed.from, snappedTo) : snappedTo
+	// Going by even angles is going by where it was, and not by what it was near.
+	if (shift) snapMark.value = null
+	// From where it was taken hold of, each time: what it is now may already refer to where
+	// it was put, and working back from that would change what it refers to instead.
+	let next: ReturnType<typeof apply> = {
+		ast: pressed.base,
+		problem: null,
+	}
+	let moved: { row: string; changes: readonly Change[] } | null = null
+	for (const { row, grip: taken } of pressed.rows) {
+		if (next.ast === null || taken.move === undefined) continue
+		const mat = gripView(taken.transform)
+		const [ax, ay] = fromScreen(fromX, fromY, mat)
+		const [bx, by] = fromScreen(toX, toY, mat)
+		const changes = roundedChanges(taken.move([bx - ax, by - ay]), pointerStep())
+		next = apply(row, changes, next.ast)
+		// Of several, each has numbers of its own, which are not any one thing to type.
+		if (props.dimensions && pressed.rows.length === 1) moved = { row, changes }
+	}
+	// The place it was taken by, put on another, goes on being there: unless it is only to be as much, with Command.
+	let link: SnapPoint | null = null
+	if (snappedBy !== null && !shift && !valueOnlyBy(held) && next.ast !== null) {
+		const { own } = snappedBy
+		// A place that is only a handle says nothing of whose it is, but where it was, and what it is called.
+		const [was, rowEnv] = [pressed.base, props.document.env.value]
+		const row = pressed.rows.find(({ row }) =>
+			canRefer(own)
+				? isPlaceOf(own, row)
+				: snapPointsOf(was, rowEnv, sceneOf(was, rowEnv).filter(shape => shape.row === row)).some(
+						point => point.label === own.label && Math.hypot(point.at[0] - own.at[0], point.at[1] - own.at[1]) < 1e-6
+					)
+		)?.row
+		const onto = row === undefined ? null : movedOnto(next.ast, props.document.env.value, row, snappedBy.own, snappedBy.snap)
+		if (onto !== null) {
+			next = { ...next, ast: onto }
+			link = snappedBy.snap
+		}
+	}
+	linking.value = link
+	commit(next)
+	// As what it now says, with what it was put on, for a number that refers to something to show that it does.
+	const numbers = moved === null || next.ast === null ? [] : dimensionsMoved(next.ast, props.document.env.value, moved.row, moved.changes, pressed.base)
+	if (moved !== null && numbers.length > 0) hold(moved.row, numbers, [x, y])
+	else if (props.dimensions && next.ast !== null) holdMeasured({ rows: taken.value }, pressed.row, [x, y], pressed.base)
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -4121,7 +4744,7 @@ function onPointerMove(event: PointerEvent): void {
 			hoverPen(x, y, event.shiftKey, valueOnlyBy(event.metaKey || event.ctrlKey))
 			return
 		}
-		if (isBrush(props.drawing)) {
+		if (brushFor(props.drawing) !== null) {
 			hovered.value = null
 			hoveredHandle.value = null
 			penLine.value = null
@@ -4133,6 +4756,13 @@ function onPointerMove(event: PointerEvent): void {
 			}
 			return
 		}
+		if (widening !== null) {
+			hovered.value = null
+			hoveredHandle.value = null
+			cursor.value = 'crosshair'
+			widenTo(x, y)
+			return
+		}
 		if (drawsThrough() && circling !== null) {
 			hovered.value = null
 			hoveredHandle.value = null
@@ -4141,6 +4771,18 @@ function onPointerMove(event: PointerEvent): void {
 			snapMark.value = next.snap ?? null
 			linking.value = next.snap != null && canRefer(next.snap) ? next.snap : null
 			writeCircling(next)
+			return
+		}
+		if (props.drawing === 'text') {
+			// What a press would type into is shown: text that is there, or a path to set it inside of.
+			const text = textRowAt(x, y)
+			hovered.value = textTyping.value !== null ? null : (text ?? textBoxRowAt(x, y))
+			hoveredHandle.value = null
+			cursor.value = 'text'
+			const near = hovered.value === null ? snapAt(snapPoints(), x, y) : null
+			linking.value = null
+			snapMark.value = near
+			penLine.value = null
 			return
 		}
 		if (props.drawing) {
@@ -4282,69 +4924,33 @@ function onPointerMove(event: PointerEvent): void {
 			pressed.at = [x, y]
 			dragHandle(event.altKey, event.metaKey || event.ctrlKey, event.shiftKey)
 			// It goes on showing what it did over the handle, for the pointer to be seen where it is.
-			cursor.value = pressed.handle.kind === 'direction' ? 'grabbing' : cursorOf(pressed.handle, x, y)
+			if (pressed.handle.outsideCorner) {
+				// As far round as the corner has gone since it was taken, which with SHIFT, or held off
+				// the corner, is not where the pointer is.
+				const now = draggedHandle.value === null ? undefined : grip.value?.handles[draggedHandle.value]
+				cursor.value = turnCursor(now?.outsideCorner ? cornerWay(now) + pressed.turnFrom : pointerWay(pressed.handle, x, y))
+			} else cursor.value = pressed.handle.kind === 'direction' ? 'grabbing' : cursorOf(pressed.handle, x, y)
 			break
 		}
 		case 'move': {
-			const [fromX, fromY] = pressed.from
-			if (!pressed.moving && Math.hypot(x - fromX, y - fromY) < MOVE_THRESHOLD) return
-			// With Option, what was taken stays where it is, and copies of it go instead.
-			if (!pressed.moving && event.altKey) pressed = copiesToMove(pressed)
-			pressed.moving = true
-			hovered.value = null
-			const { to: snappedTo, by: snappedBy } = snappedMove(pressed.own, pressed.others, pressed.from, [x, y])
-			const [toX, toY] = event.shiftKey ? evenFrom(pressed.from, snappedTo) : snappedTo
-			// Going by even angles is going by where it was, and not by what it was near.
-			if (event.shiftKey) snapMark.value = null
-			// From where it was taken hold of, each time: what it is now may already refer to where
-			// it was put, and working back from that would change what it refers to instead.
-			let next: ReturnType<typeof apply> = {
-				ast: pressed.base,
-				problem: null,
+			// Over what would take it, as a place that asks for one does, it is being brought there and
+			// not moved: it is back where it was for as long as it is over that, and goes on from there off of it.
+			const taking = window.document.elementFromPoint(event.clientX, event.clientY)?.closest(TAKES_DROP) != null
+			if (taking && pressed.moving) {
+				const [fromX, fromY] = pressed.from
+				dragMove(fromX, fromY, false, event.metaKey || event.ctrlKey, false)
+				snapMark.value = null
+				linking.value = null
+				break
 			}
-			let moved: { row: string; changes: readonly Change[] } | null = null
-			for (const { row, grip: taken } of pressed.rows) {
-				if (next.ast === null || taken.move === undefined) continue
-				const mat = gripView(taken.transform)
-				const [ax, ay] = fromScreen(fromX, fromY, mat)
-				const [bx, by] = fromScreen(toX, toY, mat)
-				const changes = roundedChanges(taken.move([bx - ax, by - ay]), pointerStep())
-				next = apply(row, changes, next.ast)
-				// Of several, each has numbers of its own, which are not any one thing to type.
-				if (props.dimensions && pressed.rows.length === 1) moved = { row, changes }
-			}
-			// The place it was taken by, put on another, goes on being there: unless it is only to be as much, with Command.
-			let link: SnapPoint | null = null
-			if (snappedBy !== null && !event.shiftKey && !valueOnlyBy(event.metaKey || event.ctrlKey) && next.ast !== null) {
-				const { own } = snappedBy
-				// A place that is only a handle says nothing of whose it is, but where it was, and what it is called.
-				const [was, rowEnv] = [pressed.base, props.document.env.value]
-				const row = pressed.rows.find(({ row }) =>
-					canRefer(own)
-						? isPlaceOf(own, row)
-						: snapPointsOf(was, rowEnv, sceneOf(was, rowEnv).filter(shape => shape.row === row)).some(
-								point => point.label === own.label && Math.hypot(point.at[0] - own.at[0], point.at[1] - own.at[1]) < 1e-6
-							)
-				)?.row
-				const onto = row === undefined ? null : movedOnto(next.ast, props.document.env.value, row, snappedBy.own, snappedBy.snap)
-				if (onto !== null) {
-					next = { ...next, ast: onto }
-					link = snappedBy.snap
-				}
-			}
-			linking.value = link
-			commit(next)
-			// As what it now says, with what it was put on, for a number that refers to something to show that it does.
-			const numbers = moved === null || next.ast === null ? [] : dimensionsMoved(next.ast, props.document.env.value, moved.row, moved.changes, pressed.base)
-			if (moved !== null && numbers.length > 0) hold(moved.row, numbers, [x, y])
-			else if (props.dimensions && next.ast !== null) holdMeasured({ rows: taken.value }, pressed.row, [x, y], pressed.base)
+			dragMove(x, y, event.altKey, event.metaKey || event.ctrlKey, event.shiftKey)
 			break
 		}
 		case 'range': {
 			const { from } = range.value!
 			range.value = { from, to: [x, y] }
 			const within = rowsWithin(
-				scene.value.filter(({ row }) => isolated.value === null || isWithin(row, isolated.value)),
+				scene.value.filter(({ row, draw }) => canSelect(draw) && (isolated.value === null || isWithin(row, isolated.value))),
 				fromScreen(from[0], from[1]),
 				fromScreen(x, y)
 			)
@@ -4358,7 +4964,8 @@ function onPointerMove(event: PointerEvent): void {
 				chosenPoints.value = [
 					...new Set([...pressed.chosen, ...found.flatMap(({ row, points }) => points.map(part => chosenKey(row, part)))]),
 				]
-				const rows = [...new Set([...base, ...found.map(({ row }) => row)])]
+				// A card has no points, and is taken whole.
+				const rows = [...new Set([...base, ...found.map(({ row }) => row), ...(selectsCards.value ? cardsInRange(from, [x, y]) : []).filter(unlocked)])]
 				if (rows.join() !== pressed.last.join()) {
 					pressed.last = rows
 					emit('select', rows)
@@ -4366,7 +4973,7 @@ function onPointerMove(event: PointerEvent): void {
 				break
 			}
 			const takenWithin = within.filter(unlocked).map(row => rowTakenAt(root.value, env.value, row, base, isolated.value)).filter(unlocked)
-			const rows = [...new Set([...base, ...takenWithin])]
+			const rows = [...new Set([...base, ...takenWithin, ...(selectsCards.value ? cardsInRange(from, [x, y]) : []).filter(unlocked)])]
 			if (rows.join() !== pressed.last.join()) {
 				pressed.last = rows
 				emit('select', rows)
@@ -4420,7 +5027,15 @@ useEventListener(window, 'pointerup', event => {
 	if (pressed?.kind === 'artboard') finishArtboard(pressed)
 	if (pressed?.kind === 'guide') finishGuide(pressed, [event.offsetX, event.offsetY], event.target === $canvas.value)
 	// What is drawn goes on the artboard it was begun on.
-	if (pressed?.kind === 'draw' && pressed.drawing) {
+	if (pressed?.kind === 'draw' && pressed.drawing && pressed.tool === 'capsule' && isProgram(props.document.root.value)) {
+		// Its ends are where it was dragged from and to, and how wide it is comes next: all of it, from
+		// nothing to that, as one step to undo.
+		const from = props.document.root.value
+		props.document.rewind(pressed.base)
+		props.document.hold()
+		props.document.setRoot(from)
+		widening = { row: `binding:${pressed.name}`, from, begun: pressed.snap?.at ?? fromScreen(pressed.at[0], pressed.at[1]) }
+	} else if (pressed?.kind === 'draw' && pressed.drawing) {
 		const row = ontoBoardAt(`binding:${pressed.name}`, pressed.snap?.at ?? fromScreen(pressed.at[0], pressed.at[1]))
 		if (row !== `binding:${pressed.name}`) emit('select', [row])
 	}
@@ -4437,7 +5052,7 @@ useEventListener(window, 'pointerup', event => {
 			next = moved.ast
 			return moved.row
 		})
-		if (next !== root.value && next.kind === 'let') {
+		if (next !== root.value && isProgram(next)) {
 			props.document.setRoot(next)
 			emit('select', rows)
 		}
@@ -4488,7 +5103,7 @@ useEventListener(window, 'pointerup', event => {
 </script>
 
 <template>
-	<div class="CanvasView" data-selects-rows>
+	<div class="CanvasView" data-selects-rows data-tq-takes-drag>
 		<canvas
 			ref="$canvas"
 			:style="{ cursor }"
@@ -4499,6 +5114,30 @@ useEventListener(window, 'pointerup', event => {
 			@pointermove="onPointerMove"
 			@pointerleave="(hovered = null), (hoveredHandle = null), (peeked = null), (penLine = null), (snapMark = null), (brushPointer = null), (pointerOnCanvas = null)"
 			@auxclick.prevent
+		/>
+		<Cards
+			v-if="cards.length > 0"
+			ref="$cards"
+			:class="{ untaken: !selectsCards }"
+			:cards="cards"
+			:selected="selected"
+			:picking="picking"
+			:links="cardLinks"
+			:batch="write => document.batch(write)"
+			:canLink="(row, path) => canLinkCard?.(row, path) ?? false"
+			:runsNow="actionRunsNow"
+			:firing="firing"
+			@ask="emit('askAction', $event)"
+			@link="(row, path) => emit('linkCard', row, path)"
+			@rename="renameCard"
+			@select="selectCard"
+			@pick="emit('pick', $event, false)"
+			@move="moveCard"
+			@resize="resizeCard"
+			@set="setCard"
+			@menu="(x, y, row) => emit('menu', x, y, row)"
+			@hold="document.hold()"
+			@release="releaseCards"
 		/>
 		<Rulers v-if="rulers" :view="view" :place="rulers" :pointer="pointerOnCanvas" />
 		<Dimensions
@@ -4542,6 +5181,9 @@ useEventListener(window, 'pointerup', event => {
 				autocapitalize="off"
 				spellcheck="false"
 				@input="onTyped"
+				@copy="onTypingCopy"
+				@cut="onTypingCopy"
+				@paste="onTypingPaste"
 				@keydown="onTypingKey"
 				@keyup="onCaretMoved"
 				@select="onCaretMoved"
@@ -4584,6 +5226,12 @@ useEventListener(window, 'pointerup', event => {
 </template>
 
 <style scoped>
+/* Cards that selecting is set to leave are there to be read, and not taken hold of. */
+.Cards.untaken,
+.Cards.untaken :deep(*) {
+	pointer-events: none;
+}
+
 .CanvasView {
 	position: relative;
 	width: 100%;

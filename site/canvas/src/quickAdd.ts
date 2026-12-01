@@ -5,6 +5,7 @@
  * there instead.
  */
 
+import { type Program, isProgram } from '@glisp/tweeq/structure'
 import {
 	type AST,
 	CallAST,
@@ -19,6 +20,7 @@ import {
 	LetAST,
 	MetaAST,
 	parse,
+	printType,
 	PathAST,
 	pushLetFrame,
 	resolveTypeSlot,
@@ -34,14 +36,17 @@ import {
 	VecAST,
 	withoutMeta,
 } from '@glisp/lang'
-import { callOf, type Filter, filtersFor, functionsIn, functionsOfProgram, wrappedAt } from '@glisp/tweeq/filters'
+import { iconOf } from '@glisp/tweeq/icons'
+import { callOf, facedFor, type Filter, filtersFor, functionsIn, functionsOfProgram, wrappedAt } from '@glisp/tweeq/filters'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
-import { defaultFor, referenceAt, textOf, withLayerAdded } from '@glisp/tweeq/structure'
+import { defaultFor, referenceAt, textOf, viewOf, withLayerAdded } from '@glisp/tweeq/structure'
 
 import { isPath, isStyled, type Vec } from './graphics'
 import { freeName, withAxesAdded, withGraphPaperAdded, withSolidAdded } from './rows'
+import { isPipeStepAt, stepsAt, withStep } from './pipes'
 import { type Place, placeOf, writtenAt, whereIs } from './place'
-import { attached, drawOf, gripAt, paintedIn, workedOutAt } from './scene'
+import { canvasLayersOf, nameForArtboard, presetNamed, sizeOf, withArtboardAdded, withLayersTakenIn } from './artboards'
+import { attached, drawOf, gripAt, paintedIn, SHAPE_ATTRIBUTES, workedOutAt } from './scene'
 
 export interface Addable {
 	/** As it is written, like `path.circle`. */
@@ -52,17 +57,21 @@ export interface Addable {
 	readonly group: string
 	/** It is there to be asked for, and is not listed with nothing asked. */
 	readonly quiet?: boolean
+	/** What it looks like, where that is not what it is called by: a value by its type, as its row has. */
+	readonly icon?: string
 	/** It is a row of its own, and does not take what is selected, whatever that is. */
 	readonly alone?: boolean
 }
 
 /** In the order they are listed, with what is more to do with drawing first. */
-const GROUPS = ['Wrap', 'Values', 'Project', 'Shapes', 'Guides', 'Canvas', 'Path', 'Color', 'Vector', 'Matrix', 'Math', 'List', 'Text', 'Other'] as const
+const GROUPS = ['Wrap', 'Project', 'Shapes', 'Guides', 'Values', 'Canvas', 'Path', 'Color', 'Vector', 'Matrix', 'Field', 'Emitter', 'Math', 'List', 'Text', 'Other'] as const
 
 const MODULES: Readonly<Record<string, (typeof GROUPS)[number]>> = {
 	color: 'Color',
 	vec2: 'Vector',
 	mat2d: 'Matrix',
+	Field: 'Field',
+	emitter: 'Emitter',
 }
 
 /** The arguments of what is a shape, around the place it is at, big enough to be seen. */
@@ -90,6 +99,8 @@ const SHAPES: Readonly<Record<string, (x: number, y: number) => string>> = {
 	'path.arcThrough': (x, y) => `[${x - 50} ${y}] [${x} ${y - 50}] [${x + 50} ${y}]`,
 	'path.fan': (x, y) => `[${x} ${y}] 25 50 -45 45`,
 	'path.spiral': (x, y) => `[${x} ${y}] 0 50 3`,
+	// A lissajous figure around the place, to be changed into whatever it is to be.
+	'path.formula': (x, y) => `#[(+ ${x} (* 50 (sin (* 3 tau %)))) (+ ${y} (* 50 (sin (* 2 tau %))))] count: 128`,
 	'path.clothoid': (x, y) => `[${x} ${y}] 0 100 0 0.03`,
 }
 
@@ -182,7 +193,7 @@ const GUIDES: Readonly<
  * Of what is selected, the points, as what is not a function of the host but takes them first goes
  * by: rows drawn as points, and parts that are wanted as points, as a vertex of a polyline is.
  */
-function pointsSelected(root: LetAST, env: Env, selected: readonly string[]): string[] {
+function pointsSelected(root: Program, env: Env, selected: readonly string[]): string[] {
 	const drawn = paintedIn(root, env)
 	const points = new Set(drawn.filter(({ draw }) => draw === 'point').map(({ row }) => row))
 	const rows = new Set(drawn.map(({ row }) => row))
@@ -198,15 +209,26 @@ function pointsSelected(root: LetAST, env: Env, selected: readonly string[]): st
  * Whether what is at `rows` is all there to see by and to refer to, as points are, and nothing
  * drawn: what is made of those refers to them where they are, and does not take them into itself.
  */
-export function areGuides(root: LetAST, env: Env, rows: readonly string[]): boolean {
+export function areGuides(root: Program, env: Env, rows: readonly string[]): boolean {
 	const draws = new Map(paintedIn(root, env).map(({ row, draw }) => [row, draw]))
 	return rows.length > 0 && rows.every(row => GUIDE_DRAWS.has(draws.get(row) ?? ''))
 }
 
-function withReferences(root: LetAST, env: Env, row: string, given: ReadonlyMap<number, string>): LetAST {
-	return [...given].reduce<LetAST>((ast, [i, of]) => {
+/**
+ * Whether `fn` makes several guides of several guides, as distorting a point cloud does: those are
+ * what it is of, rather than something for it to go by, so it goes around them where they are.
+ */
+export const changesGuides = (fn: TypedHostFn): boolean => {
+	// What gives whatever it is given, as distorting does a path or a point cloud, gives guides of guides.
+	const said = fn.signature?.shape
+	if (said?.kind === 'function' && said.returnType.shape.kind === 'var') return said.paramTypes[0] === said.returnType
+	return fn.returnType !== undefined && drawOf(fn.returnType) === null && drawnAs(fn.returnType) !== null && fn.paramTypes[0] === fn.returnType
+}
+
+function withReferences(root: Program, env: Env, row: string, given: ReadonlyMap<number, string>): Program {
+	return [...given].reduce<Program>((ast, [i, of]) => {
 		const next = referredTo(ast, env, `${row}/arg${i}`, of) ?? (i === 0 ? castReferring(ast, env, row, of) : null)
-		return next instanceof LetAST ? next : ast
+		return isProgram(next) ? next : ast
 	}, root)
 }
 
@@ -214,7 +236,7 @@ function withReferences(root: LetAST, env: Env, row: string, given: ReadonlyMap<
  * `root` with the row at `row`, a value cast as something, as `^point [x y]` is, being what is at
  * `of` cast as that: what it is cast as can only be referred through as a whole.
  */
-export function castReferring(root: LetAST, env: Env, row: string, of: string): AST | null {
+export function castReferring(root: Program, env: Env, row: string, of: string): AST | null {
 	const written = reach(root, env, row)?.chain.at(-1)?.ast
 	const cast = written?.kind === 'meta' ? written.expr : written
 	if (!(cast instanceof CallAST) || cast.head.kind !== 'sym' || cast.head.name !== '^') return null
@@ -279,20 +301,23 @@ const errorsOf = (ast: AST, env: Env): number =>
  * path of `given` for that argument: so that what was there goes on being what `call` makes of
  * them. Null if it cannot, as where it would come back to itself.
  */
-function withCallInto(root: LetAST, env: Env, path: string, call: AST, given: ReadonlyMap<number, string>): LetAST | null {
+function withCallInto(root: Program, env: Env, path: string, call: AST, given: ReadonlyMap<number, string>): Program | null {
 	let next = inPlace(root, env, path, call)
 	for (const [i, of] of given) {
 		if (next === null) return null
 		next = referredTo(next, env, `${path}/arg${i}`, of)
 	}
-	return next instanceof LetAST && errorsOf(next, env) <= errorsOf(root, env) ? next : null
+	return isProgram(next) && errorsOf(next, env) <= errorsOf(root, env) ? next : null
 }
 
 /** What says something of the canvas, of which there is one to see, wherever it is asked for. */
 const OF_CANVAS: readonly Addable[] = [
-	{ name: 'solid', label: 'Solid', group: 'Canvas', alone: true },
-	{ name: 'graphPaper', label: 'Graph Paper', group: 'Canvas', alone: true },
+	// By what else each is known as, which is what is asked for as often as its name.
+	{ name: 'solid', label: 'Solid', aliases: ['background', 'backdrop', 'canvas color', 'bg'], group: 'Canvas', alone: true },
+	{ name: 'graphPaper', label: 'Graph Paper', aliases: ['grid', 'dots', 'lines', 'background'], group: 'Canvas', alone: true },
 	{ name: 'axes', label: 'Axes', group: 'Canvas', alone: true },
+	// As its tool puts one down with a click: as large as the tool says at first, around where it was asked for.
+	{ name: 'artboard', label: 'Artboard', aliases: ['frame', 'page', 'board'], group: 'Canvas', alone: true },
 ]
 /** What a solid is at first, until it is chosen. */
 const SOLID_COLOR = '#ffffff'
@@ -318,7 +343,7 @@ const rankOfGroup = (group: string): number => {
 }
 
 /** What a program can see that it says itself, or else has been given, nearest first. */
-function closuresIn(root: LetAST, env: Env): readonly (readonly [string, GlispClosure, boolean])[] {
+function closuresIn(root: Program, env: Env): readonly (readonly [string, GlispClosure, boolean])[] {
 	const found = new Map<string, readonly [string, GlispClosure, boolean]>()
 	const program = pushLetFrame(root, env)
 	for (let frame: Env = program; frame !== null; frame = frame.parent) {
@@ -391,7 +416,7 @@ function referredTo(root: AST, env: Env, source: string, of: string): AST | null
  * at each path of `given`: by what its row says that only it goes by, and none of those, each way it
  * is not that already. Null if what its row says cannot come to that, as a rect cannot be turned.
  */
-function withCallOnto(root: LetAST, env: Env, into: string, call: AST, given: ReadonlyMap<number, string>): LetAST | null {
+function withCallOnto(root: Program, env: Env, into: string, call: AST, given: ReadonlyMap<number, string>): Program | null {
 	const target = workedOut(root, env, into)
 	if (target === null || !(call instanceof CallAST)) return null
 	const parts = new Map<string, string>()
@@ -422,7 +447,7 @@ function withCallOnto(root: LetAST, env: Env, into: string, call: AST, given: Re
 	const pick = (paths: readonly string[]): string | undefined =>
 		paths.find(path => isWritten(path) && ![...goneBy].some(by => by === path || by.startsWith(`${path}/`) || path.startsWith(`${by}/`)))
 	const next = attached(root, env, target.inside, target.place, { at, target: null, label: '', code }, pick)
-	return next instanceof LetAST ? next : null
+	return isProgram(next) ? next : null
 }
 const isVec = (value: unknown): value is Vec => Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number')
 const written = (n: number): string => String(Math.round(n * 100) / 100)
@@ -526,7 +551,7 @@ const GUIDE_DRAWS: ReadonlySet<string> = new Set(['point', 'line', 'ray', 'frame
  * `GUIDE_DRAWS`, or null if it is nothing to add to a canvas as it is. What does not say is
  * known by what it comes to, which is only as good as what it starts as.
  */
-function drawnBy(filter: Filter, root: LetAST, env: Env): string | null {
+function drawnBy(filter: Filter, root: Program, env: Env): string | null {
 	const type = filter.fn.returnType
 	const draw = drawOf(type)
 	if (draw !== null) return draw === 'path' || GUIDE_DRAWS.has(draw) ? draw : null
@@ -561,7 +586,7 @@ const known = ({ aliases }: Filter): Pick<Addable, 'aliases'> => (aliases === un
  * All that can be called from `root` in `env` that gives something drawn, by group, in the
  * order each is said: for on a canvas, that is what there is to add.
  */
-export function addablesIn(root: LetAST, env: Env): readonly Addable[] {
+export function addablesIn(root: Program, env: Env): readonly Addable[] {
 	const own = functionsOfProgram(root, env)
 	const seen = new Set(own.map(({ name }) => name))
 	const mine = own.flatMap((filter): Addable[] => {
@@ -604,7 +629,7 @@ export function addablesIn(root: LetAST, env: Env): readonly Addable[] {
  * what it takes or gives may be of any kind, and what is of the canvas is of no function. With
  * nothing selected, all of them.
  */
-export function concerning(root: LetAST, env: Env, items: readonly Addable[], selected: readonly string[]): readonly Addable[] {
+export function concerning(root: Program, env: Env, items: readonly Addable[], selected: readonly string[]): readonly Addable[] {
 	// What is drawn with a style is also the path it is drawn of, which is what goes around it takes.
 	const values = selected.flatMap(path => {
 		const value = valueAt(root, env, path)
@@ -673,14 +698,24 @@ const stemOf = (name: string): string =>
  * there are any.
  */
 export function withAdded(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	name: string,
 	[x, y]: Vec,
 	selected: readonly string[] = []
-): { ast: LetAST; row: string; into?: true } | null {
+): { ast: Program; row: string; into?: true; /** It is as it is to be: with no style of its own, and on no artboard. */ whole?: true } | null {
 	const closure = closuresIn(root, env).find(([other]) => other === name)?.[1]
 	if (closure === undefined) {
+		if (name === 'artboard') {
+			const [width, height] = sizeOf(presetNamed(SHAPE_ATTRIBUTES.artboardPreset), SHAPE_ATTRIBUTES.artboardLandscape)
+			const called = nameForArtboard(root)
+			const row = `binding:${called}`
+			const added = withArtboardAdded(root, called, [Math.round(x - width / 2), Math.round(y - height / 2)], [width, height])
+			// What is on the canvas and on no artboard is on it from then on, as it is when one is drawn.
+			const loose = canvasLayersOf(added, env).filter(other => other !== row)
+			const takenIn = withLayersTakenIn(added, env, loose, row)
+			return { ast: isProgram(takenIn) ? takenIn : added, row, whole: true }
+		}
 		if (name === 'solid') return withSolidAdded(root, SOLID_COLOR)
 		if (name === 'graphPaper') return withGraphPaperAdded(root, env)
 		if (name === 'axes') return withAxesAdded(root, env)
@@ -700,7 +735,7 @@ export function withAdded(
 		const call = withArgument(callOf(filter!, [], env) as CallAST, 1, lineThrough(p, q))
 		let next: AST | null = withCallInto(root, env, four.into, call, new Map([[0, four.input]]))
 		for (const [i, of] of four.through.entries()) next = next && referredTo(next, env, `${four.into}/arg1/arg${i}`, of)
-		return next instanceof LetAST && errorsOf(next, env) <= errorsOf(root, env) ? { ast: next, row: four.into, into: true } : null
+		return isProgram(next) && errorsOf(next, env) <= errorsOf(root, env) ? { ast: next, row: four.into, into: true } : null
 	}
 	const shape = SHAPES[name] ?? STARTS_AROUND[name]
 	// A guide that nothing says how to put down goes through where it was asked for, by its first place.
@@ -720,7 +755,7 @@ export function withAdded(
 		return next === null ? null : { ast: next, row: into, into: true }
 	}
 	const called = freeName(root, guide?.stem ?? stemOf(name))
-	return { ast: withReferences(withLayerAdded(root, called, call) as LetAST, env, `binding:${called}`, given), row: `binding:${called}` }
+	return { ast: withReferences(withLayerAdded(root, called, call) as Program, env, `binding:${called}`, given), row: `binding:${called}` }
 }
 
 /** `call`, with nothing yet at each argument that `given` is to go in, past what it has. */
@@ -734,6 +769,8 @@ function withRoomFor(call: CallAST, given: ReadonlyMap<number, string>): CallAST
 /** Something that can go in a place that wants a value: a function, or what is already there to refer to. */
 export interface Filler extends Addable {
 	readonly value?: boolean
+	/** Whether it is what a type has of its own, written as `Type.name`, rather than what a name is. */
+	readonly of?: boolean
 }
 
 /** Whether something is of the same kind as what is there, where nothing says what is wanted. */
@@ -747,7 +784,14 @@ function goesIn(wanted: TypeValue | null, current: unknown, type: TypeValue): bo
 	if (wanted === null) return isLike(current, unwrapLazy(type).default)
 	if (wanted.typeName === '_') return true
 	// What says nothing of what it gives could be anything, which is no reason to list it.
-	return type.typeName !== '_' && typeFits(type, wanted)
+	return type.typeName !== '_' && comesTo(type, wanted)
+}
+
+/** Whether what is of `type` fits `wanted`, or comes to the nearest of it, as a number does to one not below nothing. */
+function comesTo(type: TypeValue, wanted: TypeValue): boolean {
+	if (typeFits(type, wanted)) return true
+	const taking = unwrapLazy(wanted)
+	return taking.nearest !== undefined && taking.shape.kind === 'refine' && comesTo(type, taking.shape.base)
 }
 
 /** How many errors there are in the program, for what would make more to be left out. */
@@ -767,7 +811,16 @@ const inPlace = (root: AST, env: Env, path: string, next: AST): AST | null => {
  * what is there to refer to, in place of what is there, then what takes what is there and
  * gives what will do, then what gives that of itself.
  */
-export function fillersAt(root: LetAST, env: Env, path: string): readonly Filler[] {
+export function fillersAt(root: Program, env: Env, path: string): readonly Filler[] {
+	// A step of a pipe is a function of what has come to it, whatever else would fit a place.
+	const steps = stepsAt(root, env, path)
+	if (steps !== null) {
+		return steps
+			.map((filter): Filler => ({ name: filter.name, label: filter.label, ...known(filter), group: filter.own ? 'Project' : groupOf(filter) }))
+			.map((item, i) => [item, i] as const)
+			.sort(([a, i], [b, j]) => rankOfGroup(a.group) - rankOfGroup(b.group) || i - j)
+			.map(([item]) => item)
+	}
 	const slot = reach(root, env, path)?.chain.at(-1)
 	if (slot === undefined) return []
 	const { expected, ast } = slot
@@ -790,14 +843,25 @@ export function fillersAt(root: LetAST, env: Env, path: string): readonly Filler
 			const next = inPlace(root, env, path, new SymAST(name))
 			if (next === null || errorsIn(next, env) > before) continue
 			// Coming back to itself is only found in working it out.
-			if (next.kind === 'let') {
-				const { diagnostics } = evaluate(new SymAST(name), pushLetFrame(next as LetAST, env))
+			if (isProgram(next)) {
+				const { diagnostics } = evaluate(new SymAST(name), pushLetFrame(next, env))
 				if (diagnostics.some(({ level }) => level === 'error')) continue
 			}
 			values.push({ name, label: name, group: 'Values', value: true })
 			const type = meant === null ? null : infer(bound, at)
 			if (type !== null && meant !== null) far.set(name, distanceBetween(type, meant))
 		}
+	}
+	// What the type that is wanted has of its own that is one of it, as a field has the one that moves
+	// nothing: written as what it is of the type.
+	const typeName = meant === null ? null : textOf(meant.meta?.get('name'))
+	for (const [key, value] of Object.entries((typeName !== null && meant?.members) || {})) {
+		const name = `${typeName}.${key}`
+		if (isTypedHostFn(value) || isTypeValue(value) || !meant!.fits(value)) continue
+		const next = inPlace(root, env, path, parse(name))
+		if (next === null || errorsIn(next, env) > before) continue
+		values.push({ name, label: name, group: 'Values', value: true, of: true })
+		far.set(name, 0)
 	}
 	// What means what is wanted comes first, then what means less than that, the nearest first, and
 	// last what means something else: among those as near as each other, as they were found.
@@ -807,6 +871,8 @@ export function fillersAt(root: LetAST, env: Env, path: string): readonly Filler
 	const taken = new Set(own.map(({ name }) => name))
 	const wrapping = new Set(filtersFor([current], env, own).map(({ name }) => name))
 	const functions = [...own, ...functionsIn(env).filter(({ name }) => !taken.has(name))]
+		// What is of numbers or of vectors is of what is wanted here, or else of what is here
+		.map(filter => ({ ...filter, fn: facedFor(filter.fn, Array.isArray(meant?.default) ? meant.default : current) }))
 		.filter(({ fn }) => fn.returnType !== undefined && goesIn(expected, current, fn.returnType))
 		.map(
 			(filter): Filler => ({
@@ -826,8 +892,10 @@ export function fillersAt(root: LetAST, env: Env, path: string): readonly Filler
  * `root` with `filler` at `path`. A function that takes what was there takes it, and it goes
  * on being there. Otherwise, it starts as it would, around `at` if it is a shape.
  */
-export function withFilled(root: LetAST, env: Env, path: string, filler: Filler, [x, y]: Vec): AST | null {
-	if (filler.value) return inPlace(root, env, path, new SymAST(filler.name))
+export function withFilled(root: Program, env: Env, path: string, filler: Filler, [x, y]: Vec): AST | null {
+	if (isPipeStepAt(root, env, path)) return withStep(root, env, path, filler.name)
+	// What a type has of its own is written as that of it, which is not a name by itself.
+	if (filler.value) return inPlace(root, env, path, filler.of ? parse(filler.name) : new SymAST(filler.name))
 	const own = functionsOfProgram(root, env).find(({ name }) => name === filler.name)
 	const filter = own ?? functionsIn(env).find(({ name }) => name === filler.name)
 	if (filter === undefined) return null
@@ -843,12 +911,52 @@ export function withFilled(root: LetAST, env: Env, path: string, filler: Filler,
 	return inPlace(root, env, path, call)
 }
 
+/**
+ * `root` with the number written as `source` at `path`, if a number is wanted there and that is
+ * how one is written. Null otherwise, as what else is typed is asked for by name.
+ */
+export function withNumberTyped(root: Program, env: Env, path: string, source: string): AST | null {
+	const slot = reach(root, env, path)?.chain.at(-1)
+	if (slot === undefined) return null
+	let typed: AST
+	try {
+		typed = parse(source.trim())
+	} catch {
+		return null
+	}
+	const value = typed.kind === 'lit' ? typed.value : null
+	if (typeof value !== 'number' || !Number.isFinite(value)) return null
+	const { expected } = slot
+	const meant = expected === null ? null : isOmittable(expected) ? withoutUnit(expected) : expected
+	// A whole number is wanted of some, which what is typed comes to the nearest of.
+	const wanted = meant === null ? typeof evaluate(slot.ast, slot.env).value === 'number' : meant.fits(value) || meant.fits(Math.round(value))
+	if (!wanted) return null
+	// What a type says a number is between, it is not typed outside of.
+	const bound = (key: string): number | null => {
+		const said = meant?.meta?.get(key)
+		return said?.kind === 'lit' && typeof said.value === 'number' ? said.value : null
+	}
+	const [min, max] = [bound('min'), bound('max')]
+	if ((min !== null && value < min) || (max !== null && value > max)) return null
+	const next = inPlace(root, env, path, typed)
+	return next === null || errorsIn(next, env) > errorsIn(root, env) ? null : next
+}
+
 /** What a node starts as that is no call: a value, to go on from. */
-const NODE_VALUES: Readonly<Record<string, { readonly label: string; readonly code: string }>> = {
+const NODE_VALUES: Readonly<Record<string, { readonly label: string; readonly code: string; readonly aliases?: readonly string[] }>> = {
 	number: { label: 'Number', code: '0' },
-	vector: { label: 'Vector', code: '[0 0]' },
+	// With nothing in it, to have what it holds wired into it, one at a time.
+	vector: { label: 'Vector', code: '[]' },
 	text: { label: 'Text', code: '""' },
 	boolean: { label: 'Boolean', code: 'true' },
+	// What a canvas has by itself, as it has them among what it draws: a place, and what moves things.
+	point: { label: 'Point', code: '^point [0 0]' },
+	matrix: { label: 'Matrix', code: '(mat2d.trs [0 0])' },
+	// When something happens, to fire what there is to do: a key or a button, said by pressing it,
+	// or time going by.
+	press: { label: 'Press', code: '(emitter.press "")', aliases: ['emitter', 'key', 'hotkey', 'shortcut', 'button', 'gamepad', 'trigger'] },
+	interval: { label: 'Interval', code: '(emitter.interval 1000)', aliases: ['emitter', 'every', 'repeat', 'tick', 'clock', 'trigger'] },
+	timer: { label: 'Timer', code: '(emitter.timer 1000)', aliases: ['emitter', 'after', 'once', 'wait', 'trigger'] },
 }
 const VALUE = 'value:'
 
@@ -856,23 +964,114 @@ const VALUE = 'value:'
  * All that a node of a block can be: a value, or anything `root` can see that can be called,
  * whatever it gives, as a node is not only what is drawn.
  */
-export function nodesIn(root: LetAST, env: Env): readonly Addable[] {
+export function nodesIn(root: Program, env: Env): readonly Addable[] {
 	const own = functionsOfProgram(root, env)
 	const taken = new Set(own.map(({ name }) => name))
 	return [
-		...Object.entries(NODE_VALUES).map(([name, { label }]): Addable => ({ name: `${VALUE}${name}`, label, group: 'Values' })),
-		...own.map(({ name, label }): Addable => ({ name, label, group: 'Project' })),
+		// Each as its row is when it is there: by the icon of its type, worked out from what it starts as.
+		...Object.entries(NODE_VALUES).map(([name, { label, code, aliases }]): Addable => {
+			const icon = iconOf(parse(code), env)
+			return { name: `${VALUE}${name}`, label, group: 'Values', ...(icon === null ? {} : { icon }), ...(aliases ? { aliases } : {}) }
+		}),
+		...own.map((filter): Addable => ({ name: filter.name, label: filter.label, ...known(filter), group: 'Project' })),
 		...functionsIn(env)
 			.filter(({ name }) => !taken.has(name))
-			.map((filter): Addable => ({ name: filter.name, label: filter.label, group: groupOf(filter) })),
+			// With what else it is known as, which `+` is found by as `add` or `sum`.
+			.map((filter): Addable => ({ name: filter.name, label: filter.label, ...known(filter), group: groupOf(filter) })),
 	]
 		.map((item, i) => [item, i] as const)
-		.sort(([a, i], [b, j]) => rankOfGroup(a.group) - rankOfGroup(b.group) || i - j)
+		// A value first, wherever values are among what is added to the canvas.
+		.sort(([a, i], [b, j]) => rankAsNode(a.group) - rankAsNode(b.group) || i - j)
 		.map(([item]) => item)
 }
 
+/**
+ * The argument of the call `ast`, to `fn`, that `probe` can go in with nothing more being wrong
+ * than was: one of those written, or one more after them where it takes any number. It is found by
+ * checking the call with it there, and not by reading what the function says it takes, so that one
+ * that takes many kinds, as `+` adds numbers and vectors alike, takes each of them. -1 if none.
+ */
+function argTaking(ast: AST, fn: Filter['fn'], probe: AST, at: Env): number {
+	if (!(ast instanceof CallAST)) return -1
+	const before = errorsOf(ast, at)
+	for (const slot of viewOf(ast, at).slots) {
+		const written = /^arg(\d+)$/.exec(slot.key)
+		if (written !== null && !slot.absent && errorsOf(slot.replace(probe), at) <= before) return Number(written[1])
+	}
+	if (fn.variadicTail === undefined) return -1
+	return errorsOf(new CallAST(ast.head, [...ast.args, probe], ast.kwargs), at) <= before ? ast.args.length : -1
+}
+
+/**
+ * The nodes that what `probe` is, as it is written where `at` sees it, can go into: each with the
+ * argument it goes in. All that takes anything, in its first, with nothing to go by.
+ */
+export function nodesTaking(root: Program, env: Env, probe: AST | null, at: Env = env): readonly (Addable & { readonly arg: number })[] {
+	const fns = new Map([...functionsIn(env), ...functionsOfProgram(root, env)].map(filter => [filter.name, filter]))
+	return nodesIn(root, env).flatMap(item => {
+		const filter = fns.get(item.name)
+		if (filter === undefined || (filter.fn.paramTypes.length === 0 && filter.fn.variadicTail === undefined)) return []
+		if (probe === null) return [{ ...item, arg: 0 }]
+		const arg = argTaking(callOf(filter, [], env), filter.fn, probe, at)
+		return arg < 0 ? [] : [{ ...item, arg }]
+	})
+}
+
+/** Whether one is a kind of the other, either way: a number can go where a length is wanted, and is held to it there. */
+const alike = (a: TypeValue, b: TypeValue): boolean => typeFits(a, b) || typeFits(b, a)
+
+/**
+ * Whether what `filter` gives could be of `type`: it says it gives that, or gives whatever it is
+ * given, which rules nothing out. One that is several functions under a name, as `+` is of numbers
+ * and of vectors, is asked what it gives when given one of `type`.
+ */
+function mayGive(filter: Filter, type: TypeValue, env: Env): boolean {
+	const { fn } = filter
+	if (!says(fn.returnType) || fn.returnType.shape.kind === 'var') return true
+	if (alike(fn.returnType, type)) return true
+	if (fn.signature === undefined || !printType(fn.signature).startsWith('(overload ')) return false
+	const call = callOf(filter, [], env)
+	const given = infer(new CallAST(call.head, [defaultFor(type, env)], call.kwargs), env)
+	return given !== null && says(given) && alike(given, type)
+}
+
+/**
+ * The nodes that can go into an input that wants `type`: a value of it, or what gives one. All
+ * there is, if what it wants is not known.
+ */
+export function nodesGiving(root: Program, env: Env, type: TypeValue | null): readonly Addable[] {
+	const all = nodesIn(root, env)
+	if (type === null || !says(type)) return all
+	const fns = new Map([...functionsIn(env), ...functionsOfProgram(root, env)].map(filter => [filter.name, filter]))
+	return all.filter(item => {
+		if (item.name.startsWith(VALUE)) {
+			const given = infer(parse(NODE_VALUES[item.name.slice(VALUE.length)]!.code), env)
+			return given !== null && alike(given, type)
+		}
+		const filter = fns.get(item.name)
+		return filter !== undefined && mayGive(filter, type, env)
+	})
+}
+
+/**
+ * The nodes that can go on a wire that carries `type`, which comes from what `probe` is where `at`
+ * sees it: what takes it and gives one of the same, each with the argument that the wire comes into.
+ */
+export function nodesOnWire(root: Program, env: Env, type: TypeValue, probe: AST | null = null, at: Env = env): readonly (Addable & { readonly arg: number })[] {
+	const giving = new Set(nodesGiving(root, env, type).map(({ name }) => name))
+	// Anything that goes along a wire can be put in a vector, of which it is then the first, whatever
+	// that wire goes into: as what is made of one of a thing so often comes to be made of several.
+	const vector = nodesIn(root, env).find(({ name }) => name === `${VALUE}vector`)
+	return [
+		...nodesTaking(root, env, probe, at).filter(({ name }) => giving.has(name) && !name.startsWith(VALUE)),
+		...(vector === undefined ? [] : [{ ...vector, aliases: ['list', 'array', 'several'], arg: 0 }]),
+	]
+}
+
+const rankAsNode = (group: string): number => (group === 'Values' ? -1 : rankOfGroup(group))
+
 /** What the node `name` of `nodesIn` starts as, and what to call it by. */
-export function nodeOf(root: LetAST, env: Env, name: string): { readonly ast: AST; readonly stem: string } | null {
+export function nodeOf(root: Program, env: Env, name: string): { readonly ast: AST; readonly stem: string } | null {
 	if (name.startsWith(VALUE)) {
 		const kind = name.slice(VALUE.length)
 		const value = NODE_VALUES[kind]

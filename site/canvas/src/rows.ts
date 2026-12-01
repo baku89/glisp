@@ -3,8 +3,10 @@
  * that of the vector the program comes to, and groups, which are vectors of their own.
  */
 
-import { AS_SOURCE, type AST, type Env, CallAST, enterNode, evaluate, generalized, hide, infer, isHidden, LetAST, lit, MetaAST, named, nameOf, namedChildrenOf, print, readByName, unhide, unnamed, VecAST, withPathsFollowed, withPathsMoved } from '@glisp/lang'
+import { boundOnlyOf, type Program, isProgram } from '@glisp/tweeq/structure'
+import { AS_SOURCE, type AST, type Env, CallAST, enterNode, evaluate, generalized, partiallyApplied, hide, infer, isHidden, LetAST, lit, MetaAST, named, nameOf, namedChildrenOf, print, readByName, unhide, unnamed, VecAST, withPathsFollowed, withPathsMoved } from '@glisp/lang'
 import { reach, withoutRows, withParent } from '@glisp/tweeq/rowsClipboard'
+import { metadataOf, textOf } from '@glisp/tweeq/structure'
 import { MAIN, isGroup, type Layered, layersOf, layersVectorOf, slotAlong, slotCalled, titleOf, viewOf, withLayerAdded, withLayersOrdered } from '@glisp/tweeq/structure'
 import { bounds } from 'pave/path/metrics'
 
@@ -61,7 +63,7 @@ export function pickedRows(
 export type Arrange = 'forward' | 'backward' | 'front' | 'back'
 
 /** `root`, with the rows at its top in another order, the first being in front. */
-export function arranged(root: LetAST, rows: readonly string[], how: Arrange): LetAST {
+export function arranged(root: Program, rows: readonly string[], how: Arrange): Program {
 	const names = namesOf(rows)
 	const layers = layersOf(root)
 	const moving = layers.filter(name => names.has(name))
@@ -115,21 +117,21 @@ const MOST_NAME = 24
  * What goes on and on is left behind, being what `root` has of its own. Null if nothing else is drawn.
  */
 export function withFileDropped(
-	root: LetAST,
+	root: Program,
 	env: Env,
-	file: LetAST,
+	file: Program,
 	fileName: string,
 	place: Vec
-): { readonly ast: LetAST; readonly row: string } | null {
+): { readonly ast: Program; readonly row: string } | null {
 	const canvasWide = [solidRowsIn, graphPaperRowsIn, axesRowsIn].flatMap(rowsIn => [
 		...rowsIn(file, env, false),
 		...rowsIn(file, env, true),
 	])
-	const kept = withoutRows(file, env, [...new Set(canvasWide.map(({ row }) => row))]) as LetAST
+	const kept = withoutRows(file, env, [...new Set(canvasWide.map(({ row }) => row))]) as Program
 	if (!sceneOf(kept, env).some(({ draw }) => isOutlined(draw))) return null
 
 	const layered = layersVectorOf(kept)
-	const own = kept.bindings.filter(([name]) => name !== layered?.name)
+	const own = boundOnlyOf(kept)
 	const [only, ...others] = layered?.vector.elements ?? []
 	// One thing drawn, with nothing of its own to refer to, is that thing; anything more, all of it.
 	const value = own.length === 0 && only !== undefined && others.length === 0 ? unnamed(only) : groupOf(kept)
@@ -143,12 +145,27 @@ export function withFileDropped(
 	return { ast: movedRow(added, env, row, by as unknown as Vec), row }
 }
 
+/**
+ * How far off what is pasted goes, each way: about as far on the screen however near the canvas
+ * is seen from, and a round number, as it is written into the program.
+ */
+export function pasteStep(scale: number): number {
+	const wanted = PASTE_STEP_SEEN / scale
+	const unit = 10 ** Math.floor(Math.log10(wanted))
+	return unit * (wanted >= 5 * unit ? 5 : wanted >= 2 * unit ? 2 : 1)
+}
+const PASTE_STEP_SEEN = 12
+
+/** `root`, with each of what is at `rows` moved by as much. */
+export const withRowsMoved = (root: Program, env: Env, rows: readonly string[], by: Vec): Program =>
+	rows.reduce((next, row) => movedRow(next, env, row, by), root)
+
 /** `root`, with what is at `row` moved, or each of what it holds if it cannot say so as a whole. */
-function movedRow(root: LetAST, env: Env, row: string, by: Vec): LetAST {
+function movedRow(root: Program, env: Env, row: string, by: Vec): Program {
 	const move = gripAt(root, env, row)?.move
 	if (move !== undefined) {
 		const { ast } = changed(root, env, row, move(by))
-		return ast instanceof LetAST ? ast : root
+		return isProgram(ast) ? ast : root
 	}
 	const inner = reach(root, env, row)?.chain.at(-1)?.ast
 	const block = inner?.kind === 'meta' ? inner.expr : inner
@@ -169,7 +186,7 @@ export function freeName(root: AST, stem: string): string {
  * hidden itself, as a row in something hidden as a whole would say it to no effect.
  */
 function rowSaying(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	rowsIn: (root: AST, env: Env, hidden: boolean) => readonly { row: string }[]
 ): string | undefined {
@@ -189,7 +206,7 @@ function rowSaying(
 const elementsIn = (block: Layered): readonly AST[] =>
 	block.kind === 'vec' ? block.elements : (layersVectorOf(block)?.vector.elements ?? [])
 
-const elementCount = (root: LetAST): number => elementsIn(root).length
+const elementCount = (root: Program): number => elementsIn(root).length
 
 /** The key of the row of what is `i`th in the vector of `block`. */
 const keyIn = (block: Layered, element: AST, i: number): string => {
@@ -198,7 +215,7 @@ const keyIn = (block: Layered, element: AST, i: number): string => {
 }
 
 /** All the names given anywhere in `ast`, for what is new to be called otherwise. */
-function namesIn(ast: AST, into = new Set<string>()): Set<string> {
+export function namesIn(ast: AST, into = new Set<string>()): Set<string> {
 	const node = ast.kind === 'meta' ? ast.expr : ast
 	for (const [name] of namedChildrenOf(node)) into.add(name)
 	const children: readonly AST[] =
@@ -216,15 +233,15 @@ function namesIn(ast: AST, into = new Set<string>()): Set<string> {
 }
 
 /** What a program from somewhere else comes to as one row: what it draws, with what it has of its own. */
-const groupOf = (program: LetAST): AST => {
+const groupOf = (program: Program): AST => {
 	const layered = layersVectorOf(program)
 	if (layered === null) return program
-	const own = program.bindings.filter(([name]) => name !== layered.name)
+	const own = boundOnlyOf(program)
 	return own.length === 0 ? layered.vector : new LetAST(own, layered.vector)
 }
 
 /** The place a new graph paper goes: right in front of a solid, which it could not be seen behind, or else the very back. */
-function inFrontOfSolid(root: LetAST, env: Env): number {
+function inFrontOfSolid(root: Program, env: Env): number {
 	const elements = elementsIn(root)
 	const behind = new Set(solidRowsIn(root, env, false).map(({ row }) => row))
 	const found = elements.findIndex((e, i) => behind.has(keyIn(root, e, i)))
@@ -232,7 +249,7 @@ function inFrontOfSolid(root: LetAST, env: Env): number {
 }
 
 /** `root` with another solid of `color`, at the very back, and the row that says it. */
-export function withSolidAdded(root: LetAST, color: string): { ast: LetAST; row: string } {
+export function withSolidAdded(root: Program, color: string): { ast: Program; row: string } {
 	const name = freeName(root, 'solid')
 	return { ast: withLayerAdded(root, name, solidCall(color), elementCount(root)), row: `${BINDING}${name}` }
 }
@@ -242,15 +259,15 @@ export function withSolidAdded(root: LetAST, color: string): { ast: LetAST; row:
  * already, which comes out of being hidden, and a new one of `color` if there is none.
  */
 export function withSolid(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	color: string
-): { ast: LetAST; row: string } {
+): { ast: Program; row: string } {
 	const row = rowSaying(root, env, solidRowsIn)
 	const reached = row === undefined ? null : reach(root, env, row)
 	const last = reached?.chain.at(-1)
 	if (row === undefined || !reached || !last) return withSolidAdded(root, color)
-	return { ast: withParent(reached.chain, last.replace(unhide(last.ast))) as LetAST, row }
+	return { ast: withParent(reached.chain, last.replace(unhide(last.ast))) as Program, row }
 }
 
 /**
@@ -259,16 +276,16 @@ export function withSolid(
  * which comes out of being hidden, and by a new one at the top if there is none. A row in
  * something hidden as a whole would say it to no effect.
  */
-export function withGraphPaperToggled(root: LetAST, env: Env, kind: GraphPaperKind): LetAST {
+export function withGraphPaperToggled(root: Program, env: Env, kind: GraphPaperKind): Program {
 	const row = rowSaying(root, env, graphPaperRowsIn)
 	const reached = row === undefined ? null : reach(root, env, row)
 	const last = reached?.chain.at(-1)
 	if (!reached || !last) {
 		return withLayerAdded(root, freeName(root, 'graphPaper'), graphPaperCall(kind), inFrontOfSolid(root, env))
 	}
-	if (graphPaperOf(root, env)?.kind === kind) return withParent(reached.chain, last.replace(hide(last.ast))) as LetAST
+	if (graphPaperOf(root, env)?.kind === kind) return withParent(reached.chain, last.replace(hide(last.ast))) as Program
 	const said = [...graphPaperRowsIn(root, env, false), ...graphPaperRowsIn(root, env, true)].find(shape => shape.row === row)?.value as GraphPaperValue
-	return withParent(reached.chain, last.replace(ofKind(unhide(last.ast), said, kind))) as LetAST
+	return withParent(reached.chain, last.replace(ofKind(unhide(last.ast), said, kind))) as Program
 }
 
 /** The row `ast`, which comes to `said`, saying `kind`, and as much of the rest as it did. */
@@ -283,22 +300,22 @@ function ofKind(ast: AST, said: GraphPaperValue, kind: GraphPaperKind): AST {
  * `root`, with the axes it has hidden if they show and showing if not, or new ones if it has
  * none. A row in something hidden as a whole would say it to no effect.
  */
-export function withAxesToggled(root: LetAST, env: Env): LetAST {
+export function withAxesToggled(root: Program, env: Env): Program {
 	const row = rowSaying(root, env, axesRowsIn)
 	const reached = row === undefined ? null : reach(root, env, row)
 	const last = reached?.chain.at(-1)
 	if (!reached || !last) return withAxesAdded(root, env).ast
-	return withParent(reached.chain, last.replace(isHidden(last.ast) ? unhide(last.ast) : hide(last.ast))) as LetAST
+	return withParent(reached.chain, last.replace(isHidden(last.ast) ? unhide(last.ast) : hide(last.ast))) as Program
 }
 
 /** `root` with axes, where a new graph paper would go, and the row that says them. */
-export function withAxesAdded(root: LetAST, env: Env): { ast: LetAST; row: string } {
+export function withAxesAdded(root: Program, env: Env): { ast: Program; row: string } {
 	const name = freeName(root, 'axes')
 	return { ast: withLayerAdded(root, name, axesCall(), inFrontOfSolid(root, env)), row: `${BINDING}${name}` }
 }
 
 /** `root` with another graph paper, and the row that says it. */
-export function withGraphPaperAdded(root: LetAST, env: Env, kind: GraphPaperKind = 'dots'): { ast: LetAST; row: string } {
+export function withGraphPaperAdded(root: Program, env: Env, kind: GraphPaperKind = 'dots'): { ast: Program; row: string } {
 	const name = freeName(root, 'graphPaper')
 	return {
 		ast: withLayerAdded(root, name, graphPaperCall(kind), inFrontOfSolid(root, env)),
@@ -412,6 +429,8 @@ function ungroupedIn<B extends Layered>(
 	const layered = block.kind === 'let' ? layersVectorOf(block) : null
 	const own = new Map(block.kind === 'let' ? block.bindings.filter(([bound]) => bound !== layered?.name) : [])
 	const moved = new Set<string>()
+	/** What is among them out of sight, which is to be seen for what was made of it having been let go. */
+	const shown = new Set<AST>()
 	let changed = false
 	/** A name for what is let go of, of its own, as near what it was called as can be. */
 	const fresh = (stem: string): string => {
@@ -475,6 +494,13 @@ function ungroupedIn<B extends Layered>(
 			if (path.kind === 'sym') {
 				// What is drawn already is not drawn twice for having been made into this.
 				const isDrawn = (each: AST) => nameOf(each) === path.name
+				// What is there and out of sight, as what is only gone by is, comes into sight where it is.
+				const there = elements.find(isDrawn)
+				if (there !== undefined && isHidden(unnamed(there)) && !shown.has(there)) {
+					shown.add(there)
+					out.push({ ast: named(path.name, unhide(unnamed(there))), freed: true })
+					continue
+				}
 				if (elements.some(isDrawn) || out.some(({ ast }) => isDrawn(ast))) continue
 				// What is only bound, and is referred to, comes to be drawn where it is, by its name.
 				const value = own.get(path.name)
@@ -498,14 +524,15 @@ function ungroupedIn<B extends Layered>(
 	if (!changed) return null
 	const holding = withElementsIn(
 		block,
-		out.map(({ ast }) => ast)
+		out.flatMap(({ ast }) => (shown.has(ast) ? [] : [ast]))
 	)
 	const placed = (
 		holding.kind === 'let' && moved.size > 0
 			? new LetAST(holding.bindings.filter(([bound]) => !moved.has(bound)), holding.body)
 			: holding
 	) as B
-	const freed = out.flatMap(({ ast, freed }, i) => (freed ? [keyIn(block, ast, i)] : []))
+	const left = out.filter(({ ast }) => !shown.has(ast))
+	const freed = left.flatMap(({ ast, freed }, i) => (freed ? [keyIn(block, ast, i)] : []))
 	const movedFromRoot = moves.reduce<AST>((moved, [from, to]) => withPathsMoved(moved, env, from, to), placed)
 	const ast = withPathsFollowed(block, movedFromRoot, env) as B
 	return freed.length === 0 || errorsIn(ast, env) > errorsIn(block, env) ? null : { ast, rows: freed }
@@ -520,30 +547,30 @@ const inParent = (parent: string, row: string): string => (parent === '' ? row :
  * says. Null if there is no block there, or nothing comes of it.
  */
 function inBlock<R extends { readonly ast: Layered }>(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	parent: string,
 	act: (block: Layered, blockEnv: Env, levels: readonly string[]) => R | null
-): (Omit<R, 'ast'> & { readonly ast: LetAST }) | null {
+): (Omit<R, 'ast'> & { readonly ast: Program }) | null {
 	if (parent === '') {
 		const result = act(root, env, levelsTo(root, root))
-		return result === null ? null : { ...result, ast: result.ast as LetAST }
+		return result === null ? null : { ...result, ast: result.ast as Program }
 	}
 	const slot = slotAlong(root, env, parent.split('/'))
 	const block = slot?.ast.kind === 'meta' ? slot.ast.expr : slot?.ast
-	if (!slot || !(block instanceof LetAST || block instanceof VecAST)) return null
+	if (!slot || !(isProgram(block) || block instanceof VecAST)) return null
 	const result = act(block, slot.env, [])
 	if (result === null) return null
 	const next = slot.ast.kind === 'meta' ? new MetaAST(slot.ast.metadata, result.ast) : result.ast
-	return { ...result, ast: slot.replace(next) as LetAST }
+	return { ...result, ast: slot.replace(next) as Program }
 }
 
 /** `rows`, all in the one block, in a group of their own there. Null if they are not in one. */
 export function grouped(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	rows: readonly string[]
-): { ast: LetAST; row: string } | null {
+): { ast: Program; row: string } | null {
 	const parent = parentOf(rows[0] ?? '')
 	if (rows.some(row => parentOf(row) !== parent)) return null
 	const result = inBlock(root, env, parent, (block, blockEnv, levels) => groupedIn(block, blockEnv, rows.map(keyOf), levels))
@@ -557,10 +584,10 @@ export function grouped(
  * alone is a call to a function of no parameters, which says all of it.
  */
 export function generalizedRows(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	rows: readonly string[]
-): { ast: LetAST; name: string } | null {
+): { ast: Program; name: string } | null {
 	const nodes = rows.flatMap(row => reach(root, env, row)?.chain.at(-1)?.ast ?? [])
 	if (nodes.length === 0 || nodes.length !== rows.length) return null
 	const stem = stemOf(nodes[0]!)
@@ -572,12 +599,41 @@ export function generalizedRows(
 	return ast === null || errorsIn(ast, env) > errorsIn(root, env) ? null : { ast, name }
 }
 
+/**
+ * `root`, with the call that `paths` are arguments of now a call to a function bound beside what
+ * it is in: those arguments are its parameters, and the rest of what the call said is in it. It
+ * is named for what the call's function is known as. Null if they are not arguments of one call.
+ */
+export function partiallyAppliedAt(
+	root: Program,
+	env: Env,
+	paths: readonly string[]
+): { ast: Program; name: string } | null {
+	const places = paths.map(path => /^(.*)\/arg(\d+)$/.exec(path))
+	const [first] = places
+	if (first === null || first === undefined || places.some(place => place === null || place[1] !== first[1])) return null
+	const slot = reach(root, env, first[1]!)?.chain.at(-1)
+	const call = slot === undefined ? null : slot.ast.kind === 'meta' ? slot.ast.expr : slot.ast
+	if (slot === undefined || call === null || call.kind !== 'call') return null
+	// What it is known as, where it says, as `+` is Add: or else what it is written as.
+	const fn = evaluate(call.head, enterNode(call, slot.env)).value
+	const said = call.head.kind === 'sym' ? textOf(metadataOf(call.head.name, slot.env)?.get('label')) : null
+	const known = said ?? (typeof fn === 'function' ? (fn as { label?: unknown }).label : undefined)
+	const words = (typeof known === 'string' ? known : stemOf(call)).split(/[^a-zA-Z0-9]+/).filter(word => word !== '')
+	const base = `my${words.map(word => word.slice(0, 1).toUpperCase() + word.slice(1)).join('') || 'Function'}`
+	const taken = namesIn(root)
+	let name = base
+	for (let n = 2; taken.has(name); n++) name = `${base}${n}`
+	const ast = partiallyApplied(root, env, call, places.map(place => Number(place![2])), name)
+	return ast === null || errorsIn(ast, env) > errorsIn(root, env) ? null : { ast, name }
+}
+
 /** `root`, with the groups among `rows` let go of, in whatever block each of them is. */
 export function ungrouped(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	rows: readonly string[]
-): { ast: LetAST; rows: string[] } | null {
+): { ast: Program; rows: string[] } | null {
 	// From the deepest, for there still being the way to what is further out.
 	const parents = [...new Set(rows.map(parentOf))].sort((a, b) => b.length - a.length)
 	let ast = root

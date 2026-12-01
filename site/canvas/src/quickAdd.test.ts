@@ -1,11 +1,12 @@
-import { buildPrelude, check, type Env, evaluate, type LetAST, print, type AST } from '@glisp/lang'
+import { buildPrelude, check, infer, type Env, evaluate, type LetAST, print, type VecAST, type AST } from '@glisp/lang'
 import { bounds } from 'pave/path/metrics'
 import { bound, parse } from './program.testing'
 import { describe, expect, it } from 'vitest'
 
 import { type PathValue, withGraphics } from './graphics'
 import { filtersFor, functionsOfProgram, wrappedAt } from '@glisp/tweeq/filters'
-import { addablesIn, areGuides, concerning, fillersAt, matching, nodeOf, nodesIn, withAdded, withFilled } from './quickAdd'
+import { withIcons } from '@glisp/tweeq/icons'
+import { addablesIn, areGuides, nodesOnWire, concerning, fillersAt, matching, nodeOf, nodesIn, withAdded, withFilled, withNumberTyped } from './quickAdd'
 import { boundsOfRows } from './rows'
 import { boundsOfRows as boxOfRows, drawsAt, graphPaperOf, gripAt, rowsWithin, sceneOf } from './scene'
 
@@ -13,6 +14,68 @@ const env: Env = withGraphics(buildPrelude())
 const EMPTY = parse('{a = 1}') as LetAST
 const all = addablesIn(EMPTY, env)
 const names = (query: string) => matching(all, query).map(({ name }) => name)
+
+describe('what goes on a wire', () => {
+	it('is a vector, whatever the wire carries', () => {
+		for (const source of ['1', '"a"', '(path.circle [0 0] 10)']) {
+			const type = infer(parse(source), env)!
+			expect(nodesOnWire(EMPTY as never, env, type).map(({ name }) => name), source).toContain('value:vector')
+		}
+	})
+})
+
+describe('a value to add as a node', () => {
+	it('has the icon of its type, as its row has', () => {
+		// As the application reads a program, with the icons a host gives what it has.
+		const values = nodesIn(EMPTY as never, withGraphics(withIcons(buildPrelude()))).filter(({ group }) => group === 'Values')
+		const icons = Object.fromEntries(values.map(({ name, icon }) => [name, icon]))
+		for (const name of ['value:number', 'value:vector', 'value:text', 'value:boolean', 'value:point']) expect(icons[name], name).toBeTruthy()
+		expect(icons['value:number']).not.toBe(icons['value:text'])
+	})
+})
+
+describe('a node for a function that is written as a symbol', () => {
+	const nodes = nodesIn(EMPTY as never, env)
+
+	it('is called what the function is called, and found by what else it is known as', () => {
+		expect(nodes.find(({ name }) => name === '+')).toMatchObject({ label: 'Add', aliases: expect.arrayContaining(['add', 'plus', 'sum']) })
+		for (const query of ['+', 'add', 'plus', 'sum']) {
+			expect(matching(nodes, query).map(({ name }) => name)).toContain('+')
+		}
+	})
+})
+
+describe('what is of the canvas, by what else it is known as', () => {
+	it.each([
+		['grid', 'graphPaper'],
+		['dots', 'graphPaper'],
+		['background', 'solid'],
+		['background', 'graphPaper'],
+	])('%s finds %s', (query, name) => {
+		expect(matching(all, query).map(found => found.name)).toContain(name)
+	})
+})
+
+describe('an artboard, added by name', () => {
+	it('is there to add, among what is of the canvas', () => {
+		expect(all.find(({ name }) => name === 'artboard')).toMatchObject({ label: 'Artboard', group: 'Canvas', alone: true })
+	})
+
+	it('goes around where it was asked for, as large as the tool has it at first', () => {
+		const added = withAdded(parse('[]') as VecAST, env, 'artboard', [100, 50])!
+		expect(added.whole).toBe(true)
+		expect(evaluate(added.ast, env).diagnostics).toEqual([])
+		const [board] = sceneOf(added.ast, env).filter(({ draw }) => draw === 'artboard')
+		expect(board?.row).toBe(added.row)
+		const [[left, top], [right, bottom]] = bounds(board!.value as PathValue['path'])
+		expect([(left + right) / 2, (top + bottom) / 2].map(Math.round)).toEqual([100, 50])
+	})
+
+	it('takes in what is on the canvas, as one drawn does', () => {
+		const added = withAdded(parse('[c = (path.circle [0 0] 10)]') as VecAST, env, 'artboard', [0, 0])!
+		expect(print(added.ast)).toMatch(/\(artboard .*c = /s)
+	})
+})
 
 describe('what can be added', () => {
 	it('is all that can be seen, by group, with shapes first', () => {
@@ -27,7 +90,7 @@ describe('what can be added', () => {
 	})
 
 	it('is only what gives something drawn', () => {
-		for (const name of ['sin', 'color.rgb', 'map', 'vec2.add']) {
+		for (const name of ['sin', 'color.rgb', 'map', 'vec2.scale']) {
 			expect(all.map(item => item.name)).not.toContain(name)
 		}
 	})
@@ -47,7 +110,7 @@ describe('what can be added', () => {
 	})
 
 	it('finds what the program has that gives several things drawn, as a shape of its own', () => {
-		const root = parse('{f = (=> [a: point b: point] [(style (path.line a b) {stroke: "red"}) (path.circle a 5)]) main = []}') as LetAST
+		const root = parse('[f = (=> [a: point b: point] [(style (path.line a b) {stroke: "red"}) (path.circle a 5)]) ]') as LetAST
 		expect(addablesIn(root, env).find(item => item.name === 'f')).toMatchObject({ group: 'Project' })
 		// From one place to another further across, for it to be seen.
 		expect(print(withAdded(root, env, 'f', [10, 20])!.ast)).toContain('f1 = (f [10 20] [110 20])')
@@ -59,7 +122,7 @@ describe('what can be added', () => {
 	})
 
 	it('finds what the program has that gives a line, as a guide of its own', () => {
-		const root = parse('{f = (=> [p: point]: line (line.horizontal p)) main = []}') as LetAST
+		const root = parse('[f = (=> [p: point]: line (line.horizontal p)) ]') as LetAST
 		expect(addablesIn(root, env).find(item => item.name === 'f')).toMatchObject({ group: 'Project', alone: true })
 	})
 
@@ -179,7 +242,7 @@ describe('adding it', () => {
 
 	it('goes in front of what is there', () => {
 		const next = withAdded(parse('[a = (path.circle [0 0] 5)]') as LetAST, env, 'path.rect', [0, 0])!
-		expect(print(next.ast)).toMatch(/^\{main = \[rect1 = /)
+		expect(print(next.ast)).toMatch(/^\[rect1 = /)
 	})
 
 	it.each(['path.circle', 'path.ellipse', 'path.rect', 'path.square', 'path.roundRect', 'path.superellipse', 'path.line', 'path.ngon', 'path.star', 'path.capsule'])(
@@ -194,7 +257,7 @@ describe('adding it', () => {
 	)
 
 	it('gives what has no place what it would be at first', () => {
-		expect(print(added('path.offset').ast)).toContain('offset1 = (path.offset (path.d "") 10)')
+		expect(print(added('path.offset').ast)).toContain('offset1 = (path.offset path.empty 10)')
 	})
 
 	it.each([
@@ -307,7 +370,7 @@ describe('adding it', () => {
 		})
 
 		it('puts a point onto a place that is part of a shape, by referring to it', () => {
-			expect(from('point', ['binding:c/arg0'])).toContain('point1 = ^point ../c/center:')
+			expect(from('point', ['binding:c/arg0'])).toContain('point1 = ^point /c/center:')
 			const shapes = parse('[p = (path.polyline [0 0] [30 40] [50 0]) r = (path.rect [0 0] [10 20])]') as LetAST
 			const { ast, row } = withAdded(shapes, env, 'point', [200, 300], ['binding:p/arg1'])!
 			expect(sceneOf(ast, env).find(shape => shape.row === row)).toMatchObject({ draw: 'point', value: [30, 40] })
@@ -420,10 +483,10 @@ describe('adding it', () => {
 	it('has a solid come in at the back, and a graph paper in front of it', () => {
 		const start = parse('[a = (path.circle [0 0] 5)]') as LetAST
 		const behind = withAdded(start, env, 'solid', [0, 0])!
-		expect(print(behind.ast)).toMatch(/^\{main = \[a = .*solid1 = \(solid /)
+		expect(print(behind.ast)).toMatch(/^\[a = .*solid1 = \(solid /)
 		expect(behind.row).toBe('binding:solid1')
 		const both = withAdded(behind.ast, env, 'graphPaper', [0, 0])!
-		expect(print(both.ast)).toMatch(/^\{main = \[a = .*graphPaper1 = \(graphPaper "dots"\) solid1 = /)
+		expect(print(both.ast)).toMatch(/^\[a = .*graphPaper1 = \(graphPaper "dots"\) solid1 = /)
 		expect(both.row).toBe('binding:graphPaper1')
 	})
 
@@ -564,7 +627,7 @@ describe('what goes where a value is selected', () => {
 
 	it('is what gives a place, for a place', () => {
 		const here = names('binding:c/arg0')
-		for (const name of ['vec2.add', 'v']) expect(here).toContain(name)
+		for (const name of ['+', '-', 'v']) expect(here).toContain(name)
 		for (const name of ['sin', 'n', 'path.circle']) expect(here).not.toContain(name)
 	})
 
@@ -586,7 +649,7 @@ describe('what goes where a value is selected', () => {
 	})
 
 	it('wraps a place in what takes a place', () => {
-		expect(at('binding:c/arg0').find(({ name }) => name === 'vec2.add')!.group).toBe('Wrap')
+		expect(at('binding:c/arg0').find(({ name }) => name === '+')!.group).toBe('Wrap')
 	})
 
 	it('goes by what it has, where nothing says what it wants', () => {
@@ -608,7 +671,7 @@ describe('what goes where a value is selected', () => {
 		expect(put('binding:c/arg1', 'sin')).toContain('c = (path.circle [0 0] (sin 10))')
 		expect(put('binding:c/arg1', 'f')).toContain('c = (path.circle [0 0] (f 10))')
 		expect(put('binding:c/arg1', 'h')).toContain('c = (path.circle [0 0] (h ""))')
-		expect(put('binding:c/arg0', 'vec2.add')).toContain('c = (path.circle (vec2.add [0 0] [0 0]) 10)')
+		expect(put('binding:c/arg0', '+')).toContain('c = (path.circle (+ [0 0]) 10)')
 	})
 
 	it('leaves what is said of it as it was', () => {
@@ -640,7 +703,7 @@ describe('what is a function of the program', () => {
 
 describe('what there is to refer to, nearest first', () => {
 	const program = (field: string) =>
-		parse(`{n = 5 p = ^{suffix: "%"} 20 g = ^Width 4 s = ^StrokeWidth 2 t = "#00f" c = ^color "#f00" main = [a = (style (path.rect [0 0] [1 1]) {${field}})]}`) as LetAST
+		parse(`[n = 5 p = ^{suffix: "%"} 20 g = ^Width 4 s = ^StrokeWidth 2 t = "#00f" c = ^color "#f00" a = (style (path.rect [0 0] [1 1]) {${field}})]`) as LetAST
 	const named = (field: string, key: string): string[] => {
 		const root = program(field)
 		const all = fillersAt(root, env, `binding:a/arg1/field:${key}`).filter(({ value }) => value).map(({ name }) => name)
@@ -660,14 +723,48 @@ describe('what a node can be', () => {
 	it('is a value, or anything that can be called, drawn or not', () => {
 		const nodes = nodesIn(EMPTY, env)
 		expect(nodes.slice(0, 4).map(({ label }) => label)).toEqual(['Number', 'Vector', 'Text', 'Boolean'])
-		for (const name of ['sin', 'path.circle', 'vec2.add']) expect(nodes.map(node => node.name)).toContain(name)
+		for (const name of ['sin', 'path.circle', 'vec2.scale']) expect(nodes.map(node => node.name)).toContain(name)
 	})
 
 	it('starts as the value, or as a call that is given what it needs', () => {
-		expect(print(nodeOf(EMPTY, env, 'value:vector')!.ast)).toBe('[0 0]')
+		expect(print(nodeOf(EMPTY, env, 'value:vector')!.ast)).toBe('[]')
+		// What a canvas has by itself is there alone too: a place, and what moves things.
+		expect(nodesIn(EMPTY, env).filter(({ group }) => group === 'Values').map(({ label }) => label)).toEqual(['Number', 'Vector', 'Text', 'Boolean', 'Point', 'Matrix', 'Press', 'Interval', 'Timer'])
+		for (const [name, code] of [['value:point', '^point [0 0]'], ['value:matrix', '(mat2d.trs [0 0])']] as const) {
+			const node = nodeOf(EMPTY, env, name)!
+			expect(print(node.ast)).toBe(code)
+			expect(check(node.ast, env).filter(({ level }) => level === 'error')).toEqual([])
+		}
 		const sin = nodeOf(EMPTY, env, 'sin')!
 		expect(sin.stem).toBe('sin')
 		expect(check(sin.ast, env).filter(({ level }) => level === 'error')).toEqual([])
 		expect(nodeOf(EMPTY, env, 'no.such')).toBeNull()
+	})
+})
+
+describe('a number typed where one is wanted', () => {
+	const root = parse('[c = (path.circle [0 0] ()) a = (style (path.rect [0 0] [1 1]) {fill: "#f00"})]') as VecAST
+	const typed = (path: string, source: string): string | null => {
+		const next = withNumberTyped(root, env, path, source)
+		return next === null ? null : print(next)
+	}
+
+	it('is written there as it was typed, in place of what is there', () => {
+		expect(typed('binding:c/arg1', '10.5')).toBe('[c = (path.circle [0 0] 10.5) a = (style (path.rect [0 0] [1 1]) {fill: "#f00"})]')
+		expect(typed('binding:c/arg1', ' 3 ')).toContain('(path.circle [0 0] 3)')
+	})
+
+	it('is nothing outside of what the type says a number is between', () => {
+		expect(typed('binding:c/arg1', '-3')).toBeNull()
+		expect(typed('binding:c/arg1', '0')).not.toBeNull()
+	})
+
+	it('is nothing while it is not a number, which is asked for by name', () => {
+		for (const source of ['', 'pi', '10.', '"a"', 'true', '[1 2]']) expect(typed('binding:c/arg1', source)).toBeNull()
+	})
+
+	it('is nothing where something else is wanted', () => {
+		expect(typed('binding:c/arg0', '10.5')).toBeNull()
+		expect(typed('binding:a/arg1/field:fill', '10.5')).toBeNull()
 	})
 })

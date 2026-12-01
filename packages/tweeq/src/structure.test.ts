@@ -1,8 +1,8 @@
-import { type AST, buildPrelude, check, type Env, evaluate, host, isPinned, LetAST, makeTupleType, makeTypedFn, meta, parse, print, type RecordAST, Session, solve, sym, type TypeValue, unpin, withTypeMeta } from '@glisp/lang'
+import { type AST, pushLetFrame, buildPrelude, check, type Env, evaluate, host, isPinned, LetAST, makeTupleType, makeTypedFn, meta, parse, print, type RecordAST, Session, solve, sym, type TypeValue, unpin, withTypeMeta } from '@glisp/lang'
 import { describe, expect, it } from 'vitest'
 
 import { iconOf, withIcons } from './icons'
-import { isOpenRow, withOpenRow, holdsRows, countOf, slotAlong, slotCommandOfKey, actionsOf, rowsWithAbsent, canSolve, elementAt, keepingRatio, numberOptionsAt, referenceAt, writtenReference, missingReferringTo, missingWritten, editorOfValue, defaultFor, hasValue, isExpression, isGroup, isProportional, withProportional, expressionForNumber, expressionFromField, canStack, fitsInline, typeHintOf, numbersFit, kindIconOf, literalOf, moveBetween, moveBinding, readableDoc, referenceTargetOf, renameBindingAt, parseSource, problemOf, viewOf, withLiteral } from './structure'
+import { isOpenRow, withOpenRow, holdsRows, countOf, slotAlong, slotCommandOfKey, actionsOf, rowsWithAbsent, canSolve, elementAt, keepingRatio, numberOptionsAt, referenceAt, writtenReference, missingReferringTo, missingWritten, editorOfValue, defaultFor, hasValue, isExpression, isGroup, isProportional, withProportional, expressionForNumber, expressionFromField, canStack, fitsInline, typeHintOf, numbersFit, kindIconOf, literalOf, moveBetween, moveBinding, readableDoc, referenceTargetOf, renameBindingAt, parseSource, problemOf, PIPE_ICON, layerLabelOf, colorsInScope, kindLabelOf, referenceAbout, referredOf, saidOf, viewOf, withLiteral } from './structure'
 
 const env = withIcons(buildPrelude())
 const view = (src: string) => viewOf(parse(src), env)
@@ -143,17 +143,20 @@ describe('viewOf', () => {
 	})
 
 	it('leaves names, paths and functions to be edited as source', () => {
-		for (const src of ['x', './a', '(=> [] 1)']) {
+		for (const src of ['x', './a']) {
 			const v = view(src)
 			expect(v.editor, src).toBeNull()
 			expect(v.slots, src).toEqual([])
 		}
+		// A function of nothing still says what it gives.
+		expect(view('(=> [] 1)').editor).toBeNull()
+		expect(view('(=> [] 1)').slots.map(({ key }) => key)).toEqual(['returns'])
 	})
 
 	it('has a row for each parameter of a function, which is edited as source all the same', () => {
 		const v = view('(=> [x: number]: number x)')
 		expect(v.editor).toBeNull()
-		expect(v.slots.map(({ key, label }) => [key, label])).toEqual([['param0', 'x']])
+		expect(v.slots.map(({ key, label }) => [key, label])).toEqual([['param0', 'x'], ['returns', 'Type']])
 	})
 
 	it('does not name arguments it cannot place', () => {
@@ -363,7 +366,7 @@ describe('forms that are not calls', () => {
 	it('has each step know what comes before it', () => {
 		const [, first, second] = view('(|> 2 sqrt abs)').slots
 		expect(first?.role).toBe('step')
-		expect(first?.display).toBe('sqrt')
+		expect(first?.display).toBe('Square Root')
 		expect(print(first!.upTo!)).toBe('(|> 2 sqrt)')
 		expect(print(second!.upTo!)).toBe('(|> 2 sqrt abs)')
 	})
@@ -401,8 +404,8 @@ describe('docs', () => {
 		const [items, transform] = view('(map [1] #(* % 2))').slots
 		expect(items?.doc).toBe('The vector to go through.')
 		expect(transform?.doc).toBe('What to make of each element.')
-		expect(view('(+ 1 2)').slots[0]?.doc).toBe('The numbers to add up.')
-		expect(view('(+ 1 2)').append?.doc).toBe('The numbers to add up.')
+		expect(view('(+ 1 2)').slots[0]?.doc).toBe("The numbers to add up, or vectors of one length.")
+		expect(view('(+ 1 2)').append?.doc).toBe("The numbers to add up, or vectors of one length.")
 	})
 
 	it('takes a doc from a parameter type', () => {
@@ -648,10 +651,10 @@ describe('how a number is shown', () => {
 
 describe('numbersFit', () => {
 	it('goes without icons before going one above another', () => {
-		expect(numbersFit(2, 130)).toBe('side')
-		expect(numbersFit(2, 129)).toBe('bare')
-		expect(numbersFit(2, 90)).toBe('bare')
-		expect(numbersFit(2, 89)).toBe('stacked')
+		expect(numbersFit(2, 170)).toBe('side')
+		expect(numbersFit(2, 169)).toBe('bare')
+		expect(numbersFit(2, 122)).toBe('bare')
+		expect(numbersFit(2, 121)).toBe('stacked')
 	})
 
 	it('takes a width not yet measured to fit', () => {
@@ -691,28 +694,104 @@ describe('fitsInline', () => {
 	})
 })
 
+describe('what an expression is said to be', () => {
+	const said = (src: string) => saidOf(parse(src), env)
+
+	it('never says how it is written', () => {
+		expect(said('^{open: true} number')).toBe('Number')
+		expect(said('(sqrt 2)')).toBe('Square Root')
+		expect(said('(|> 2 sqrt)')).toBe('Square Root')
+		expect(said('(? c true 1 _ 2)')).toBe('Choice')
+		expect(said('[1 (sqrt 2) 3]')).toBe('3 items')
+		expect(said('(=> [x: number] x)')).toBe('Function')
+		expect(said('#(+ % 0)')).toBe(said('(+ 1 0)'))
+		expect(view('(|> 2 sqrt #(+ % 0))').slots[2]?.display).toBe(said('(+ 1 0)'))
+	})
+
+	it('says where a path goes by the names on the way', () => {
+		expect(said('../a/b')).toBe('a › b')
+		expect(said('./radius:')).toBe('radius')
+	})
+
+	it('says what is referred to by its name as it is written', () => {
+		expect(referredOf(parse('^{open: true} pi'))).toBe('pi')
+		expect(referredOf(parse('../a/b'))).toBe('a › b')
+		expect(referredOf(parse('(sqrt 2)'))).toBeNull()
+	})
+
+	it('says how a reference gets to what it is to', () => {
+		expect(referenceAbout(parse('pi'))).toEqual({ title: 'Reference to pi', description: 'By its name: the nearest thing called that, from here outward' })
+		expect(referenceAbout(parse('../../a/b'))?.description).toBe('By where it is, from here: up 2 levels, then a, then b')
+		expect(referenceAbout(parse('/a/0'))?.description).toBe('By where it is, from the top of the program: a, then item 1')
+		expect(referenceAbout(parse('(sqrt 2)'))).toBeNull()
+	})
+
+	it('keeps the name of what has no other', () => {
+		expect(said('unheard')).toBe('unheard')
+	})
+})
+
+describe('the colors that go by a name', () => {
+	const inside = (src: string): { env: Env; body: AST } => {
+		const block = parse(src) as LetAST
+		return { env: pushLetFrame(block, env), body: block.body! }
+	}
+
+	it('are those a name means from there, the nearest first, and nothing that is not a color', () => {
+		const { env: there } = inside('(let accent = "#ff0000" size = 10 word = "hello" other = accent 1)')
+		expect(colorsInScope(there).filter(({ name }) => ['accent', 'size', 'word', 'other'].includes(name))).toEqual([
+			{ name: 'accent', color: '#ff0000' },
+		])
+	})
+
+	it('has a nearer name hide a further one, and leaves out what is asking', () => {
+		const outer = inside('(let accent = "#ff0000" 1)')
+		const inner = parse('(let accent = "#00ff00" back = "#0000ff" 1)') as LetAST
+		const there = pushLetFrame(inner, outer.env)
+		expect(colorsInScope(there).filter(({ name }) => name === 'accent')).toEqual([{ name: 'accent', color: '#00ff00' }])
+		const back = there!.bindings!.get('back')!.ast
+		expect(colorsInScope(there, back).map(({ name }) => name)).not.toContain('back')
+	})
+})
+
+describe('what a row among layers is called', () => {
+	it('is the name it is given where it stands, before what makes it', () => {
+		const call = parse('(max shape2 = (sqrt 4) 1)') as { args: AST[] }
+		expect(layerLabelOf(call.args[0]!, env)).toBe('shape2')
+		expect(layerLabelOf(call.args[1]!, env)).toBeNull()
+		expect(layerLabelOf(parse('(sqrt 4)'), env)).toBe('Square Root')
+	})
+})
+
 describe('kindIconOf', () => {
+	it('says each kind in words as well', () => {
+		expect(kindLabelOf(parse('(|> 1 f)'))).toContain('Pipe')
+		expect(kindLabelOf(parse('(f 1)'))).toBe('Function call')
+		expect(kindLabelOf(parse('1'))).toBeNull()
+	})
+
 	const kind = (src: string) => kindIconOf(parse(src))
 
 	it('tells kinds of expression apart', () => {
-		expect(kind('(+ 1 2)')).toBe('mdi:function-variant')
+		expect(kind('(+ 1 2)')).toBe('mdi:function')
 		expect(kind('{a = 1 a}')).toBe('mdi:graph-outline')
 		expect(kind('(=> [x: number]: number x)')).toBe('mdi:lambda')
-		expect(kind('x')).toBe('mdi:arrow-top-right')
-		expect(kind('../x')).toBe('mdi:arrow-top-right')
+		expect(kind('x')).toBeNull()
+		expect(kind('../x')).toBeNull()
 		expect(kind('[1 x]')).toBe('mdi:code-brackets')
 		expect(kind('{a: x}')).toBe('mdi:code-braces')
-		expect(kind('^{label: "L"} (+ 1 2)')).toBe('mdi:function-variant')
+		expect(kind('^{label: "L"} (+ 1 2)')).toBe('mdi:function')
 		expect(kind('^number 1')).toBe('mdi:tag-outline')
 		expect(kind('(? 1 1 2)')).toBe('mdi:call-split')
-		expect(kind('(|> 1 f)')).toBe('mdi:pipe')
+		expect(kind('(|> 1 f)')).toBe(PIPE_ICON)
 	})
 
-	it('is the same for a name, whether or not it can be gone to', () => {
-		expect(kindIconOf(parse('x'))).toBe('mdi:arrow-top-right')
-		expect(kindIconOf(parse('pi'))).toBe('mdi:arrow-top-right')
-		expect(kindIconOf(parse('^{label: "L"} pi'))).toBe('mdi:arrow-top-right')
-		expect(kindIconOf(parse('../x'))).toBe('mdi:arrow-top-right')
+	it('has nothing for a name or a path, which is shown as a value is, by a dot', () => {
+		expect(kindIconOf(parse('x'))).toBeNull()
+		expect(kindIconOf(parse('pi'))).toBeNull()
+		expect(kindIconOf(parse('^{label: "L"} pi'))).toBeNull()
+		expect(kindIconOf(parse('../x'))).toBeNull()
+		expect(kindIconOf(parse('a.b'))).toBeNull()
 	})
 
 	it('has nothing for what is written down', () => {
@@ -1719,5 +1798,116 @@ describe('a number that is cast', () => {
 		const [, w] = viewOf(root, env).slots
 		const [value] = viewOf(w!.ast, w!.env).slots
 		expect(numberOptionsAt(value!)).toEqual({ min: 0 })
+	})
+})
+
+describe('a function where it is said', () => {
+	const rows = (src: string) => view(src).slots.map(slot => `${slot.label}=${print(slot.ast)}`)
+	const typeOf = (src: string, at = 0) => {
+		const slot = view(src).slots.filter(({ key }) => key.startsWith('param'))[at]!
+		return { slot, view: viewOf(slot.ast, slot.env, slot.expected) }
+	}
+	const adding = (src: string, name: string, at = 0) => {
+		const { slot, view: type } = typeOf(src, at)
+		return print(slot.replace(type.missing.find(m => m.name === name)!.add()))
+	}
+
+	it('has a row for each parameter, and one more is there to be added', () => {
+		expect(rows('(=> [r: number p: [number number]] r)')).toEqual(['r=number', 'p=[number number]', 'Type=number'])
+		expect(print(view('(=> [r: number] r)').append!.add())).toBe('(=> [r: number value: number] r)')
+		expect(print(view('(=> [value: number ...xs: number] 0)').append!.add())).toBe('(=> [value: number value2: number ...xs: number] 0)')
+		expect(view('(=> [number]: number)').append).toBeNull()
+	})
+
+	it('has what a parameter can say of itself there to be added, which makes its type one that says it', () => {
+		const names = typeOf('(=> [r: number] r)').view.missing.map(m => m.name)
+		expect(names).toEqual(['Label', 'Doc', 'Icon', 'Default', 'Min', 'Max', 'Step'])
+		expect(adding('(=> [r: number] r)', 'Label')).toBe('(=> [r: (: number label: "R")] r)')
+		expect(adding('(=> [r: number] r)', 'Default')).toBe('(=> [r: (: number default: 0)] r)')
+		expect(adding('(=> [r: number] r)', 'Max')).toBe('(=> [r: (: number max: 100)] r)')
+		// What is only said of a number is not there for anything else.
+		expect(typeOf('(=> [p: [number number]] p)').view.missing.map(m => m.name)).toEqual(['Label', 'Doc', 'Icon', 'Default'])
+		expect(adding('(=> [p: [number number]] p)', 'Default')).toBe('(=> [p: (: [number number] default: [0 0])] p)')
+	})
+
+	it('has a row for what a parameter is of and for each thing it says, by what it is called', () => {
+		const { slot, view: type } = typeOf('(=> [r: (: number label: "Radius" min: 0)] r)')
+		expect(type.slots.map(row => `${row.label}=${print(row.ast)}`)).toEqual(['Type=number', 'Label="Radius"', 'Min=0'])
+		expect(type.slots.map(row => row.expected?.typeName)).toEqual([undefined, 'string', 'number'])
+		// The name of an icon is searched for, where any other text is typed.
+		const iconed = typeOf('(=> [r: (: number icon: "mdi:star" label: "Radius")] r)').view.slots
+		expect(iconed.map(row => viewOf(row.ast, row.env, row.expected).editor?.kind)).toEqual([undefined, 'icon', 'string'])
+		expect(viewOf(parse('"mdi:star"'), env, view('^{icon: "mdi:star"} (=> [] 0)').slots[0]!.expected).editor?.kind).toBe('icon')
+		expect(type.missing.map(m => m.name)).toEqual(['Doc', 'Icon', 'Default', 'Max', 'Step'])
+		expect(type.slots[0]!.remove).toBeUndefined()
+		expect(print(slot.replace(type.slots[2]!.remove!()))).toBe('(=> [r: (: number label: "Radius")] r)')
+		expect(print(slot.replace(type.slots[1]!.replace(parse('"Size"'))))).toBe('(=> [r: (: number label: "Size" min: 0)] r)')
+	})
+
+	it('is the type alone again once the last thing said of it is taken away', () => {
+		const { slot, view: type } = typeOf('(=> [r: (: number label: "Radius")] r)')
+		expect(print(slot.replace(type.slots[1]!.remove!()))).toBe('(=> [r: number] r)')
+	})
+
+	it('leaves a type anywhere else as it was', () => {
+		expect(view('(: number label: "Radius")').slots.map(slot => slot.label)).not.toContain('Type')
+		expect(view('number').missing).toEqual([])
+	})
+
+	it('has what is said of the function itself there to be added, in its metadata', () => {
+		const fn = view('(=> [r: number] r)')
+		expect(fn.missing.map(m => m.name)).toEqual(['Label', 'Doc', 'Icon'])
+		expect(print(fn.missing[1]!.add())).toBe('^{doc: ""} (=> [r: number] r)')
+		expect(print(fn.missing[0]!.add())).toBe('^{label: "Function"} (=> [r: number] r)')
+	})
+
+	it('has a row for each thing said of the function, before its parameters', () => {
+		const fn = view('^{doc: "A thing" open: true} (=> [r: number] r)')
+		expect(fn.slots.map(slot => `${slot.label}=${print(slot.ast)}`)).toEqual(['Doc="A thing"', 'r=number', 'Type=number'])
+		expect(fn.missing.map(m => m.name)).toEqual(['Label', 'Icon'])
+		expect(print(fn.missing[1]!.add())).toBe('^{doc: "A thing" open: true icon: ""} (=> [r: number] r)')
+		expect(print(fn.slots[0]!.replace(parse('"Another"')))).toBe('^{doc: "Another" open: true} (=> [r: number] r)')
+		expect(print(fn.slots[0]!.remove!())).toBe('^{open: true} (=> [r: number] r)')
+		expect(print(view('^{doc: "A thing"} (=> [r: number] r)').slots[0]!.remove!())).toBe('(=> [r: number] r)')
+		// A parameter's type is still edited inside what is said of the function.
+		expect(print(fn.append!.add())).toBe('^{doc: "A thing" open: true} (=> [r: number value: number] r)')
+	})
+
+	it('has its rows under headings: what is said of it, what it is given, and what it gives', () => {
+		const fn = view('^{doc: "A thing"} (=> [r: number] r)')
+		expect(fn.sections).toEqual([
+			{ title: 'About', keys: ['about:doc'], options: true },
+			{ title: 'Parameters', keys: ['param0'], append: true },
+			{ title: 'Returns', keys: ['returns'] },
+		])
+		expect(view('(=> [] 1)').sections?.map(({ title, keys }) => [title, keys.length])).toEqual([['About', 0], ['Parameters', 0], ['Returns', 1]])
+		expect(view('(=> [number]: number)').sections).toBeUndefined()
+	})
+
+	it('says what it gives: what is found of its body, until it is written', () => {
+		const found = view('(=> [r: number] [r r])').slots.at(-1)!
+		expect([found.key, found.absent, print(found.ast)]).toEqual(['returns', true, '[number number]'])
+		expect(print(found.replace(parse('vector')))).toBe('(=> [r: number]: vector [r r])')
+		const written = view('(=> [r: number]: number r)').slots.at(-1)!
+		expect([written.absent, print(written.ast)]).toEqual([undefined, 'number'])
+		expect(print(written.remove!())).toBe('(=> [r: number] r)')
+	})
+
+	it('has a type picked by name from those there are, each with what it is called', () => {
+		const editor = typeOf('(=> [r: number] r)').view.editor
+		expect(editor?.kind).toBe('type')
+		if (editor?.kind !== 'type') return
+		expect(editor.value).toBe('number')
+		expect(editor.options).toEqual(expect.arrayContaining(['number', 'string', 'boolean']))
+		expect(editor.options).not.toContain('IO')
+		expect(editor.labels[editor.options.indexOf('number')]).toBe('Number')
+		expect(print(editor.rewrite('string'))).toBe('string')
+		// What else is said of the parameter stays, whatever it is of.
+		const said = typeOf('(=> [r: (: number label: "Radius")] r)').view.editor
+		expect(said?.kind === 'type' && print(said.rewrite('string'))).toBe('(: string label: "Radius")')
+		// One that is not a name is written, as before.
+		expect(typeOf('(=> [p: [number number]] p)').view.editor?.kind).not.toBe('type')
+		const returned = view('(=> [r: number]: number r)').slots.at(-1)!
+		expect(viewOf(returned.ast, returned.env, returned.expected).editor?.kind).toBe('type')
 	})
 })

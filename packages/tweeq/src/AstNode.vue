@@ -6,8 +6,11 @@ const NUMBERS_OPEN: InjectionKey<() => boolean> = Symbol('glisp-numbers-open')
 </script>
 
 <script setup lang="ts">
-import { type AST, type Diagnostic, type Env, isHidden, isPinned, LitAST, MetaAST, nameOf, readByName, toAst, UNIT } from '@glisp/lang'
+import type { SlotCommand } from './structure'
+import { arrowHead, nearestTo } from './linkPull'
+import { type AST, type Diagnostic, type Env, infer, isHidden, isPinned, LitAST, MetaAST, nameOf, readByName, toAst, type TypeValue, UNIT } from '@glisp/lang'
 import { Icon } from 'tweeq/Icon'
+import { InputClear } from 'tweeq/InputClear'
 import { InputDropdown } from 'tweeq/InputDropdown'
 import { InputRotary } from 'tweeq/InputRotary'
 import { InputTranslate } from 'tweeq/InputTranslate'
@@ -15,7 +18,12 @@ import { Menu, type MenuItem } from 'tweeq/Menu'
 import { Popover } from 'tweeq/Popover'
 import { ParameterTreeContextKey, ParameterTreeItem } from 'tweeq/ParameterGrid'
 import { useMultiSelectStore } from 'tweeq/stores/multiSelect'
-import { vTooltip } from 'tweeq/Tooltip'
+import { useThemeStore } from 'tweeq/stores/theme'
+import { type TooltipValue, vTooltip } from 'tweeq/Tooltip'
+
+import { colorOfReference, colorOfType, markOfType } from './typeColor'
+
+import { typeTip } from './typeTip'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
 import AstCodePopup from './AstCodePopup.vue'
@@ -28,7 +36,8 @@ import { editMenuItems, missingMenuItems, referenceMenuItems, slotMenuItems, wit
 import {
 	COMMANDS_FOR,
 	MORE_COMMANDS_FOR,
-	HOST_KEY, ALSO_SELECTED, ISOLATED, LAYERS, LINKER, LOCKED, VALUE_PICKER, ROW_PICKER, ROW_DIVER, ROW_MARK, ROW_FAINT, OPEN_ROW, led, QUIETLY, RATIO_KEEPER, RENAMER, REVEALER, SELECTION, SHOWN_WHOLE, SOLVER, TITLED, VALUE_ICON } from './selection'
+	ROW_MENUS,
+	HOST_KEY, ALSO_SELECTED, BLOCK_OPENER, ISOLATED, LAYERS, LINKER, STEPPER, LOCKED, VALUE_PICKER, ROW_PICKER, ROW_DIVER, ROW_MARK, ROW_FAINT, OPEN_ROW, led, QUIETLY, RATIO_KEEPER, RENAMER, REVEALER, SELECTION, SHOWN_WHOLE, SOLVER, TITLED, VALUE_ICON } from './selection'
 import {
 	actionsOf,
 	slotAlong,
@@ -44,7 +53,6 @@ import {
 	layerLabelOf,
 	listedSlots,
 	isSizeInput,
-	typeHintOf,
 	keepingRatio,
 	type KeptRatio,
 	problemOf,
@@ -55,6 +63,9 @@ import {
 	memberChoicesOf,
 	memberOf,
 	type Slot,
+	kindLabelOf,
+	referenceAbout,
+	referredOf,
 	sourceOf,
 	viewOf,
 	withOpenListed,
@@ -112,9 +123,22 @@ const problem = computed(() =>
 		? null
 		: problemOf(ast.value, props.entry.env, props.entry.expected, props.read)
 )
-const hint = computed(
-	() => problem.value ?? props.entry.doc ?? typeHintOf(member.value) ?? undefined
-)
+// What is wrong with it comes first. Otherwise it is what is wanted there, by its icon and what
+// that is called, with what the place is for under it.
+/**
+ * What the row says of itself where the pointer rests on its name: its type, and under that how it
+ * comes about, as a reference or a call does, which no mark on the row says any more.
+ */
+const hint = computed((): TooltipValue => {
+	if (problem.value !== null) return problem.value
+	if (isFunction.value) return props.entry.doc ?? undefined
+	const type = typeTip(member.value, props.entry.env, props.entry.doc ?? null)
+	const kind = kindSaid.value
+	if (kind === null) return type
+	if (type == null) return kind
+	if (typeof type === 'string') return { title: kind, description: type }
+	return { ...type, description: [kind, type.description].filter(Boolean).join('\n') }
+})
 
 // A binding's name is edited on its label. What a call calls is an expression, so its
 // code opens from the row. In the project, a row is what is drawn, and what is in another is
@@ -127,8 +151,11 @@ const editingCode = ref(false)
 const $anchor = useTemplateRef<HTMLElement>('$anchor')
 // A row of the project shows no value to open from, so its label is what it opens from.
 const $labelEnd = useTemplateRef<HTMLElement>('$labelEnd')
+/** Where its menu was opened from, if not from here: what is then written opens from there. */
+const menuFrom = shallowRef<HTMLElement | null>(null)
 function editExpression(): void {
 	if (locked.value) return
+	if (menuFrom.value !== null) return void (editingCode.value = true)
 	// What a row of the project holds is out of view, and is nowhere to open from.
 	if ($value.value === null || layers) editingCode.value = true
 	else $value.value.editExpression()
@@ -150,6 +177,18 @@ const $value = useTemplateRef<{
 
 const bareKind = computed(() =>
 	ast.value.kind === 'meta' ? ast.value.expr.kind : ast.value.kind
+)
+/** A pipe, whose steps go down one after another rather than being held as the parts of a call are. */
+const isPipe = computed(() => {
+	const bare = ast.value.kind === 'meta' ? ast.value.expr : ast.value
+	return bare.kind === 'call' && bare.head.kind === 'sym' && bare.head.name === '|>'
+})
+/**
+ * How the guide along what is under it ends, which says what holds them as its brackets do in
+ * code: a call round, a vector square, a record a brace. The steps of a pipe have arrows instead.
+ */
+const guide = computed(() =>
+	isPipe.value ? 'none' : bareKind.value === 'call' ? 'round' : bareKind.value === 'record' ? 'brace' : 'square'
 )
 const layers = inject(LAYERS, false)
 
@@ -331,24 +370,62 @@ const referred = computed(() => {
 	const bare = ast.value.kind === 'meta' ? ast.value.expr : ast.value
 	return bare.kind === 'sym' || bare.kind === 'path' ? bare : null
 })
-// Only a reference, which goes to what it refers to and can be pulled to another. That anything
-// else is an expression is for its field to show.
-const kindIcon = computed(() =>
-	isFunction.value || props.entry.display !== undefined || referred.value === null
-		? whippable.value
-			? PICK_WHIP_ICON
-			: null
+// What kind of expression the row holds, as a mark at its end: a reference, a call, a pipe and so
+// on each have their own, so that how a value comes about is seen without its being written out.
+// What only holds others, as a vector does, is no kind of its own. Among layers a row is what is
+// drawn, and how it comes about is for where it is edited.
+const expressionIcon = computed(() =>
+	layers || isFunction.value || props.entry.display !== undefined || bareKind.value === 'vec' || bareKind.value === 'record'
+		? null
 		: kindIconOf(ast.value)
 )
-const kindHint = computed(() =>
-	referred.value === null ? (whippable.value ? 'Pull onto what it is to be, or click to select it' : undefined) : sourceOf(referred.value)
-)
+// A reference says what it is to and how it gets there, and never how that is written.
+const kindAbout = computed(() => (referred.value === null ? null : referenceAbout(referred.value)))
+/** How the row comes about, in words, for where its type is said. */
+const kindSaid = computed((): string | null => {
+	const about = kindAbout.value
+	if (about !== null) return `${about.title}. ${about.description}`
+	return expressionIcon.value === null ? null : kindLabelOf(ast.value)
+})
 const expandable = computed(
 	() =>
-		children.value.length > 0 ||
-		(!layers && (view.value.append !== null || view.value.missing.length > 0))
+		!opensAsNodes.value &&
+		(children.value.length > 0 ||
+			(!layers && (view.value.append !== null || view.value.missing.length > 0)))
 )
-const kindPressable = computed(() => referenceTarget.value !== null || expandable.value)
+/**
+ * What a row that does not open has in the place of a chevron: what kind of expression it is, or a
+ * dot where it is none but can be chosen by pointing. It is pulled from, as a chevron is too.
+ */
+const markIcon = computed((): string | undefined =>
+	expandable.value ? undefined : (expressionIcon.value ?? (whippable.value || isReference.value ? '' : undefined))
+)
+const markHint = computed(() =>
+	whippable.value || isReference.value ? 'Pull onto what it is to be, or click to select it' : (kindSaid.value ?? undefined)
+)
+const theme = useThemeStore()
+/**
+ * The color of the chevron or the mark: that of the row's type, which is the color its values have
+ * in code, and the color of its ports and wires where it is a node. What it is wanted as, or else
+ * what it is found to be without working it out. None for a function, which is no value of a row.
+ */
+const markType = computed((): TypeValue | null => {
+	if (isFunction.value || props.entry.absent) return null
+	let type = member.value
+	if (type === null) {
+		try {
+			type = infer(ast.value, props.entry.env)
+		} catch {
+			type = null
+		}
+	}
+	return type
+})
+const markColor = computed((): string | undefined => (markType.value === null ? undefined : colorOfType(markType.value, theme.monacoTheme.rules)))
+/** What kind of thing the mark stands for, as the ports and wires of a node of it say: a value, many, a function or what holds another. */
+const markShape = computed(() => (markType.value === null ? undefined : markOfType(markType.value, theme.monacoTheme.rules)))
+/** The chevron of the row, or the mark in its place: what choosing by pointing is shown beside. */
+const markEl = (): HTMLElement | null => $labelEnd.value?.closest('.row')?.querySelector<HTMLElement>('[data-tq-mark]') ?? null
 
 // A reference can be pulled out to another row, like After Effects' pick whip.
 const linker = inject(LINKER, null)
@@ -419,8 +496,14 @@ function linkableAt(x: number, y: number): { row: Element; path: string } | null
 function onKindPress(event: PointerEvent): void {
 	if ((!isReference.value && !whippable.value) || event.button !== 0) return
 	event.preventDefault()
+	// Not the row as well, which is dragged by its label to another place among the rows.
+	event.stopPropagation()
 	const icon = (event.currentTarget as Element).getBoundingClientRect()
-	const [x1, y1] = [icon.left + icon.width / 2, icon.top + icon.height / 2]
+	pullWhip(event, [icon.left + icon.width / 2, icon.top + icon.height / 2])
+}
+
+/** The whip is pulled from `from` on screen, by the press that `event` is, onto what this is to be. */
+function pullWhip(event: PointerEvent, [x1, y1]: readonly [number, number]): void {
 	const [startX, startY] = [event.clientX, event.clientY]
 	whipped = false
 	// What can be pointed at is whatever it lands on, in a list of rows or drawn, that the host takes.
@@ -449,11 +532,32 @@ function onKindPress(event: PointerEvent): void {
 		openOnHover(item)
 	}
 	const onUp = () => {
-		const landed = whipped ? over : null
+		const pulled = whipped
+		const landed = pulled ? over : null
 		endWhip?.()
+		// Letting go of a pull is a click too, on what it was pulled from: which is not to open the
+		// row, or to start choosing, as a click that pulled nothing is.
+		if (whipped) {
+			const swallow = (click: MouseEvent): void => {
+				click.stopPropagation()
+				click.preventDefault()
+			}
+			window.addEventListener('click', swallow, { capture: true, once: true })
+			setTimeout(() => window.removeEventListener('click', swallow, { capture: true }))
+			whipped = false
+		}
+		// Let go of where there is nothing for it to be, it comes to nothing: a whip only points, and
+		// neither moves the row among the others nor puts it anywhere, as dragging it by its name does.
 		if (landed === null) return
-		if (byHost && !overParameter) valuePicker.pick?.(props.path, landed)
-		else linker?.link(props.path, landed)
+		// All that is selected along with it comes to be the same thing, as one thing to undo.
+		const paths = linker?.together?.(props.path) ?? [props.path]
+		const act = (): void =>
+			paths.forEach(path => {
+				if (byHost && !overParameter) valuePicker.pick?.(path, landed)
+				else linker?.link(path, landed)
+			})
+		if (linker?.batch) linker.batch(act)
+		else act()
 	}
 	const onKey = (key: KeyboardEvent) => {
 		if (key.key === 'Escape') endWhip?.()
@@ -475,14 +579,10 @@ function onKindPress(event: PointerEvent): void {
 }
 
 function onKind(): void {
-	// Letting go of a pull is a click, too.
-	if (whipped) {
-		whipped = false
-		return
-	}
 	if (whippable.value) {
 		// Nothing referred to yet: choosing starts. A reference has that and more to choose from.
-		if (referred.value === null) valuePicker?.toggle(props.path, $kind.value!)
+		const mark = markEl()
+		if (referred.value === null) mark && valuePicker?.toggle(props.path, mark)
 		else kindMenuOpen.value = true
 		return
 	}
@@ -491,13 +591,19 @@ function onKind(): void {
 	else if (expandable.value) open.value = !open.value
 }
 
-const $kind = useTemplateRef<HTMLElement>('$kind')
 const kindMenuOpen = ref(false)
 const BLANK = new LitAST(UNIT)
 const kindMenu = computed((): MenuItem[] => {
 	const target = referenceTarget.value
 	return [
-		{ label: 'Select', icon: PICK_WHIP_ICON, perform: () => valuePicker?.toggle(props.path, $kind.value!) },
+		{
+			label: 'Select',
+			icon: PICK_WHIP_ICON,
+			perform: () => {
+				const mark = markEl()
+				if (mark) valuePicker?.toggle(props.path, mark)
+			},
+		},
 		{
 			label: 'Clear',
 			icon: 'mdi:close',
@@ -506,7 +612,7 @@ const kindMenu = computed((): MenuItem[] => {
 		...(target !== null && revealer
 			? [
 					{ separator: true as const },
-					{ label: `Go to ${kindHint.value}`, icon: 'mdi:arrow-top-right', perform: () => (revealer.target.value = { path: target }) },
+					{ label: `Go to ${referred.value === null ? 'it' : referredOf(referred.value)}`, icon: 'mdi:arrow-top-right', perform: () => (revealer.target.value = { path: target }) },
 				]
 			: []),
 	]
@@ -525,7 +631,18 @@ function toggle(id: 'pin' | 'hide'): void {
 	if (action !== undefined && 'apply' in action) emit('change', action.apply())
 }
 
+/** An edit, which is seen to by what holds the whole program if it works something out a step or all the way. */
+const stepper = inject(STEPPER, null)
+function changed(run: () => void, id: string | undefined): void {
+	if (stepper !== null && (id === 'step' || id === 'all')) stepper(run)
+	else run()
+}
+
+/** A block where a host shows blocks as nodes: it is opened there, and nothing of it is listed here. */
+const blockOpener = inject(BLOCK_OPENER, null)
+const opensAsNodes = computed(() => !layers && blockOpener !== null && bareKind.value === 'let')
 const children = computed(() => {
+	if (opensAsNodes.value) return []
 	if (layers) return listedSlots(ast.value, props.entry.env, shownWhole)
 	// What it is a call of is said on its own row, if its field does not say.
 	return view.value.head === null || $value.value?.headInField
@@ -603,7 +720,7 @@ function select(): void {
 		evaluate(id) {
 			const action = actionsOf(props.entry).find(a => a.id === id)
 			if (action === undefined) return
-			if ('apply' in action) emit('change', action.apply())
+			if ('apply' in action) changed(() => emit('change', action.apply()), id)
 			else void navigator.clipboard.writeText(action.written?.() ?? action.copy())
 		},
 	}
@@ -623,7 +740,34 @@ const referenceItems = computed<MenuItem[]>(() =>
 		? []
 		: props.entry.absent
 			? missingMenuItems(linker, props.path.slice(0, Math.max(0, props.path.lastIndexOf('/'))), props.entry.parameter!)
-			: referenceMenuItems(linker, props.path, paste)
+			: [...linkItems.value, ...referenceMenuItems(linker, props.path, paste, linkItems.value.length === 0)]
+)
+
+/**
+ * Having it be something else, by pointing: chosen, it starts choosing, and the mark at its end
+ * is pulled straight onto what it is to be, from the menu.
+ */
+const linkItems = computed<MenuItem[]>(() =>
+	!isReference.value && !whippable.value
+		? []
+		: [
+				{
+					label: 'Link',
+					icon: 'mdi:link-variant',
+					perform: () => {
+						const mark = markEl()
+						if (whippable.value && mark) valuePicker?.toggle(props.path, mark)
+					},
+					drag: {
+						icon: PICK_WHIP_ICON,
+						start: event => {
+							// From the middle of the field the menu was opened on.
+							const box = nearestTo(`.value[data-path="${CSS.escape(props.path)}"]`, event)?.getBoundingClientRect()
+							pullWhip(event, box ? [box.left + box.width / 2, box.top + box.height / 2] : [event.clientX, event.clientY])
+						},
+					},
+				},
+			]
 )
 
 const slotMenu = computed(() => {
@@ -632,9 +776,10 @@ const slotMenu = computed(() => {
 			props.entry,
 			(parent, action) => {
 				if (action.opens) open.value = true
-				emit('change', parent)
+				changed(() => emit('change', parent), action.id)
 			},
-			commandsFor?.(props.path)
+			commandsFor?.(props.path),
+			(paths => (command: SlotCommand) => linker?.commandTogether?.(paths, command) ?? false)(linker?.together?.(props.path) ?? [props.path])
 		),
 		referenceItems.value
 	)
@@ -645,7 +790,10 @@ const slotMenu = computed(() => {
 // What a menu offers is made once it is opened, as working it out for each row as it is drawn
 // would come to more than drawing it.
 const slotMenuLater = (): MenuItem[] => slotMenu.value
-const menuItemsLater = (): MenuItem[] => menuItems.value
+const menuItemsLater = (from?: HTMLElement): MenuItem[] => {
+	menuFrom.value = from ?? null
+	return menuItems.value
+}
 
 // What the value's own field offers by itself, and the row offers on its behalf.
 const menuItems = computed<MenuItem[]>(() => [
@@ -668,6 +816,20 @@ const menuItems = computed<MenuItem[]>(() => [
 		: []),
 	...slotMenu.value,
 ])
+
+// What it offers is there to be asked for by its path, for as long as it is there.
+const rowMenus = inject(ROW_MENUS, null)
+if (rowMenus !== null) {
+	watch(
+		() => (props.entry.absent ? null : props.path),
+		(path, _, onCleanup) => {
+			if (path === null) return
+			rowMenus.set(path, menuItemsLater)
+			onCleanup(() => rowMenus.get(path) === menuItemsLater && rowMenus.delete(path))
+		},
+		{ immediate: true }
+	)
+}
 
 // A reference leads to what it refers to: rows on the way open, and it is selected.
 watch(
@@ -695,16 +857,28 @@ watch(
 		:icon="icon"
 		:hint="hint"
 		:expandable="expandable"
+		:mark="markIcon"
+		:markActive="valuePicker?.isFor(path) ?? false"
+		:markHint="markHint"
+		:markColor="markShape?.kind === 'function' ? undefined : (markShape?.color ?? markColor)"
+		:markShape="markShape?.kind"
+		:markTakes="markShape?.kind === 'function' ? markShape.takes : undefined"
+		:markGives="markShape?.kind === 'function' ? markShape.gives : undefined"
+		:markAs="whip !== null ? PICK_WHIP_ICON : undefined"
+		@markPress="onKindPress"
+		@markClick="onKind"
 		:renamable="renamable"
 		:emphasized="isFunction"
 		:sortHandle="entry.sort !== undefined"
-		:dragId="isBinding ? path : undefined"
+		:dragId="isBinding || !entry.absent ? path : undefined"
 		v-model:renaming="renaming"
-		:labelSource="isBinding ? entry.label : (nameOf(ast) ?? '')"
+		:labelSource="isBinding ? entry.label : (nameOf(ast) ?? (isParameter ? (entry.parameter ?? entry.label) : ''))"
 		:canRename="canRename"
 		@rename="rename"
 		:selected="selected"
-		:closedGuide="bareKind === 'call'"
+		:guide="guide"
+		:joined="numbersOpen"
+		:arrow="entry.role === 'step' ? 'solid' : undefined"
 		:menuItems="menuItemsLater"
 		@select="pick"
 	>
@@ -777,18 +951,11 @@ watch(
 				@select="pick"
 			/>
 			<div v-else ref="$anchor" />
-			<button
+			<InputClear
 				v-if="optional !== null && !optional.cleared"
-				v-tooltip="'Clear'"
-				class="optional-clear"
-				type="button"
-				aria-label="Clear"
 				:inert="locked"
-				@click.stop="choose(optional.none)"
-				@dblclick.stop
-			>
-				<Icon icon="mdi:close" />
-			</button>
+				@click="choose(optional.none)"
+			/>
 			<button
 				v-if="sized"
 				class="chain"
@@ -805,10 +972,10 @@ watch(
 		</div>
 		<AstCodePopup
 			v-if="editingCode"
-			:reference="layers || isFunction ? $labelEnd : ($anchor ?? $labelEnd)"
+			:reference="menuFrom ?? (layers || isFunction ? $labelEnd : ($anchor ?? $labelEnd))"
 			:ast="ast"
 			@change="update"
-			@close="editingCode = false"
+			@close="(editingCode = false), (menuFrom = null)"
 		/>
 
 		<template #labelEnd>
@@ -816,6 +983,7 @@ watch(
 			<span v-if="isFunction" class="row-function" hidden />
 			<span v-if="entry.absent" class="row-absent" hidden />
 			<span v-if="faint" class="row-faint" hidden />
+			<span v-if="entry.apart" class="row-apart" hidden />
 			<span v-if="hidden" class="row-hidden" hidden />
 			<span v-else class="row-path" :data-path="path" hidden />
 			<span v-if="problem !== null" class="row-problem" hidden />
@@ -856,31 +1024,10 @@ watch(
 			>
 				<Icon :icon="hidden ? 'mdi:eye-off-outline' : 'mdi:eye-outline'" />
 			</button>
-			<button
-				v-if="kindIcon !== null"
-				ref="$kind"
-				v-tooltip="kindHint"
-				class="end kind"
-				:class="{
-					pressable: kindPressable || isReference || whippable,
-					reference: isReference,
-					active: valuePicker?.isFor(path),
-					'whip-only': !isReference && whippable,
-				}"
-				type="button"
-				:disabled="!kindPressable && !isReference && !whippable"
-				:aria-label="kindHint"
-				@pointerdown="onKindPress"
-				@click.stop="onKind"
-				@dblclick.stop
-			>
-				<Icon :icon="kindIcon" />
-			</button>
-			<span v-else class="end kept" />
 			<Popover
 				v-if="kindMenuOpen"
-				:reference="$kind"
-				placement="bottom-end"
+				:reference="markEl()"
+				placement="bottom-start"
 				:open="true"
 				teleport=".TqViewport"
 				@update:open="kindMenuOpen = $event"
@@ -890,9 +1037,9 @@ watch(
 		</template>
 
 		<Teleport v-if="whip" to=".TqViewport">
-			<svg class="whip" :class="{ lands: whip.lands }">
+			<svg class="whip" :class="{ lands: whip.lands }" :style="{ '--whip-color': colorOfReference(theme.monacoTheme.rules) }">
 				<line :x1="whip.x1" :y1="whip.y1" :x2="whip.x2" :y2="whip.y2" />
-				<circle :cx="whip.x2" :cy="whip.y2" r="3" />
+				<polygon :points="arrowHead(whip.x1, whip.y1, whip.x2, whip.y2, whip.lands)" />
 			</svg>
 		</Teleport>
 
@@ -902,7 +1049,9 @@ watch(
 				:parentPath="path"
 				:missing="layers ? [] : view.missing"
 				:append="layers ? null : view.append"
+				:sections="layers ? undefined : view.sections"
 				:noAddRow="layers || (bareKind === 'let' && view.slots.length > 0)"
+				:flows="isPipe"
 				:read="read"
 				:show="show"
 				@change="update"
@@ -1052,16 +1201,13 @@ watch(
 	height: 100%;
 	pointer-events: none;
 }
+/* In the color a reference has in code, being one that is about to be. */
 .whip line {
-	stroke: var(--tq-color-info);
+	stroke: var(--whip-color, var(--tq-color-info));
 	stroke-width: 1.5;
 }
-.whip circle {
-	fill: var(--tq-color-info);
-}
-/* Over what it would be, if let go there. */
-.whip.lands circle {
-	r: 5px;
+.whip polygon {
+	fill: var(--whip-color, var(--tq-color-info));
 }
 /* What comes after it is together, at the end of the label column, whatever the label's length. */
 .label-end {
@@ -1102,6 +1248,22 @@ watch(
 /* Only where it is reached for, or on a row that is selected or being edited, there being one on every parameter. */
 .TqParameterTreeItem:not(.selected, :focus-within) > .label .row:not(:hover) .kind.whip-only:not(.active) {
 	opacity: 0;
+}
+/*
+ * What a pipe starts from, with a dashed line between it and the steps it goes down through. The
+ * row says so from inside, as its item has more than one root to be given a class.
+ */
+:global(.TqParameterTreeItem:has(> .label .row-apart)) {
+	margin-bottom: var(--tq-gap-related);
+}
+:global(.TqParameterTreeItem:has(> .label .row-apart)::before) {
+	position: absolute;
+	right: 0;
+	bottom: calc(var(--tq-gap-related) * -1);
+	left: calc(var(--depth) * var(--indent));
+	border-top: 1px dashed var(--tq-color-border);
+	content: '';
+	pointer-events: none;
 }
 /* Being chosen for, by pointing at something. */
 .kind.kind.active {
@@ -1182,21 +1344,6 @@ watch(
 }
 .optional-add:hover {
 	background: var(--tq-color-input-hover);
-	color: var(--tq-color-text);
-}
-.value-row > .optional-clear {
-	display: grid;
-	flex: none;
-	place-items: center;
-	width: var(--tq-input-height);
-	height: var(--tq-input-height);
-	padding: 0;
-	border: none;
-	background: none;
-	color: var(--tq-color-text-subtle);
-	cursor: pointer;
-}
-.value-row > .optional-clear:hover {
 	color: var(--tq-color-text);
 }
 </style>

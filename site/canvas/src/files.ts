@@ -115,15 +115,28 @@ export async function saveFile(
 	}
 }
 
-export async function exportSvg(text: string, name: string): Promise<void> {
-	if (!picking.showSaveFilePicker) return download(`${name}.svg`, text, 'image/svg+xml')
+/**
+ * Writes an SVG to where it is asked for, or else downloads it: where there is no asking, and where
+ * asking fails, as it does while the browser has another dialog for a file open that is out of sight.
+ * It says which it did, for a host to say that it went to the downloads.
+ */
+export async function exportSvg(text: string, name: string): Promise<'saved' | 'downloaded' | 'cancelled'> {
+	const fallBack = (): 'downloaded' => {
+		download(`${name}.svg`, text, 'image/svg+xml')
+		return 'downloaded'
+	}
+	if (!picking.showSaveFilePicker) return fallBack()
 	try {
 		const picked = await picking.showSaveFilePicker({
 			suggestedName: `${name}.svg`,
 			types: [{ description: 'SVG', accept: { 'image/svg+xml': ['.svg'] } }],
 		})
 		await write(picked, text)
+		return 'saved'
 	} catch (error) {
-		if (!isCancel(error)) throw error
+		if (isCancel(error)) return 'cancelled'
+		// Why it could not be asked for is said where a developer looks, and it is still exported.
+		console.warn('exportSvg: the save dialog could not be used, so it is downloaded instead', error)
+		return fallBack()
 	}
 }

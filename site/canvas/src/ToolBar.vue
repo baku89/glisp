@@ -4,8 +4,10 @@ import type { IconSequence } from 'bndr-js'
 import { Icon } from 'tweeq/Icon'
 import { Popover } from 'tweeq/Popover'
 import { vTooltip } from 'tweeq/Tooltip'
-import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { useAppConfigStore } from 'tweeq/stores/appConfig'
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowReactive, shallowRef, useTemplateRef, watch } from 'vue'
 
+import FloatPanel from './FloatPanel.vue'
 import { isUpright, type PanelBox, placeAt } from './panelLayout'
 import { PANEL_DOCK } from './usePanelLayout'
 
@@ -18,23 +20,29 @@ import {
 	type Drop,
 	dropAmong,
 	foldered,
+	isDivider,
 	MAIN_BAR,
 	mergedBars,
-	movedBar,
+	movedInFolder,
 	placed,
 	separated,
 	shownInFolder,
+	shownInRows,
 	shownOf,
 	type Slot,
-	stowedAway,
+	shownWithin,
 	toolsOf,
-	withColumns,
+	unstowed,
+	withDivider,
+	without,
 } from './toolbar'
 
 interface Tool {
 	readonly name: string
 	readonly icon: string
 	readonly tooltip: { readonly content: string; readonly shortcut?: IconSequence | undefined }
+	/** It is turned on and off rather than taken up, and this is which it is now. */
+	readonly on?: boolean
 }
 
 const props = defineProps<{
@@ -45,11 +53,15 @@ const props = defineProps<{
 
 const emit = defineEmits<{
 	select: [name: string]
+	/** What is turned on and off was pressed. */
+	toggle: [name: string]
 	'update:arrangement': [arrangement: Arrangement]
 }>()
 
 /** A press does nothing but press, until it has gone this far. */
 const DRAG_FROM = 4
+/** What is around the tools of a bar, on both sides together. */
+const AROUND = 12
 /** How near a bar what is being held has to come, to mean that bar. */
 const NEAR_BAR = 12
 /** A tool and the gap to the next, as `.tool` and `.sortable` have them. */
@@ -64,62 +76,167 @@ const wallOf = (bar: Bar): Bar['wall'] => {
 	return box === undefined || box.inset > 0 ? null : box.side
 }
 
-// Each bar is a panel as large as its tools make it, that is no tab of anything.
+// Each bar is a panel like any other, and its tools go across as far as it is wide.
+const widths = shallowReactive(new Map<string, number>())
+/**
+ * How much of a bar's tools there is room to see: less than how wide they are laid out, where the
+ * panel is held to less than it is said to be, as it is between others along the top or the bottom.
+ */
+function measure(tools: HTMLElement): void {
+	const id = tools.dataset.bar
+	const panel = tools.closest<HTMLElement>('[data-panel]')
+	const body = tools.closest<HTMLElement>('.body')
+	if (id === undefined || panel === null || body === null) return
+	widths.set(id, tools.clientWidth - Math.max(0, body.offsetWidth - panel.clientWidth))
+}
 const sized = new ResizeObserver(entries => {
 	for (const { target } of entries) {
-		const id = (target as HTMLElement).dataset.bar
-		if (id !== undefined) {
-			dock.measure(barPanel(id), { width: (target as HTMLElement).offsetWidth, height: (target as HTMLElement).offsetHeight })
-		}
+		const tools = (target as HTMLElement).matches('[data-bar]') ? (target as HTMLElement) : (target as HTMLElement).querySelector<HTMLElement>('[data-bar]')
+		if (tools !== null) measure(tools)
 	}
 })
-const registered = new Set<string>()
-watch(
-	() => props.arrangement.bars.map(({ id }) => id),
-	ids => {
-		for (const id of registered) {
-			if (ids.includes(id)) continue
-			dock.unregister(barPanel(id))
-			registered.delete(id)
-		}
-		for (const id of ids) {
-			if (registered.has(id)) continue
-			registered.add(id)
-			const element = () => barElement(id)
-			dock.register(barPanel(id), {
-				root: element,
-				width: ref(0),
-				open: ref(true),
-				height: ref(null),
-				naturalHeight: () => element()?.offsetHeight ?? 0,
-				label: () => 'Tools',
-				icon: () => 'ph:toolbox',
-				alert: () => null,
-				freeHeight: () => element()?.offsetHeight ?? 0,
-				fixed: true,
-			})
-		}
-	},
-	{ immediate: true }
-)
-onBeforeUnmount(() => {
-	sized.disconnect()
-	for (const id of registered) dock.unregister(barPanel(id))
-})
+onBeforeUnmount(() => sized.disconnect())
 const observe = (element: unknown): void => {
-	if (element instanceof HTMLElement) sized.observe(element)
+	if (!(element instanceof HTMLElement)) return
+	sized.observe(element)
+	// The panel it is in as well, which can be narrower than what is laid out in it.
+	const panel = element.closest<HTMLElement>('[data-panel]')
+	if (panel !== null) sized.observe(panel)
 }
 
+
+/**
+ * The tools as they are arranged, with none put behind the dots: what is behind them is whatever
+ * there is no room for, which is the last of what is on a bar.
+ */
+const arranged = computed(() => unstowed(props.arrangement))
+
+/** How wide a bar is at first: no more than a dozen of its tools in a line. */
+const widthAtFirst = (bar: Bar): number => Math.max(1, Math.min(bar.slots.length, 12)) * PITCH + AROUND + BESIDE
+/** What it is taken by, beside its tools, and the line around it all. */
+const BESIDE = 18
+/** No narrower than one tool across, whole, with what is around it and the line around that. */
+const MIN_BAR = 32 + AROUND + 2
+/** What else a bar that stands up has along it than its tools: what it is taken by, and what is around them. */
+const ALONG = 32
+
+/** How long a line between tools is along its bar, with the gap to the next, as `.divider` has it. */
+const DIVIDER_PITCH = 11
+const lengthOf = (slot: Slot): number => (isDivider(slot) ? DIVIDER_PITCH : PITCH)
+
+/** How much room a bar has for its places: across it, or down it where it stands up. */
+function roomOf(bar: Bar): number {
+	const width = widths.get(bar.id)
+	if (width === undefined) return Infinity
+	if (!isStanding(bar)) return width + 2
+	const most = boxOf(bar)?.most
+	return most === undefined ? Infinity : Math.max(PITCH, most - ALONG + 2)
+}
+/**
+ * How many lines of tools each bar has, where it lies across: as many as it was pulled out to, by
+ * the edge that makes it taller, as it is always as tall as its lines come to.
+ */
+const lines = useAppConfigStore().ref<Record<string, number>>('glisp.canvas.toolbar.lines', {})
+const linesOf = (bar: Bar): number => Math.max(1, lines.value[bar.id] ?? 1)
+/** What a bar that lies across has above and below its tools, with the line around it. */
+const ABOVE_AND_BELOW = 14
+function setLines(bar: Bar, height: number): void {
+	// One above another, how tall it is says nothing of lines: there is the one, down it.
+	if (isStanding(bar)) return
+	const asked = Math.max(1, Math.round((height - ABOVE_AND_BELOW + 2) / PITCH))
+	// No more than would take them all at one to a line.
+	const next = Math.min(asked, Math.max(1, bar.slots.length))
+	if (next !== linesOf(bar)) lines.value = { ...lines.value, [bar.id]: next }
+}
+const countOn = (bar: Bar): number =>
+	isStanding(bar)
+		? shownWithin(bar.slots.map(lengthOf), roomOf(bar), PITCH)
+		: shownInRows(bar.slots.map(lengthOf), roomOf(bar), linesOf(bar), PITCH)
+/** The places of a bar that show, and the rest, which there is no room for and are behind its dots. */
+const shownOn = (bar: Bar): readonly Slot[] => bar.slots.slice(0, countOn(bar))
+/** A line between tools means nothing behind the dots, where they are not in a line. */
+const behindOn = (bar: Bar): readonly Slot[] => bar.slots.slice(countOn(bar)).filter(slot => !isDivider(slot))
+
+/** Closing a bar that is not the first puts its tools back on the first, after what is there. */
+function closeBar(bar: Bar): void {
+	const main = arranged.value.bars.find(({ id }) => id === MAIN_BAR)
+	emit('update:arrangement', mergedBars(arranged.value, bar.id, MAIN_BAR, main?.slots.length ?? 0))
+}
+
+/** As wide as all its tools in a line are, and no wider: or as wide as the window has room for, if that is less. */
+function fitWidth(bar: Bar): void {
+	const box = boxOf(bar)
+	if (box === undefined || $root.value === null) return
+	// On a wall at the side it stands up, one tool across, or is as wide as what it is joined to there.
+	if (isUpright(box.side) && box.inset === 0) return
+	// On several lines, as wide as the longest of them would be with the tools shared out evenly.
+	const all = bar.slots.reduce((sum, slot) => sum + lengthOf(slot), 0)
+	const tools = Math.max(PITCH, Math.ceil(all / linesOf(bar) / PITCH) * PITCH) - 2
+	const most = stage().clientWidth - ROOM_BESIDE
+	// Only itself, as along the top or the bottom each of those joined is as long as it is.
+	dock.setOwnWidth(barPanel(bar.id), Math.max(MIN_BAR, Math.min(tools + AROUND + BESIDE, most)))
+}
+/** How much of the window across is left clear of a bar that is as wide as it can be. */
+const ROOM_BESIDE = 48
+
+/** Which bars are kept as wide as their tools, however many those come to be: each is, until it is said not to be. */
+const fitted = useAppConfigStore().ref<Record<string, boolean>>('glisp.canvas.toolbar.fitted', {})
+const isFitted = (bar: Bar): boolean => fitted.value[bar.id] ?? true
+function setFitted(bar: Bar, fit: boolean): void {
+	fitted.value = { ...fitted.value, [bar.id]: fit }
+	if (fit) fitWidth(bar)
+}
+// As its tools come and go, as it comes onto a wall or off of one, and once it is there to be measured.
+watch(
+	() =>
+		arranged.value.bars
+			.map(bar => {
+				const box = boxOf(bar)
+				return `${bar.id}:${bar.slots.map(lengthOf).join()}:${box?.side}:${(box?.inset ?? 0) > 0}:${linesOf(bar)}`
+			})
+			.join('|'),
+	() => void nextTick(() => arranged.value.bars.forEach(bar => isFitted(bar) && fitWidth(bar))),
+	{ immediate: true }
+)
+
+const menuOf = (bar: Bar) => [
+	// It is last on the bar at first, and is put where it is wanted as a tool is: taken off the bar, it is gone.
+	{ label: 'Add Divider', icon: 'mdi:minus', perform: () => emit('update:arrangement', withDivider(arranged.value, bar.id)) },
+	{ label: 'Fit Width to Tools', icon: isFitted(bar) ? 'mdi:check' : '', perform: () => setFitted(bar, !isFitted(bar)) },
+]
+
 const $root = useTemplateRef<HTMLElement>('$root')
-const dots = shallowRef<HTMLElement | null>(null)
-const setDots = (element: unknown): void => {
-	dots.value = element as HTMLElement | null
+/** The dots of each bar that has some, which what there is no room for comes out of. */
+const dots = shallowReactive(new Map<string, HTMLElement>())
+const setDots = (id: string, element: unknown): void => {
+	if (element instanceof HTMLElement) dots.set(id, element)
+	else dots.delete(id)
 }
 
 const byName = computed(() => new Map(props.tools.map(tool => [tool.name, tool])))
-const stowedOpen = ref(false)
-/** The folder whose tools are showing, and what they come out of. */
-const flyout = shallowRef<{ readonly tools: readonly string[]; readonly from: HTMLElement } | null>(null)
+/** The bar whose dots are open, showing what there is no room for on it. */
+const behindOpen = ref<string | null>(null)
+/** The folder whose tools are showing, by one of them, and what they come out of. */
+const flyout = shallowRef<{ readonly of: string; readonly from: HTMLElement } | null>(null)
+/** The tools of the folder that is showing, as they are now, which is none once it is no folder. */
+const flyoutTools = computed((): readonly string[] => {
+	const of = flyout.value?.of
+	if (of === undefined) return []
+	const slot = arranged.value.bars.flatMap(({ slots }) => slots).find(slot => typeof slot !== 'string' && slot.tools.includes(of))
+	return slot === undefined ? [] : toolsOf(slot)
+})
+watch(flyoutTools, tools => {
+	if (tools.length === 0) flyout.value = null
+})
+const $flyout = useTemplateRef<HTMLElement>('$flyout')
+
+/** In use, or turned on. */
+const isOn = (name: string): boolean => name === props.active || byName.value.get(name)?.on === true
+/** A tool is taken up, and what is turned on and off is. */
+function use(name: string): void {
+	if (byName.value.get(name)?.on === undefined) emit('select', name)
+	else emit('toggle', name)
+}
 
 const barElement = (id: string): HTMLElement | null =>
 	$root.value?.parentElement?.querySelector<HTMLElement>(`[data-bar="${id}"]`) ?? null
@@ -132,7 +249,8 @@ const cellsOf = (id: string): HTMLElement[] => [
 
 /** What letting go of what is being held would do. */
 type Target =
-	| { readonly kind: 'stow' }
+	/** Among the others of the folder that is showing, which it is one of: it is already where it goes. */
+	| { readonly kind: 'folder' }
 	| { readonly kind: 'bar'; readonly bar: string; readonly drop: Drop }
 	| { readonly kind: 'off' }
 
@@ -143,13 +261,12 @@ const heldTool = shallowRef<{
 	readonly y: number
 	readonly target: Target
 } | null>(null)
-const movingBar = shallowRef<{ readonly id: string; readonly into: string | null } | null>(null)
 
 /** Where a tool would go, between two others. */
 const caret = computed(() => {
 	const held = heldTool.value
 	if (held?.target.kind !== 'bar' || held.target.drop.kind !== 'at') return null
-	const bar = props.arrangement.bars.find(({ id }) => held.target.kind === 'bar' && id === held.target.bar)
+	const bar = arranged.value.bars.find(({ id }) => held.target.kind === 'bar' && id === held.target.bar)
 	if (bar === undefined) return null
 	const cells = cellsOf(bar.id)
 	const origin = stage().getBoundingClientRect()
@@ -175,26 +292,34 @@ const caret = computed(() => {
 			}
 })
 
-/** How many go across, standing up along a wall at the side and lying along one at the top or bottom. */
-function columnsOf(bar: Bar): number | null {
-	const wall = wallOf(bar)
-	if ((wall === 'left' || wall === 'right') && bar.columns === null) return 1
-	if ((wall === 'top' || wall === 'bottom') && bar.columns === 1) return null
-	return bar.columns
-}
-
-const isStanding = (bar: Bar): boolean => columnsOf(bar) === 1
+/** One above another, as it is no wider than one of them. */
+const isStanding = (bar: Bar): boolean => (widths.get(bar.id) ?? Infinity) < PITCH * 2 - 2
 
 function targetAt(x: number, y: number, slot: Slot): Target {
-	if (dots.value !== null && distanceFrom(x, y, dots.value.getBoundingClientRect()) === 0) return { kind: 'stow' }
-	for (const bar of [...props.arrangement.bars].reverse()) {
+	// One of the folder that is showing, over it, is being put in order among the rest.
+	const folder = $flyout.value
+	if (folder !== null && typeof slot === 'string' && flyoutTools.value.includes(slot) && distanceFrom(x, y, folder.getBoundingClientRect()) === 0) {
+		const cells = [...folder.querySelectorAll<HTMLElement>('[data-fly]')]
+		const over = cells.findIndex(cell => distanceFrom(x, y, cell.getBoundingClientRect()) === 0)
+		// It goes where the one it is over is, as it comes over it, and the rest make room.
+		if (over >= 0 && flyoutTools.value[over] !== slot) emit('update:arrangement', movedInFolder(arranged.value, slot, over))
+		return { kind: 'folder' }
+	}
+	for (const bar of [...arranged.value.bars].reverse()) {
 		const element = barElement(bar.id)
 		if (element === null) continue
 		if (distanceFrom(x, y, element.getBoundingClientRect()) >= NEAR_BAR) continue
 		const boxes = cellsOf(bar.id).map(cell => cell.getBoundingClientRect())
 		const drop = dropAmong(boxes, x, y, isStanding(bar))
 		// A place does not go into itself.
-		if (drop.kind === 'into' && toolsOf(bar.slots[drop.index]!).some(name => toolsOf(slot).includes(name))) {
+		const onto = shownOn(bar)[drop.index]
+		// Nor a line between tools into anything, or anything into one: it goes beside, the side it is nearer.
+		if (drop.kind === 'into' && onto !== undefined && (isDivider(slot) || isDivider(onto))) {
+			const box = boxes[drop.index]!
+			const after = isStanding(bar) ? y > (box.top + box.bottom) / 2 : x > (box.left + box.right) / 2
+			return { kind: 'bar', bar: bar.id, drop: { kind: 'at', index: after ? drop.index + 1 : drop.index } }
+		}
+		if (drop.kind === 'into' && toolsOf(onto!).some(name => toolsOf(slot).includes(name))) {
 			return { kind: 'bar', bar: bar.id, drop: { kind: 'at', index: drop.index } }
 		}
 		return { kind: 'bar', bar: bar.id, drop }
@@ -247,36 +372,86 @@ function follow(
 	window.addEventListener('pointercancel', onCancel)
 }
 
+/** How long a press on a folder is held before it opens, for what is in it to be put in order or taken out. */
+const LONG_PRESS = 350
+/** A press was held until its folder opened, so the click that ends it is not one. */
+let heldOpen = false
+/** The tool of a folder that the pointer is over, while one is being chosen by a drag from the folder. */
+const chosen = ref<string | null>(null)
+
 function pressSlot(event: PointerEvent, slot: Slot): void {
+	const from = event.currentTarget as HTMLElement
+	heldOpen = false
+	// Held where it is, a folder opens: moved first, it is dragged as one, and let go of, it is a click.
+	let timer: ReturnType<typeof setTimeout> | undefined =
+		typeof slot === 'string' || event.button !== 0 || from.dataset.slot === undefined
+			? undefined
+			: setTimeout(() => {
+					timer = undefined
+					heldOpen = true
+					flyout.value = { of: slot.tools[0]!, from }
+				}, LONG_PRESS)
+	const still = (): void => {
+		clearTimeout(timer)
+		timer = undefined
+	}
+	window.addEventListener('pointerup', still, { once: true })
+	window.addEventListener('pointercancel', still, { once: true })
+	// Dragged at once from a folder on a bar, without being held first, its tools come out to choose from.
+	let choosing = false
 	follow(event, {
 		begin() {
-			stowedOpen.value = false
-			flyout.value = null
+			choosing = timer !== undefined && typeof slot !== 'string'
+			still()
+			if (choosing && typeof slot !== 'string') {
+				flyout.value = { of: slot.tools[0]!, from }
+				return
+			}
+			behindOpen.value = null
+			// What is taken out of the folder that is showing leaves it showing, to be put back in order.
+			if (!(typeof slot === 'string' && flyoutTools.value.includes(slot))) flyout.value = null
 		},
 		move({ clientX: x, clientY: y }) {
+			if (choosing) {
+				const cells = [...($flyout.value?.querySelectorAll<HTMLElement>('[data-fly]') ?? [])]
+				const over = cells.findIndex(cell => distanceFrom(x, y, cell.getBoundingClientRect()) === 0)
+				chosen.value = flyoutTools.value[over] ?? null
+				return
+			}
 			heldTool.value = { slot, x, y, target: targetAt(x, y, slot) }
 		},
 		end(done) {
+			if (choosing) {
+				// Let go of on one of them, that is the one: anywhere else, none is.
+				const name = chosen.value
+				chosen.value = null
+				if (done && name !== null) pick(name)
+				else flyout.value = null
+				return
+			}
 			const held = heldTool.value
 			heldTool.value = null
-			if (done && held !== null) letGo(held)
+			if (done && held !== null && held.target.kind !== 'folder') {
+				flyout.value = null
+				letGo(held)
+			}
 		},
 	})
 }
 
 function letGo({ slot, x, y, target }: NonNullable<typeof heldTool.value>): void {
-	const { arrangement } = props
-	if (target.kind === 'stow') {
-		emit('update:arrangement', stowedAway(arrangement, slot))
-	} else if (target.kind === 'bar') {
-		const bar = arrangement.bars.find(({ id }) => id === target.bar)!
+	const all = arranged.value
+	if (target.kind === 'bar') {
+		const bar = all.bars.find(({ id }) => id === target.bar)!
 		emit(
 			'update:arrangement',
 			target.drop.kind === 'at'
-				? placed(arrangement, slot, bar.id, target.drop.index)
-				: foldered(arrangement, slot, toolsOf(bar.slots[target.drop.index]!)[0]!)
+				? placed(all, slot, bar.id, target.drop.index)
+				: foldered(all, slot, toolsOf(bar.slots[target.drop.index]!)[0]!)
 		)
-	} else {
+	} else if (target.kind === 'off' && isDivider(slot)) {
+		emit('update:arrangement', without(all, slot))
+	} else if (target.kind === 'off') {
 		const origin = stage().getBoundingClientRect()
 		const place = barPlaceAt(
 			x - origin.left,
@@ -284,11 +459,11 @@ function letGo({ slot, x, y, target }: NonNullable<typeof heldTool.value>): void
 			{ width: PITCH + GRIP_WIDTH, height: PITCH + 12 },
 			{ width: origin.width, height: origin.height }
 		)
-		const before = new Set(arrangement.bars.map(({ id }) => id))
-		emit('update:arrangement', separated(arrangement, slot, place))
+		const before = new Set(all.bars.map(({ id }) => id))
+		emit('update:arrangement', separated(all, slot, place))
 		// It goes where it was let go of, as a panel of its own, once there is one.
 		void nextTick(() => {
-			const added = props.arrangement.bars.find(({ id }) => !before.has(id))
+			const added = arranged.value.bars.find(({ id }) => !before.has(id))
 			if (added === undefined) return
 			const size = { width: PITCH + GRIP_WIDTH, height: PITCH + 12 }
 			const at = placeAt(x - origin.left - size.width / 2, y - origin.top - size.height / 2, size, {
@@ -300,81 +475,35 @@ function letGo({ slot, x, y, target }: NonNullable<typeof heldTool.value>): void
 	}
 }
 
-/** A bar's handle and the padding around it, more or less, for what is about to be one. */
+/** What is around a tool in a bar of its own, more or less, for what is about to be one. */
 const GRIP_WIDTH = 28
-
-function pressBar(event: PointerEvent, bar: Bar): void {
-	// It is moved as a panel is, and goes into another bar if let go of on one.
-	dock.grab(barPanel(bar.id), event, {
-		onMove({ clientX, clientY }) {
-			stowedOpen.value = false
-			flyout.value = null
-			const into =
-				bar.id === MAIN_BAR
-					? undefined
-					: props.arrangement.bars.find(other => {
-							if (other.id === bar.id) return false
-							const box = barElement(other.id)?.getBoundingClientRect()
-							return box !== undefined && distanceFrom(clientX, clientY, box) < NEAR_BAR
-						})
-			movingBar.value = { id: bar.id, into: into?.id ?? null }
-		},
-		onEnd() {
-			const moving = movingBar.value
-			movingBar.value = null
-			if (moving?.into != null) {
-				const into = props.arrangement.bars.find(({ id }) => id === moving.into)!
-				emit('update:arrangement', mergedBars(props.arrangement, bar.id, into.id, into.slots.length))
-				return
-			}
-			// Standing up along a wall at the side, and lying along one at the top or bottom.
-			emit('update:arrangement', movedBar(props.arrangement, bar.id, { x: bar.x, y: bar.y, wall: wallOf(bar) }))
-		},
-	})
-}
-
-/** Changes how many tools go across, by how far the corner is dragged. */
-function pressShape(event: PointerEvent, bar: Bar): void {
-	event.stopPropagation()
-	const from = columnsOf(bar) ?? bar.slots.length
-	// It grows on both sides if nothing holds it at one.
-	const wall = wallOf(bar)
-	const k = wall === 'left' ? 1 : wall === 'right' ? -1 : 2
-	const { clientX } = event
-	follow(event, {
-		begin() {},
-		move(move) {
-			const columns = from + Math.round(((move.clientX - clientX) * k) / PITCH)
-			emit('update:arrangement', withColumns(props.arrangement, bar.id, columns))
-		},
-		end() {},
-	})
-}
 
 /** A tool goes into use, and the folder it is in opens, if it is already what is in use. */
 function clickSlot(event: MouseEvent, slot: Slot): void {
+	// What a held press opened is open, and that is all the press was.
+	if (heldOpen) {
+		heldOpen = false
+		return
+	}
 	const shown = shownOf(slot, props.active)
 	if (typeof slot !== 'string' && shown === props.active) {
 		openFlyout(event.currentTarget as HTMLElement, slot)
 		return
 	}
-	emit('select', shown)
+	use(shown)
+	behindOpen.value = null
 }
 
 function openFlyout(from: HTMLElement, slot: Slot): void {
 	const open = flyout.value
-	flyout.value = open?.from === from ? null : { tools: toolsOf(slot), from }
+	flyout.value = open?.from === from ? null : { of: toolsOf(slot)[0]!, from }
 }
 
 function pick(name: string): void {
-	emit('select', name)
-	emit('update:arrangement', shownInFolder(props.arrangement, name))
+	use(name)
+	emit('update:arrangement', shownInFolder(arranged.value, name))
 	flyout.value = null
-}
-
-function clickStowed(name: string): void {
-	emit('select', name)
-	stowedOpen.value = false
+	behindOpen.value = null
 }
 
 useEventListener(window, 'blur', () => (flyout.value = null))
@@ -384,48 +513,23 @@ const tooltipOf = ({ tooltip: { content, shortcut } }: Tool) => ({
 	...(shortcut === undefined ? {} : { shortcut: [...shortcut] }),
 })
 
-const px = (value: number | null): string => (value === null ? 'auto' : `${value}px`)
-
-const barStyle = (bar: Bar) => {
-	const box = boxOf(bar)
-	const order = dock.layout.value.findIndex(({ groups }) => groups.some(({ tabs }) => tabs.includes(barPanel(bar.id))))
-	if (box === undefined) return { visibility: 'hidden' as const, '--columns': columnsOf(bar) ?? bar.slots.length }
-	// It is as long as its tools make it, so it starts where it starts, or else ends where it ends.
-	const [start, end] = box.start !== null ? [box.start, null] : [null, box.end]
-	return {
-		[box.side]: `${box.inset}px`,
-		...(isUpright(box.side) ? { top: px(start), bottom: px(end) } : { left: px(start), right: px(end) }),
-		zIndex: 40 + Math.max(0, order),
-		'--columns': columnsOf(bar) ?? bar.slots.length,
-	}
-}
-
-/** It meets what it is joined to, along its stack, straight on. */
-const joinsOf = (bar: Bar) => {
-	const box = boxOf(bar)
-	return { 'joined-before': box?.joinedBefore ?? false, 'joined-after': box?.joinedAfter ?? false }
-}
-
 /** Away from the wall a bar is on, toward the canvas. */
 const awayFrom = (wall: Bar['wall'] | undefined) =>
 	wall === 'left' ? 'right' : wall === 'right' ? 'left' : wall === 'top' ? 'bottom' : 'top'
 
 const flyoutPlacement = computed(() => {
-	const bar = props.arrangement.bars.find(
-		bar => flyout.value !== null && bar.slots.some(slot => toolsOf(slot).includes(flyout.value!.tools[0]!))
+	const bar = arranged.value.bars.find(
+		bar => flyout.value !== null && bar.slots.some(slot => toolsOf(slot).includes(flyout.value!.of))
 	)
 	return awayFrom(bar && wallOf(bar))
 })
-const stowedPlacement = computed(() => {
-	const bar = props.arrangement.bars.find(bar => bar.id === MAIN_BAR)
-	return awayFrom(bar && wallOf(bar))
-})
+const behindPlacement = (bar: Bar) => awayFrom(wallOf(bar))
 
 const ghost = computed(() => {
 	const held = heldTool.value
 	if (held === null) return null
 	return {
-		icon: byName.value.get(shownOf(held.slot, props.active))?.icon,
+		icon: isDivider(held.slot) ? 'mdi:minus' : byName.value.get(shownOf(held.slot, props.active))?.icon,
 		off: held.target.kind === 'off',
 		style: { left: `${held.x - 16}px`, top: `${held.y - 16}px` },
 	}
@@ -433,6 +537,9 @@ const ghost = computed(() => {
 
 const isHeld = (slot: Slot): boolean =>
 	heldTool.value !== null && toolsOf(heldTool.value.slot).join() === toolsOf(slot).join()
+
+/** What stays the same of a place however what is in it is ordered, for it to stay the one it is. */
+const keyOf = (slot: Slot): string => [...toolsOf(slot)].sort().join()
 
 const isInto = (bar: Bar, index: number): boolean => {
 	const target = heldTool.value?.target
@@ -442,129 +549,119 @@ const isInto = (bar: Bar, index: number): boolean => {
 
 <template>
 	<div ref="$root" class="anchor" />
-	<div
-		v-for="bar in arrangement.bars"
+	<FloatPanel
+		v-for="bar in arranged.bars"
 		:key="bar.id"
-		:ref="observe"
-		class="tools"
-		:class="[
-			wallOf(bar) ? `on-${wallOf(bar)}` : 'floating',
-			boxOf(bar) && isUpright(boxOf(bar)!.side) ? 'upright' : 'lying',
-			joinsOf(bar),
-			{
-				standing: isStanding(bar),
-				moving: dock.held.value.includes(barPanel(bar.id)),
-				'taking-in': movingBar?.into === bar.id,
-			},
-		]"
-		:style="barStyle(bar)"
-		:data-bar="bar.id"
-		data-selects-rows
+		:open="true"
+		:name="barPanel(bar.id)"
+		label="Tools"
+		icon="ph:toolbox"
+		:width="widthAtFirst(bar)"
+		:minWidth="MIN_BAR"
+		compact
+		:keepsLength="isFitted(bar)"
+		@heightAsked="setLines(bar, $event)"
+		:menu="menuOf(bar)"
+		:close="bar.id === MAIN_BAR ? undefined : () => closeBar(bar)"
 	>
-		<button
-			v-tooltip="{ content: 'Move Toolbar' }"
-			class="grip"
-			aria-label="Move Toolbar"
-			@pointerdown="pressBar($event, bar)"
-		>
-			<Icon icon="ph:dots-six-vertical-bold" />
-		</button>
-		<div class="sortable">
-			<button
-				v-for="(slot, index) in bar.slots"
-				:key="toolsOf(slot).join()"
-				v-tooltip="tooltipOf(byName.get(shownOf(slot, active))!)"
-				class="tool"
-				:class="{
-					active: toolsOf(slot).includes(active),
-					folder: typeof slot !== 'string',
-					held: isHeld(slot),
-					into: isInto(bar, index),
-				}"
-				data-slot
-				:aria-label="byName.get(shownOf(slot, active))!.tooltip.content"
-				:aria-pressed="toolsOf(slot).includes(active)"
-				@pointerdown="pressSlot($event, slot)"
-				@click="clickSlot($event, slot)"
-				@contextmenu.prevent="typeof slot !== 'string' && openFlyout($event.currentTarget as HTMLElement, slot)"
-			>
-				<Icon :icon="byName.get(shownOf(slot, active))!.icon" />
-			</button>
-		</div>
-		<template v-if="bar.id === MAIN_BAR">
-			<button
-				:ref="setDots"
-				v-tooltip="{ content: 'More Tools' }"
-				class="tool"
-				:class="{
-					active: arrangement.stowed.includes(active),
-					ready: heldTool?.target.kind === 'stow',
-				}"
-				aria-label="More Tools"
-				:aria-expanded="stowedOpen"
-				@click="stowedOpen = !stowedOpen"
-			>
-				<Icon
-					:icon="
-						arrangement.stowed.includes(active)
-							? byName.get(active)!.icon
-							: isStanding(bar)
-								? 'ph:dots-three-bold'
-								: 'ph:dots-three-vertical-bold'
-					"
+		<div :ref="observe" class="tools" :class="{ standing: isStanding(bar) }" :data-bar="bar.id" data-selects-rows>
+			<template v-for="(slot, index) in shownOn(bar)" :key="keyOf(slot)">
+				<!-- A line between tools is taken hold of and put somewhere as a tool is, and does nothing else. -->
+				<span
+					v-if="isDivider(slot)"
+					v-tooltip="{ content: 'Divider' }"
+					class="divider"
+					:class="{ held: isHeld(slot) }"
+					data-slot
+					@pointerdown.stop="pressSlot($event, slot)"
 				/>
-			</button>
-			<slot />
-			<Popover
-				v-if="dots"
-				v-model:open="stowedOpen"
-				:reference="dots"
-				:placement="stowedPlacement"
-				:offset="{ mainAxis: 12 }"
-			>
-				<div class="stowed">
-					<button
-						v-for="name in arrangement.stowed"
-						:key="name"
-						v-tooltip="tooltipOf(byName.get(name)!)"
-						class="tool"
-						:class="{ active: active === name, held: isHeld(name) }"
-						:aria-label="byName.get(name)!.tooltip.content"
-						:aria-pressed="active === name"
-						@pointerdown="pressSlot($event, name)"
-						@click="clickStowed(name)"
-					>
-						<Icon :icon="byName.get(name)!.icon" />
-					</button>
-					<p v-if="arrangement.stowed.length === 0" class="hint">Drop a tool here to keep it out of the way.</p>
-				</div>
-			</Popover>
-		</template>
-		<button
-			v-if="bar.slots.length > 1"
-			v-tooltip="{ content: 'Change Shape' }"
-			class="shape"
-			aria-label="Change Shape"
-			@pointerdown="pressShape($event, bar)"
-		/>
-	</div>
+				<button
+					v-else
+					v-tooltip="tooltipOf(byName.get(shownOf(slot, active))!)"
+					class="tool"
+					:class="{
+						active: isOn(shownOf(slot, active)),
+						folder: typeof slot !== 'string',
+						held: isHeld(slot),
+						into: isInto(bar, index),
+					}"
+					data-slot
+					:aria-label="byName.get(shownOf(slot, active))!.tooltip.content"
+					:aria-pressed="isOn(shownOf(slot, active))"
+					@pointerdown="pressSlot($event, slot)"
+					@click="clickSlot($event, slot)"
+					@contextmenu.prevent="typeof slot !== 'string' && openFlyout($event.currentTarget as HTMLElement, slot)"
+				>
+					<Icon :icon="byName.get(shownOf(slot, active))!.icon" />
+				</button>
+			</template>
+			<!-- What there is no room for is behind these, which are only there while there is some. -->
+			<template v-if="behindOn(bar).length > 0">
+				<button
+					:ref="element => setDots(bar.id, element)"
+					v-tooltip="{ content: 'More Tools' }"
+					class="tool"
+					:class="{ active: behindOn(bar).some(slot => toolsOf(slot).includes(active)) }"
+					aria-label="More Tools"
+					:aria-expanded="behindOpen === bar.id"
+					@click="behindOpen = behindOpen === bar.id ? null : bar.id"
+				>
+					<Icon
+						:icon="
+							behindOn(bar).some(slot => toolsOf(slot).includes(active))
+								? byName.get(active)!.icon
+								: isStanding(bar)
+									? 'ph:dots-three-bold'
+									: 'ph:dots-three-vertical-bold'
+						"
+					/>
+				</button>
+				<Popover
+					v-if="dots.get(bar.id) && behindOpen === bar.id"
+					:open="true"
+					:reference="dots.get(bar.id)!"
+					:placement="behindPlacement(bar)"
+					:offset="{ mainAxis: 12 }"
+					@update:open="$event || (behindOpen = null)"
+				>
+					<div class="stowed">
+						<button
+							v-for="slot in behindOn(bar)"
+							:key="keyOf(slot)"
+							v-tooltip="tooltipOf(byName.get(shownOf(slot, active))!)"
+							class="tool"
+							:class="{ active: isOn(shownOf(slot, active)), folder: typeof slot !== 'string', held: isHeld(slot) }"
+							:aria-label="byName.get(shownOf(slot, active))!.tooltip.content"
+							:aria-pressed="isOn(shownOf(slot, active))"
+							@pointerdown="pressSlot($event, slot)"
+							@click="clickSlot($event, slot)"
+							@contextmenu.prevent="typeof slot !== 'string' && openFlyout($event.currentTarget as HTMLElement, slot)"
+						>
+							<Icon :icon="byName.get(shownOf(slot, active))!.icon" />
+						</button>
+					</div>
+				</Popover>
+			</template>
+		</div>
+	</FloatPanel>
 	<Popover
-		v-if="flyout"
+		v-if="flyout && flyoutTools.length > 0"
 		:open="true"
 		:reference="flyout.from"
 		:placement="flyoutPlacement"
 		:offset="{ mainAxis: 12 }"
-		@update:open="$event || (flyout = null)"
+		@update:open="$event || heldTool !== null || (flyout = null)"
 	>
-		<div class="stowed" :style="{ gridTemplateColumns: `repeat(${Math.min(4, flyout.tools.length)}, 32px)` }">
+		<div ref="$flyout" class="stowed" :style="{ gridTemplateColumns: `repeat(${Math.min(4, flyoutTools.length)}, 32px)` }">
 			<button
-				v-for="name in flyout.tools"
+				v-for="name in flyoutTools"
 				:key="name"
 				v-tooltip="tooltipOf(byName.get(name)!)"
 				class="tool"
-				:class="{ active: active === name, held: isHeld(name) }"
+				:class="{ active: isOn(name), held: isHeld(name), over: chosen === name }"
+				data-fly
 				:aria-label="byName.get(name)!.tooltip.content"
-				:aria-pressed="active === name"
+				:aria-pressed="isOn(name)"
 				@pointerdown="pressSlot($event, name)"
 				@click="pick(name)"
 			>
@@ -582,137 +679,32 @@ const isInto = (bar: Bar, index: number): boolean => {
 .anchor {
 	display: none;
 }
+/* As many across as there is room for, and the rest below: how wide the panel is says how they go. */
 .tools {
-	--padding: 6px;
-	--radius: 6px;
-	/* Around the same centers as the corners of the buttons in it. */
-	--corner: calc(var(--radius) + var(--padding) + 1px);
-	position: absolute;
-	z-index: 40;
 	display: flex;
+	/* On as many lines as it has, and what there is no room for on them is behind its dots. */
+	flex-wrap: wrap;
+	overflow: hidden;
 	gap: 2px;
-	align-items: flex-start;
-	padding: var(--padding);
-	border: 1px solid transparent;
-	border-radius: var(--corner);
-	isolation: isolate;
+	align-items: center;
 	touch-action: none;
 	user-select: none;
 }
+/* One above another, they are in the middle of what little room there is to spare. */
 .tools.standing {
 	flex-direction: column;
 }
-/* Behind what is in it, as a blur only sees through to the canvas from outside of anything
-else that blurs. */
-.tools::before {
-	content: '';
-	position: absolute;
-	inset: -1px;
-	z-index: -1;
-	box-sizing: border-box;
-	border: 1px solid var(--tq-color-border);
-	border-radius: inherit;
-	background: var(--tq-color-surface);
-	backdrop-filter: blur(var(--tq-popup-blur));
-	box-shadow: var(--tq-shadow-popup);
-	pointer-events: none;
-}
-/* On a wall, it goes straight into it. */
-.on-bottom {
-	border-bottom-right-radius: 0;
-	border-bottom-left-radius: 0;
-}
-.on-bottom::before {
-	border-bottom: none;
-}
-.on-top {
-	border-top-left-radius: 0;
-	border-top-right-radius: 0;
-}
-.on-top::before {
-	border-top: none;
-}
-.on-left {
-	border-top-left-radius: 0;
-	border-bottom-left-radius: 0;
-}
-.on-left::before {
-	border-left: none;
-}
-.on-right {
-	border-top-right-radius: 0;
-	border-bottom-right-radius: 0;
-}
-.on-right::before {
-	border-right: none;
-}
-/* Where it meets a panel it is joined to, it goes straight on. */
-.upright.joined-before {
-	border-top-left-radius: 0;
-	border-top-right-radius: 0;
-}
-.upright.joined-after {
-	border-bottom-left-radius: 0;
-	border-bottom-right-radius: 0;
-}
-.lying.joined-before {
-	border-top-left-radius: 0;
-	border-bottom-left-radius: 0;
-}
-.lying.joined-after {
-	border-top-right-radius: 0;
-	border-bottom-right-radius: 0;
-}
-/* While it is moved, it says so of the wall it would be on, as a panel does. */
-.moving {
-	z-index: 61 !important;
-}
-.moving.on-bottom::before {
-	border-bottom: 3px solid var(--tq-color-accent);
-}
-.moving.on-top::before {
-	border-top: 3px solid var(--tq-color-accent);
-}
-.moving.on-left::before {
-	border-left: 3px solid var(--tq-color-accent);
-}
-.moving.on-right::before {
-	border-right: 3px solid var(--tq-color-accent);
-}
-.taking-in::before {
-	outline: 2px solid var(--tq-color-accent);
-}
-.grip {
-	display: grid;
-	flex: none;
-	place-items: center;
-	width: 16px;
-	height: 32px;
-	padding: 0;
-	border: none;
-	background: none;
-	color: var(--tq-color-text-mute);
-	font-size: 12px;
-	cursor: grab;
-}
-.standing .grip {
-	width: 32px;
-	height: 16px;
-	rotate: 90deg;
-}
-.moving .grip {
-	cursor: grabbing;
-}
+/* Its tools are of the bar itself, among what else is in it. */
 .sortable {
-	display: grid;
-	grid-template-columns: repeat(var(--columns), 32px);
-	gap: 2px;
+	display: contents;
 }
 .tool,
 :slotted(.tool) {
 	--radius: 6px;
 	position: relative;
 	display: grid;
+	/* Square, however little room there is. */
+	flex: none;
 	place-items: center;
 	width: 32px;
 	height: 32px;
@@ -723,6 +715,7 @@ else that blurs. */
 	font-size: 18px;
 	cursor: pointer;
 }
+.tool.over,
 .tool:hover,
 :slotted(.tool:hover) {
 	background: var(--tq-color-input-hover);
@@ -747,39 +740,44 @@ else that blurs. */
 	outline: 2px solid var(--tq-color-accent);
 	outline-offset: -2px;
 }
-.tool.held {
+.tool.held,
+.divider.held {
 	opacity: 0.25;
+}
+/* A line between tools: thin across the bar, with room either side to take it by. */
+.divider {
+	position: relative;
+	flex: none;
+	width: 9px;
+	height: 32px;
+	cursor: grab;
+}
+.divider::before {
+	content: '';
+	position: absolute;
+	top: 6px;
+	bottom: 6px;
+	left: 4px;
+	width: 1px;
+	background: var(--tq-color-border);
+}
+.standing .divider {
+	width: 32px;
+	height: 9px;
+}
+.standing .divider::before {
+	top: 4px;
+	right: 6px;
+	bottom: auto;
+	left: 6px;
+	width: auto;
+	height: 1px;
 }
 .standing :slotted(.tools-divider) {
 	width: 20px;
 	height: 1px;
 	margin-block: 4px;
 	margin-inline: 6px;
-}
-.shape {
-	position: absolute;
-	top: -1px;
-	right: -1px;
-	width: 12px;
-	height: 12px;
-	padding: 0;
-	border: none;
-	border-radius: 0 var(--corner) 0 0;
-	background: none;
-	cursor: ew-resize;
-	opacity: 0;
-}
-.on-right .shape {
-	right: auto;
-	left: -1px;
-	border-radius: var(--corner) 0 0 0;
-}
-.tools:hover .shape {
-	opacity: 1;
-	background: linear-gradient(to bottom left, var(--tq-color-accent) 50%, transparent 50%);
-}
-.on-right:hover .shape {
-	background: linear-gradient(to bottom right, var(--tq-color-accent) 50%, transparent 50%);
 }
 .caret {
 	position: absolute;

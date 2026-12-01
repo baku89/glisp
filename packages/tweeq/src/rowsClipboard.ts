@@ -26,6 +26,7 @@ import {
 import { readProgram } from './programSource'
 import {
 	actionsOf,
+	boundOnlyOf,
 	layersOf,
 	layersVectorOf,
 	type Slot,
@@ -295,7 +296,7 @@ export function pastedArguments(
 	text: string
 ): AST | null {
 	const reading = readProgram(text)
-	if (!('ast' in reading) || reading.ast.bindings.length === 0) return null
+	if (!('ast' in reading) || reading.ast.kind !== 'let' || reading.ast.bindings.length === 0) return null
 	const { bindings } = reading.ast
 
 	let next: AST | null = null
@@ -334,11 +335,40 @@ function freeName(name: string, isTaken: (name: string) => boolean): string {
  * bindings. They refer to what they referred to, and to each other under the names they
  * have now, none of which hides anything that can be seen from there.
  */
+/**
+ * Where what is pasted goes among what is drawn: right after the row selected, as it is written,
+ * or in front of what is selected or behind it, which with nothing selected is of everything.
+ */
+export type PasteWhere = 'after' | 'front' | 'back'
+
+/**
+ * Of `rows`, the one in front of the others that the last of them is beside, or the one behind
+ * them: what something goes next to, to be in front of all of them or behind all of them.
+ */
+export function outermostRow(root: AST, env: Env, rows: readonly string[], where: 'front' | 'back'): string | null {
+	const bindings = rows.flatMap(row => bindingOfRow(row) ?? [])
+	const last = bindings.at(-1)
+	if (last === undefined) return null
+	const holder = reach(root, env, last)?.parent
+	if (holder?.kind !== 'let' && holder?.kind !== 'vec') return last
+	const elements = holder.kind === 'vec' ? holder.elements : (layersVectorOf(holder)?.vector.elements ?? [])
+	const inside = last.slice(0, last.lastIndexOf('/') + 1)
+	const placed = bindings.flatMap(row => {
+		if (row.slice(0, row.lastIndexOf('/') + 1) !== inside) return []
+		const name = row.slice(inside.length + BINDING.length)
+		const at = elements.findIndex(e => nameOf(e) === name)
+		return at < 0 ? [] : [{ row, at }]
+	})
+	if (placed.length === 0) return last
+	return placed.reduce((a, b) => ((where === 'front' ? b.at < a.at : b.at > a.at) ? b : a)).row
+}
+
 export function pastedRows(
 	root: AST,
 	env: Env,
 	after: string | null,
-	text: string
+	text: string,
+	where: PasteWhere = 'after'
 ): { ast: AST; paths: string[] } | null {
 	const reading = readProgram(text)
 	if (!('ast' in reading)) return null
@@ -346,7 +376,7 @@ export function pastedRows(
 	const clip = reading.ast
 	const clipLayered = layersVectorOf(clip)
 	const items: (readonly [string, AST])[] = [
-		...clip.bindings.filter(([name]) => name !== clipLayered?.name),
+		...boundOnlyOf(clip),
 		...(clipLayered?.vector.elements ?? []).flatMap(element => {
 			const name = nameOf(element)
 			return name === null ? [] : [[name, unnamed(element)] as const]
@@ -377,8 +407,10 @@ export function pastedRows(
 	const beside = elements?.findIndex(e => nameOf(e) === afterName) ?? -1
 	let next: AST
 	if (elements !== null && (afterName === undefined || beside >= 0)) {
+		// The first is in front. Behind all of it is the only place that is not next to one of them.
+		const at = where === 'front' ? Math.max(beside, 0) : where === 'back' && beside < 0 ? elements.length : beside + 1
 		next = added.reduceRight<AST>(
-			(block, [name, value]) => withLayerAdded(block as LetAST | VecAST, name, value, beside + 1),
+			(block, [name, value]) => withLayerAdded(block as LetAST | VecAST, name, value, at),
 			holder
 		)
 	} else {

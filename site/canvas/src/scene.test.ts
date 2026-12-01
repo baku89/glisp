@@ -190,7 +190,7 @@ describe('the paint of what is hidden', () => {
 
 	it('keeps the line and stays hidden, when its fill goes', () => {
 		const next = withPaint(hidden, env, 'binding:s', { fill: 'none' })
-		expect(print(next)).toBe('{main = [s = #_(style (path.rect [0 0] [1 1]) {stroke: "#000000" width: 2})]}')
+		expect(print(next)).toBe('[s = #_(style (path.rect [0 0] [1 1]) {stroke: "#000000" width: 2})]')
 	})
 })
 
@@ -272,24 +272,24 @@ describe('drawing a shape', () => {
 		print(drawn(root, 'x', tool, [10, 10], to, even))
 
 	it('adds a rect from corner to corner', () => {
-		expect(shape('rect', [30.126, 50])).toBe('{a = 1 main = [x = (path.rect [10 10] [20.13 40])]}')
-		expect(shape('rect', [0, 0])).toBe('{a = 1 main = [x = (path.rect [0 0] [10 10])]}')
+		expect(shape('rect', [30.126, 50])).toBe('[x = (path.rect [10 10] [20.13 40]) a = 1]')
+		expect(shape('rect', [0, 0])).toBe('[x = (path.rect [0 0] [10 10]) a = 1]')
 	})
 
 	it('adds an ellipse within those corners', () => {
-		expect(shape('ellipse', [30, 50])).toBe('{a = 1 main = [x = (path.ellipse [20 30] [10 20])]}')
-		expect(shape('ellipse', [-10, -10])).toBe('{a = 1 main = [x = (path.ellipse [0 0] [10 10])]}')
+		expect(shape('ellipse', [30, 50])).toBe('[x = (path.ellipse [20 30] [10 20]) a = 1]')
+		expect(shape('ellipse', [-10, -10])).toBe('[x = (path.ellipse [0 0] [10 10]) a = 1]')
 	})
 
 	it('adds a polygon out from where it was pressed', () => {
-		expect(shape('ngon', [13, 14])).toBe('{a = 1 main = [x = (path.ngon [10 10] 5 5 53.13)]}')
+		expect(shape('ngon', [13, 14])).toBe('[x = (path.ngon [10 10] 5 5 53.13) a = 1]')
 		expect(nameFor(root, 'ngon', false)).toBe('ngon1')
 	})
 
 	it('is even when asked to, as far as the longer side goes', () => {
-		expect(shape('rect', [30, 50], true)).toBe('{a = 1 main = [x = (path.square [10 10] 40)]}')
-		expect(shape('rect', [-30, 20], true)).toBe('{a = 1 main = [x = (path.square [-30 10] 40)]}')
-		expect(shape('ellipse', [30, 50], true)).toBe('{a = 1 main = [x = (path.circle [30 30] 20)]}')
+		expect(shape('rect', [30, 50], true)).toBe('[x = (path.square [10 10] 40) a = 1]')
+		expect(shape('rect', [-30, 20], true)).toBe('[x = (path.square [-30 10] 40) a = 1]')
+		expect(shape('ellipse', [30, 50], true)).toBe('[x = (path.circle [30 30] 20) a = 1]')
 	})
 
 	it('is named for what it is, and nothing already there', () => {
@@ -380,14 +380,14 @@ describe('the pen', () => {
 			const circle = parse('{c = (path.circle [100 100] 10)}') as LetAST
 			const center = nearestSnap(snapPointsOf(circle, env, sceneOf(circle, env)), [100, 100], 1)!
 			const { ast } = penned(circle, env, [{ at: [100, 100], snap: center }, { at: [0, 0] }], false)
-			expect(print(bound(ast).at(-1)![1])).toBe('(path.line ../c/center: [0 0])')
+			expect(print(bound(ast).at(-1)![1])).toBe('(path.line /c/center: [0 0])')
 			const curve = penned(
 				circle,
 				env,
 				[{ at: [0, 0], out: [1, 0] }, { at: [100, 100], snap: center }],
 				false
 			)
-			expect(print(bound(curve.ast).at(-1)![1])).toContain('[100 100] ../c/center:)')
+			expect(print(bound(curve.ast).at(-1)![1])).toContain('[100 100] /c/center:)')
 		})
 
 		it('has only the value, as an anchor in a path does not refer to anything yet', () => {
@@ -506,19 +506,19 @@ describe('several rows at once', () => {
 
 	it('have a row for an argument with no numbers, which stands for the whole of it, and is pulled out as one', () => {
 		const two = ['binding:a', 'binding:b']
-		const same = parse('{main = [a = (vec2.reflect [0 0] (line.fromPoints [5 0] [5 10])) b = (vec2.reflect [1 1] (line.fromPoints [5 0] [5 10]))]}')
+		const same = parse('[a = (vec2.reflect [0 0] (line.fromPoints [5 0] [5 10])) b = (vec2.reflect [1 1] (line.fromPoints [5 0] [5 10]))]')
 		const line = inspectRows(same, env, two)!.args.find(arg => arg.label === 'Line')!
 		expect(line.fields).toEqual([])
 		expect(line.summary).toBe('Line Through Points')
 		expect(line.places).toEqual([{ path: 'binding:a/arg1', element: null }, { path: 'binding:b/arg1', element: null }])
 		const pulled = print(extractedAt(same, env, line.places, line.shared!, 'line')!.ast)
 		// `line` is the type of lines, so it is called something near that.
-		expect(pulled).toBe('{line2 = (line.fromPoints [5 0] [5 10]) main = [a = (vec2.reflect [0 0] line2) b = (vec2.reflect [1 1] line2)]}')
+		expect(pulled).toBe('[line2 = (line.fromPoints [5 0] [5 10]) a = (vec2.reflect [0 0] line2) b = (vec2.reflect [1 1] line2)]')
 		// A point's row is the whole of it, and its numbers are its fields, which are not.
 		const point = inspectRows(same, env, two)!.args.find(arg => arg.label === 'Point')!
 		expect(point.places.every(({ element }) => element === null)).toBe(true)
 		expect(point.fields.map(({ places }) => places[0]!.element)).toEqual([0, 1])
-		const differ = parse('{main = [a = (vec2.reflect [0 0] (line.fromPoints [5 0] [5 10])) b = (vec2.reflect [1 1] (line.at [0 0] 30))]}')
+		const differ = parse('[a = (vec2.reflect [0 0] (line.fromPoints [5 0] [5 10])) b = (vec2.reflect [1 1] (line.at [0 0] 30))]')
 		const mixed = inspectRows(differ, env, two)!.args.find(arg => arg.label === 'Line')!
 		expect([mixed.summary, mixed.shared]).toEqual(['Mixed', null])
 	})
@@ -565,7 +565,7 @@ describe('several rows at once', () => {
 
 		it('can be set together', () => {
 			const { ast } = withValuesAt(mixed_root(), env, mixed.args[1]!.fields[0]!.places, [15, 15])
-			expect(print(ast!)).toBe('{main = [b = (path.circle [3 4] 15) a = (path.ngon [0 0] 15 5)]}')
+			expect(print(ast!)).toBe('[b = (path.circle [3 4] 15) a = (path.ngon [0 0] 15 5)]')
 		})
 
 		it('take what any of them says of an argument, as its limits, icons and what its numbers are called', () => {
@@ -631,7 +631,7 @@ describe('several rows at once', () => {
 
 	it('go back to what each of them is written as', () => {
 		const { ast } = withValuesAt(root, env, field(1, 0).places, [7, 8])
-		expect(print(ast!)).toBe('{main = [b = (path.rect [5 5] [8 20]) a = (path.rect [0 0] [7 20])]}')
+		expect(print(ast!)).toBe('[b = (path.rect [5 5] [8 20]) a = (path.rect [0 0] [7 20])]')
 	})
 
 	it('say why they cannot, at a pin', () => {
@@ -644,7 +644,7 @@ describe('several rows at once', () => {
 	it('can have a number pulled out, that they all refer to', () => {
 		const result = extractedAt(root, env, field(1, 0).places, 20, field(1, 0).name)!
 		expect(print(result.ast)).toBe(
-			'{width = 20 main = [b = (path.rect [5 5] [width 20]) a = (path.rect [0 0] [width 20])]}'
+			'[width = 20 b = (path.rect [5 5] [width 20]) a = (path.rect [0 0] [width 20])]'
 		)
 		const pulled = inspectRows(result.ast, env, rows)!
 		expect(pulled.args[1]!.fields[0]!.values).toEqual([20, 20])
@@ -661,7 +661,7 @@ describe('several rows at once', () => {
 		const taken = parse('{width = 1 a = (path.rect [0 0] [10 20]) b = (path.rect [5 5] [30 20])}')
 		const result = extractedAt(taken, env, inspectRows(taken, env, rows)!.args[1]!.fields[0]!.places, 20, 'width')!
 		expect(result.name).toBe('width2')
-		expect(print(result.ast)).toMatch(/^\{width = 1 width2 = 20 main = \[b =/)
+		expect(print(result.ast)).toMatch(/^\[width2 = 20 width = 1 b =/)
 	})
 })
 
@@ -671,7 +671,7 @@ describe('a shape stepped to what it is made of', () => {
 			const stepped = withSlotCommand(parse(src), env, ['binding:s'], 'step')!
 			const side = gripAt(stepped, env, 'binding:s')!.handles.find(h => h.name === handle)!
 			const next = changed(stepped, env, 'binding:s', side.to([side.at![0] + 30, side.at![1]], side.at!)).ast!
-			const [w, h] = print(next).match(/\[(\d+) (\d+)\]\)\]\}$/)!.slice(1).map(Number)
+			const [w, h] = print(next).match(/\[(\d+) (\d+)\]\)\]$/)!.slice(1).map(Number)
 			expect(w).not.toBe(h)
 		}
 	})
@@ -885,7 +885,7 @@ describe('snapping', () => {
 			expect(crossings.map(({ at }) => at)).toEqual([[10, 3], [0, 3]])
 			expect(put(root, crossings[1]!)).toBe(
 				// The corner that is the origin is that, as a whole, and the other is worked out from it.
-				'(path.line (line.intersection l (line.fromPoints [../../../../r/origin:/0 (+ ../../../../../r/origin:/1 ../../../../../r/size:/1)] ../../../r/origin:)) [300 300])'
+				'(path.line (line.intersection l (line.fromPoints [/r/origin:/0 (+ /r/origin:/1 /r/size:/1)] /r/origin:)) [300 300])'
 			)
 		})
 
@@ -941,17 +941,17 @@ describe('snapping', () => {
 		}
 
 		it('are its origin, as a point', () => {
-			expect(dropped('(axes origin: [10 20])', [11, 21])).toEqual({ label: 'origin', p: '^point [../../a/origin:/0 ../../a/origin:/1]' })
-			expect(dropped('(axes [10 20])', [11, 21])).toEqual({ label: 'origin', p: '^point [../../a/origin:/0 ../../a/origin:/1]' })
+			expect(dropped('(axes origin: [10 20])', [11, 21])).toEqual({ label: 'origin', p: '^point [/a/origin:/0 /a/origin:/1]' })
+			expect(dropped('(axes [10 20])', [11, 21])).toEqual({ label: 'origin', p: '^point [/a/origin:/0 /a/origin:/1]' })
 		})
 
 		it('are the two lines through it, across and down, on and on', () => {
-			expect(dropped('(axes origin: [10 20])', [200, 21])).toEqual({ label: 'x axis', p: '^point [200 ../../a/origin:/1]' })
-			expect(dropped('(axes origin: [10 20])', [11, -300])).toEqual({ label: 'y axis', p: '^point [../../a/origin:/0 -300]' })
+			expect(dropped('(axes origin: [10 20])', [200, 21])).toEqual({ label: 'x axis', p: '^point [200 /a/origin:/1]' })
+			expect(dropped('(axes origin: [10 20])', [11, -300])).toEqual({ label: 'y axis', p: '^point [/a/origin:/0 -300]' })
 		})
 
 		it('are where those lines cross another', () => {
-			expect(dropped('(axes origin: [10 20])', [20.5, 20])).toEqual({ label: 'intersection', p: '^point (line.intersection l (line.horizontal ../../../a/origin:))' })
+			expect(dropped('(axes origin: [10 20])', [20.5, 20])).toEqual({ label: 'intersection', p: '^point (line.intersection l (line.horizontal /a/origin:))' })
 		})
 
 		it('are lines, for what asks for a line to refer to, as what to reflect across', () => {
@@ -959,9 +959,9 @@ describe('snapping', () => {
 			const points = snapPointsOf(root, env, snappableIn(root, env), new Set(['binding:q']))
 			const across = lineNear(points, [300, 21], 3)!
 			expect(across.label).toBe('x axis')
-			expect(print(referredOnto(root, env, 'binding:q/arg1', across)!)).toContain('q = (vec2.reflect p (line.horizontal ../../a/origin:))')
+			expect(print(referredOnto(root, env, 'binding:q/arg1', across)!)).toContain('q = (vec2.reflect p (line.horizontal /a/origin:))')
 			const down = lineNear(points, [11, -300], 3)!
-			expect(print(referredOnto(root, env, 'binding:q/arg1', down)!)).toContain('q = (vec2.reflect p (line.vertical ../../a/origin:))')
+			expect(print(referredOnto(root, env, 'binding:q/arg1', down)!)).toContain('q = (vec2.reflect p (line.vertical /a/origin:))')
 			expect(lineNear(points, [300, 40], 3)).toBeNull()
 		})
 
@@ -972,7 +972,7 @@ describe('snapping', () => {
 			const drawn = parse('{p = ^point [500 500] a = (axes)}') as LetAST
 			const snap = nearestSnap(snapPointsOf(drawn, env, snappableIn(drawn, env), new Set(['binding:p'])), [200, 1], 3)!
 			const next = pulledOnto(drawn, drawn, env, 'binding:p', gripAt(drawn, env, 'binding:p')!.handles[0]!, snap)!
-			expect(print(next)).toContain('p = ^point [200 ../../a/origin:/1]')
+			expect(print(next)).toContain('p = ^point [200 /a/origin:/1]')
 			expect(print(next)).toContain('a = (axes @[0 0])')
 		})
 	})
@@ -986,18 +986,18 @@ describe('snapping', () => {
 		}
 
 		it('as much of the way along an edge, by its ends', () => {
-			expect(onto('(path.rect [0 0] [100 40])', [30, 1])).toBe('(path.line [(lerp ../../../o/origin:/0 (+ ../../../../o/origin:/0 ../../../../o/size:/0) 0.3) ../../o/origin:/1] [300 300])')
+			expect(onto('(path.rect [0 0] [100 40])', [30, 1])).toBe('(path.line [(lerp /o/origin:/0 (+ /o/origin:/0 /o/size:/0) 0.3) /o/origin:/1] [300 300])')
 		})
 
 		it('as `vec2.lerp` of the two points, where each end of the edge is one', () => {
-			expect(onto('(path.polyline [0 0] [100 0] [100 100])', [99, 37])).toBe('(path.line (vec2.lerp ../../o/points:/1 ../../o/points:/2 0.37) [300 300])')
+			expect(onto('(path.polyline [0 0] [100 0] [100 100])', [99, 37])).toBe('(path.line (vec2.lerp /o/points:/1 /o/points:/2 0.37) [300 300])')
 			// The edge that closes a polygon goes from its last point back to its first.
-			expect(onto('(path.polygon [0 0] [100 0] [100 100])', [30, 31])).toBe('(path.line (vec2.lerp ../../o/points:/2 ../../o/points:/0 0.695) [300 300])')
+			expect(onto('(path.polygon [0 0] [100 0] [100 100])', [30, 31])).toBe('(path.line (vec2.lerp /o/points:/2 /o/points:/0 0.695) [300 300])')
 		})
 
 		it('as `vec2.midpoint` of the two points, at the middle of an edge', () => {
-			expect(onto('(path.polygon [0 0] [100 0] [100 100])', [50, 51])).toBe('(path.line (vec2.midpoint ../../o/points:/2 ../../o/points:/0) [300 300])')
-			expect(onto('(path.polyline [0 0] [100 0] [100 100])', [101, 50])).toBe('(path.line (vec2.midpoint ../../o/points:/1 ../../o/points:/2) [300 300])')
+			expect(onto('(path.polygon [0 0] [100 0] [100 100])', [50, 51])).toBe('(path.line (vec2.midpoint /o/points:/2 /o/points:/0) [300 300])')
+			expect(onto('(path.polyline [0 0] [100 0] [100 100])', [101, 50])).toBe('(path.line (vec2.midpoint /o/points:/1 /o/points:/2) [300 300])')
 		})
 
 		it('as a point that is only a point, let go on an edge, which stays a point', () => {
@@ -1005,7 +1005,7 @@ describe('snapping', () => {
 			const snap = nearestSnap(snapPointsOf(both, env, sceneOf(both, env), new Set(['binding:p'])), [100.5, 30], 5)!
 			const handle = gripAt(both, env, 'binding:p')!.handles[0]!
 			const next = pulledOnto(both, both, env, 'binding:p', handle, snap)!
-			expect(print(bound(next as LetAST).find(([name]) => name === 'p')![1])).toBe('^point (vec2.lerp ../../o/points:/1 ../../o/points:/2 0.3)')
+			expect(print(bound(next as LetAST).find(([name]) => name === 'p')![1])).toBe('^point (vec2.lerp /o/points:/1 /o/points:/2 0.3)')
 		})
 
 		it('as `line.project` onto a line of its own, which has no ends to go by', () => {
@@ -1025,7 +1025,7 @@ describe('snapping', () => {
 
 		it('is where two line primitives would cross if they went on, asked to go beyond, referring to both', () => {
 			const src =
-				'{main = [point1 = ^point [432 -555] line2 = (style (path.line [564 -645] [852 -599]) {stroke: "#32db86" width: 11}) line1 = (style (path.line [523 -895] [747 -1292]) {stroke: "#32db86" width: 11})]}'
+				'[point1 = ^point [432 -555] line2 = (style (path.line [564 -645] [852 -599]) {stroke: "#32db86" width: 11}) line1 = (style (path.line [523 -895] [747 -1292]) {stroke: "#32db86" width: 11})]'
 			const root = parse(src) as LetAST
 			const points = snapPointsOf(root, env, sceneOf(root, env), new Set(['binding:point1']))
 			const crossing = points.find(({ label, beyond }) => label === 'intersection' && beyond === true)!
@@ -1052,7 +1052,7 @@ describe('snapping', () => {
 			const handle = gripAt(root, env, 'binding:p')!.handles.find(({ place }) => place === 'self')!
 			const next = pulledOnto(root, root, env, 'binding:p', handle, snap)!
 			// As much of the way as it is, past 1, which goes on past the end.
-			expect(print(bound(next as LetAST).find(([name]) => name === 'p')![1])).toBe('^point (vec2.lerp ../../l/path:/start: ../../l/path:/end: 1.508)')
+			expect(print(bound(next as LetAST).find(([name]) => name === 'p')![1])).toBe('^point (vec2.lerp /l/path:/start: /l/path:/end: 1.508)')
 			// What is only an edge of something does not go on, unless asked to.
 			const edge = parse('{o = (path.polygon [0 0] [100 50] [0 100]) p = ^point [500 500]}') as LetAST
 			expect(nearestSnap(snapPointsOf(edge, env, sceneOf(edge, env), new Set(['binding:p'])), [151, 75], 5)).toBeNull()
@@ -1105,28 +1105,28 @@ describe('snapping', () => {
 			const next = linked(both, env, 'binding:c', 0, snap)!
 			const start = gripAt(next, env, 'binding:c')!.handles.find(h => h.place === 0)!
 			const dragged = changed(next, env, 'binding:c', start.to([120, 60], start.at!)).ast!
-			expect(print(bound(dragged as LetAST).find(([name]) => name === 'c')![1])).toBe('(path.line (vec2.lerp ../../o/points:/1 ../../o/points:/2 0.6) [300 300])')
+			expect(print(bound(dragged as LetAST).find(([name]) => name === 'c')![1])).toBe('(path.line (vec2.lerp /o/points:/1 /o/points:/2 0.6) [300 300])')
 			const moved = parse(print(dragged).replace('[100 100]', '[100 200]'))
 			expect(gripAt(moved, env, 'binding:c')!.handles.find(h => h.place === 0)!.at).toEqual([100, 120])
 		})
 
 		it('only across, where a level or upright edge would go on, being only lined up with it', () => {
 			// A named argument is reached by its name, whichever way a path says that.
-			expect(onto('(path.rect [0 0] [100 40])', [130, 0.5], true)).toMatch(/^\(path\.line \[130 (?:\.\.\/)*o\/origin:\/1\] \[300 300\]\)$/)
-			expect(onto('(path.rect [0 0] [100 40])', [100.5, 60], true)).toMatch(/^\(path\.line \[\(\+ (?:\.\.\/)*o\/origin:\/0 (?:\.\.\/)*o\/size:\/0\) 60\] \[300 300\]\)$/)
-			expect(onto('(path.rect [0 0] [100 40])', [-30, 0.5], true)).toMatch(/^\(path\.line \[-30 (?:\.\.\/)*o\/origin:\/1\] \[300 300\]\)$/)
+			expect(onto('(path.rect [0 0] [100 40])', [130, 0.5], true)).toMatch(/^\(path\.line \[130 \/o\/origin:\/1\] \[300 300\]\)$/)
+			expect(onto('(path.rect [0 0] [100 40])', [100.5, 60], true)).toMatch(/^\(path\.line \[\(\+ \/o\/origin:\/0 \/o\/size:\/0\) 60\] \[300 300\]\)$/)
+			expect(onto('(path.rect [0 0] [100 40])', [-30, 0.5], true)).toMatch(/^\(path\.line \[-30 \/o\/origin:\/1\] \[300 300\]\)$/)
 		})
 
 		it('only across or down, anywhere along an axis of a circle, as it is through its center', () => {
-			expect(onto('(path.circle [50 50] 20)', [130, 50.5])).toMatch(/^\(path\.line \[130 (?:\.\.\/)*o\/center:\/1\] \[300 300\]\)$/)
-			expect(onto('(path.circle [50 50] 20)', [50.5, -30])).toMatch(/^\(path\.line \[(?:\.\.\/)*o\/center:\/0 -30\] \[300 300\]\)$/)
+			expect(onto('(path.circle [50 50] 20)', [130, 50.5])).toMatch(/^\(path\.line \[130 \/o\/center:\/1\] \[300 300\]\)$/)
+			expect(onto('(path.circle [50 50] 20)', [50.5, -30])).toMatch(/^\(path\.line \[\/o\/center:\/0 -30\] \[300 300\]\)$/)
 			// Between its center and its side, it is as much of the way from the one to the other.
-			expect(onto('(path.circle [50 50] 20)', [60, 50.5])).toMatch(/^\(path\.line \[\(lerp (?:\.\.\/)*o\/center:\/0 \(\+ (?:\.\.\/)*o\/center:\/0 (?:\.\.\/)*o\/radius:\) 0\.5\) (?:\.\.\/)*o\/center:\/1\] \[300 300\]\)$/)
+			expect(onto('(path.circle [50 50] 20)', [60, 50.5])).toMatch(/^\(path\.line \[\(lerp \/o\/center:\/0 \(\+ \/o\/center:\/0 \/o\/radius:\) 0\.5\) \/o\/center:\/1\] \[300 300\]\)$/)
 		})
 
 		it('past the corners of a rect, along its sides, without being asked to go beyond', () => {
-			expect(onto('(path.rect [0 0] [100 40])', [130, 0.5])).toMatch(/^\(path\.line \[130 (?:\.\.\/)*o\/origin:\/1\] \[300 300\]\)$/)
-			expect(onto('(path.rect [0 0] [100 40])', [100.5, 60])).toMatch(/^\(path\.line \[\(\+ (?:\.\.\/)*o\/origin:\/0 (?:\.\.\/)*o\/size:\/0\) 60\] \[300 300\]\)$/)
+			expect(onto('(path.rect [0 0] [100 40])', [130, 0.5])).toMatch(/^\(path\.line \[130 \/o\/origin:\/1\] \[300 300\]\)$/)
+			expect(onto('(path.rect [0 0] [100 40])', [100.5, 60])).toMatch(/^\(path\.line \[\(\+ \/o\/origin:\/0 \/o\/size:\/0\) 60\] \[300 300\]\)$/)
 		})
 
 		it('and not past the vertices of a regular polygon, whose sides end there', () => {
@@ -1138,8 +1138,8 @@ describe('snapping', () => {
 		})
 
 		it('and where it would go, if it went on: of a line primitive anyway, and of an edge when asked to', () => {
-			expect(onto('(path.line [0 0] [100 100])', [150, 149], true)).toBe('(path.line (vec2.lerp ../../o/start: ../../o/end: 1.495) [300 300])')
-			expect(onto('(path.line [0 0] [100 100])', [150, 149], false)).toBe('(path.line (vec2.lerp ../../o/start: ../../o/end: 1.495) [300 300])')
+			expect(onto('(path.line [0 0] [100 100])', [150, 149], true)).toBe('(path.line (vec2.lerp /o/start: /o/end: 1.495) [300 300])')
+			expect(onto('(path.line [0 0] [100 100])', [150, 149], false)).toBe('(path.line (vec2.lerp /o/start: /o/end: 1.495) [300 300])')
 			const edge = parse('{o = (path.polygon [0 0] [100 100] [0 100]) c = (path.line [200 200] [300 300])}') as LetAST
 			const points = snapPointsOf(edge, env, sceneOf(edge, env), new Set(['binding:c']))
 			expect(nearestSnap(points, [150, 149], 5)).toBeNull()
@@ -1256,10 +1256,10 @@ describe('snapping', () => {
 			const end = nearestSnap(points, [100.3, -30], 3)!
 			const started = drawnFrom(root, env, 'b', 'rect', start, end.at, false, 0.1)
 			// Its bottom is the top of `a`: as far above it as it is high, by its own size, which stays a number.
-			expect(print(started)).toMatch(/b = \(path\.rect \[100 \(- (?:\.\.\/)*a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[50 30\]\)/)
+			expect(print(started)).toMatch(/b = \(path\.rect \[100 \(- \/a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[50 30\]\)/)
 			const ended = drawnOnto(started, env, 'binding:b', end, 0.15)!
 			expect(ended).not.toBeNull()
-			expect(print(ended)).toMatch(/b = \(path\.rect \[\(\+ (?:\.\.\/)*a\/origin:\/0 (?:\.\.\/)*a\/size:\/0\) \(- (?:\.\.\/)*a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[50 30\]\)/)
+			expect(print(ended)).toMatch(/b = \(path\.rect \[\(\+ \/a\/origin:\/0 \/a\/size:\/0\) \(- \/a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[50 30\]\)/)
 			// Its bottom left is the top right of `a`: it goes with `a`, as it is, whatever size `a` comes to.
 			const of = (source: string) => gripAt(parse(source), env, 'binding:b')!.handles
 			const bottomLeft = (source: string) => of(source).find(h => h.name === 'bottom left')!.at
@@ -1272,11 +1272,11 @@ describe('snapping', () => {
 			const root = parse('{a = (path.rect [0 0] [100 40])}') as LetAST
 			const corner = nearestSnap(snapPointsOf(root, env, sceneOf(root, env)), [100, 0], 1)!
 			const drawn = drawnFrom(root, env, 'b', 'rect', corner, [60, -30], false, 0.1)
-			expect(print(drawn)).toMatch(/b = \(path\.rect \[\(- \(\+ (?:\.\.\/)*a\/origin:\/0 (?:\.\.\/)*a\/size:\/0\) (?:\.\.\/)*size:\/0\) \(- (?:\.\.\/)*a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[40 30\]\)/)
+			expect(print(drawn)).toMatch(/b = \(path\.rect \[\(- \(\+ \/a\/origin:\/0 \/a\/size:\/0\) (?:\.\.\/)*size:\/0\) \(- \/a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[40 30\]\)/)
 			const bottomRight = gripAt(parse(print(drawn).replace('[40 30]', '[70 50]')), env, 'binding:b')!.handles.find(h => h.name === 'bottom right')!.at
 			expect(bottomRight).toEqual([100, 0])
 			const upRight = drawnFrom(root, env, 'b', 'rect', corner, [140, -30], false, 0.1)
-			expect(print(upRight)).toMatch(/b = \(path\.rect \[\(\+ (?:\.\.\/)*a\/origin:\/0 (?:\.\.\/)*a\/size:\/0\) \(- (?:\.\.\/)*a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[40 30\]\)/)
+			expect(print(upRight)).toMatch(/b = \(path\.rect \[\(\+ \/a\/origin:\/0 \/a\/size:\/0\) \(- \/a\/origin:\/1 (?:\.\.\/)*size:\/1\)\] \[40 30\]\)/)
 		})
 
 		it('drawn to a place from nowhere in particular, has its origin go by that, and its size stay a number', () => {
@@ -1284,7 +1284,7 @@ describe('snapping', () => {
 			const corner = nearestSnap(snapPointsOf(root, env, sceneOf(root, env)), [100, 40], 1)!
 			const started = drawnFrom(root, env, 'b', 'rect', { at: [50, 10], target: null, label: '' }, corner.at, false, 0.1)
 			const ended = drawnOnto(started, env, 'binding:b', corner, 0.15)!
-			expect(print(ended)).toMatch(/b = \(path\.rect \[\(- \(\+ (?:\.\.\/)*a\/origin:\/0 (?:\.\.\/)*a\/size:\/0\) (?:\.\.\/)*size:\/0\) \(- \(\+ (?:\.\.\/)*a\/origin:\/1 (?:\.\.\/)*a\/size:\/1\) (?:\.\.\/)*size:\/1\)\] \[50 30\]\)/)
+			expect(print(ended)).toMatch(/b = \(path\.rect \[\(- \(\+ \/a\/origin:\/0 \/a\/size:\/0\) (?:\.\.\/)*size:\/0\) \(- \(\+ \/a\/origin:\/1 \/a\/size:\/1\) (?:\.\.\/)*size:\/1\)\] \[50 30\]\)/)
 		})
 
 		it('and to a place its numbers, rounded as they are drawn, fall a little short of', () => {
@@ -1392,7 +1392,7 @@ describe('snapping', () => {
 
 	it('has a rect refer to the center it was drawn from', () => {
 		const next = drawnFrom(root, env, 'x', 'rect', points.find(p => p.target === 'binding:c/arg0')!, [130, 120], false)
-		expect(print(bound(next).at(-1)![1])).toBe('(path.rect ../c/center: [30 20])')
+		expect(print(bound(next).at(-1)![1])).toBe('(path.rect /c/center: [30 20])')
 		const [, , shape] = sceneOf(next, env)
 		expect(gripAt(next, env, shape!.row)!.handles[0]!.at).toEqual([100, 110])
 	})
@@ -1405,21 +1405,21 @@ describe('snapping', () => {
 
 	it('has a polygon refer from its center, whichever way it goes', () => {
 		const next = drawnFrom(root, env, 'x', 'ngon', points.find(p => p.target === 'binding:c/arg0')!, [90, 90], false)
-		expect(print(bound(next).at(-1)![1])).toMatch(/^\(path\.ngon (?:\.\.\/)+c\/center: /)
+		expect(print(bound(next).at(-1)![1])).toMatch(/^\(path\.ngon \/c\/center: /)
 	})
 
 	it('refers from there, whichever way it was drawn', () => {
 		const start = points.find(p => p.target === 'binding:c/arg0')!
 		const drawnAs = (tool: 'rect' | 'roundRect' | 'ellipse', to: Vec, even = false) =>
 			print(bound(drawnFrom(root, env, 'x', tool, start, to, even)).at(-1)![1])
-		expect(drawnAs('rect', [130, 120])).toBe('(path.rect ../c/center: [30 20])')
+		expect(drawnAs('rect', [130, 120])).toBe('(path.rect /c/center: [30 20])')
 		// Drawn back from there, it is short of it by its own size, so that it stays there as it grows.
 		expect(drawnAs('rect', [90, 90])).toMatch(/^\(path\.rect \[\(- \S*c\/center:\/0 \S*size:\/0\) \(- \S*c\/center:\/1 \S*size:\/1\)\] \[10 10\]\)$/)
 		expect(drawnAs('rect', [130, 90])).toMatch(/^\(path\.rect \[\S*c\/center:\/0 \(- \S*c\/center:\/1 \S*size:\/1\)\] \[30 10\]\)$/)
 		expect(drawnAs('rect', [90, 90], true)).toMatch(/^\(path\.square \[\(- \S*c\/center:\/0 \S*size:\) \(- \S*c\/center:\/1 \S*size:\)\] 10\)$/)
 		expect(drawnAs('roundRect', [90, 90])).toMatch(/^\(path\.roundRect \[\(- \S*c\/center:\/0 \S*size:\/0\) \(- \S*c\/center:\/1 \S*size:\/1\)\] \[10 10\] /)
-		expect(drawnAs('ellipse', [120, 130])).toBe('(path.ellipse ../c/center: [20 30])')
-		expect(drawnAs('ellipse', [120, 130], true)).toBe('(path.circle ../c/center: 30)')
+		expect(drawnAs('ellipse', [120, 130])).toBe('(path.ellipse /c/center: [20 30])')
+		expect(drawnAs('ellipse', [120, 130], true)).toBe('(path.circle /c/center: 30)')
 	})
 
 	describe('what no one argument says', () => {
@@ -1434,7 +1434,7 @@ describe('snapping', () => {
 
 		it('is worked out from them', () => {
 			expect(refers([10, 10])).toMatchObject({ center: [10, 10] })
-			expect(refers([10, 10]).code).toContain('(+ ../../../r/origin:/0 ../../../r/size:/0)')
+			expect(refers([10, 10]).code).toContain('(+ /r/origin:/0 /r/size:/0)')
 			expect(refers([5, 5]).center).toEqual([5, 5])
 			expect(refers([10, 0]).center).toEqual([10, 0])
 			expect(refers([110, 100]).center).toEqual([110, 100])
@@ -1449,7 +1449,7 @@ describe('snapping', () => {
 
 		it('has a handle dragged to it refer too', () => {
 			const next = linked(root, env, 'binding:c', 0, at([10, 10]))!
-			expect(print(next)).toContain('(path.circle [(+ ../../../r/origin:/0 ../../../r/size:/0)')
+			expect(print(next)).toContain('(path.circle [(+ /r/origin:/0 /r/size:/0)')
 			expect(gripAt(next, env, 'binding:c')!.handles.at(-1)!.at).toEqual([10, 10])
 		})
 
@@ -1466,7 +1466,7 @@ describe('snapping', () => {
 
 		it('has what it was dragged to refer to it', () => {
 			const next = linked(root, env, 'binding:r', 0, center)!
-			expect(print(next)).toBe('{main = [r = (path.rect ../c/center: [10 10]) c = (path.circle [100 100] 10)]}')
+			expect(print(next)).toBe('[r = (path.rect /c/center: [10 10]) c = (path.circle [100 100] 10)]')
 		})
 
 		it('does not, for a place that no row says', () => {
@@ -1596,7 +1596,7 @@ describe('a square', () => {
 		const root = parse('{c = (path.circle [100 100] 10)}') as LetAST
 		const center = nearestSnap(snapPointsOf(root, env, sceneOf(root, env)), [100, 100], 1)!
 		const drawnAs = (to: Vec) => print(bound(drawnFrom(root, env, 'x', 'rect', center, to, true)).at(-1)![1])
-		expect(drawnAs([130, 120])).toBe('(path.square ../c/center: 30)')
+		expect(drawnAs([130, 120])).toBe('(path.square /c/center: 30)')
 		expect(drawnAs([70, 80])).toMatch(/^\(path\.square \[\(- \S*c\/center:\/0 \S*size:\) \(- \S*c\/center:\/1 \S*size:\)\] 30\)$/)
 		expect(drawnAs([130, 80])).toMatch(/^\(path\.square \[\S*c\/center:\/0 \(- \S*c\/center:\/1 \S*size:\)\] 30\)$/)
 	})
@@ -1683,18 +1683,18 @@ describe('painting', () => {
 
 	it('wraps what has none, and goes on in it', () => {
 		const once = withPaint(root, env, row, { fill: '#ff0000' })
-		expect(print(once)).toBe('{main = [c = (style (path.circle [0 0] 10) {fill: "#ff0000"})]}')
+		expect(print(once)).toBe('[c = (style (path.circle [0 0] 10) {fill: "#ff0000"})]')
 		const twice = withPaint(once, env, row, { stroke: '#000000', width: 2 })
-		expect(print(twice)).toBe('{main = [c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 2})]}')
+		expect(print(twice)).toBe('[c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 2})]')
 	})
 
 	it('says how its line ends, turns and breaks', () => {
 		const line = withPaint(root, env, row, { stroke: '#000000', cap: 'round', dash: [4, 2] })
-		expect(print(line)).toBe('{main = [c = (style (path.circle [0 0] 10) {stroke: "#000000" cap: "round" dash: [4 2]})]}')
+		expect(print(line)).toBe('[c = (style (path.circle [0 0] 10) {stroke: "#000000" cap: "round" dash: [4 2]})]')
 		expect(sceneOf(line, env)[0]!.paint).toMatchObject({ cap: 'round', join: 'miter', dash: [4, 2] })
 		expect(evaluate(line, env).diagnostics).toEqual([])
 		expect(print(withPaint(line, env, row, { cap: 'butt', join: 'bevel' }))).toBe(
-			'{main = [c = (style (path.circle [0 0] 10) {stroke: "#000000" join: "bevel" dash: [4 2]})]}'
+			'[c = (style (path.circle [0 0] 10) {stroke: "#000000" join: "bevel" dash: [4 2]})]'
 		)
 	})
 
@@ -1714,13 +1714,13 @@ describe('painting', () => {
 	it('has what is passed by name, and takes what it was given in order', () => {
 		const given = parse('{c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 2 cap: "round"})}')
 		expect(print(withPaint(given, env, row, { width: 3 }))).toBe(
-			'{main = [c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 3 cap: "round"})]}'
+			'[c = (style (path.circle [0 0] 10) {fill: "#ff0000" stroke: "#000000" width: 3 cap: "round"})]'
 		)
 	})
 
 	it('is let go of, once there is nothing to it', () => {
 		const once = withPaint(root, env, row, { fill: '#ff0000' })
-		expect(print(withPaint(once, env, row, { fill: 'none' }))).toBe('{main = [c = (path.circle [0 0] 10)]}')
+		expect(print(withPaint(once, env, row, { fill: 'none' }))).toBe('[c = (path.circle [0 0] 10)]')
 	})
 
 	it('keeps what a color refers to, that is not being changed', () => {
@@ -1753,7 +1753,7 @@ describe('painting', () => {
 		const center = points.find(p => p.target !== null)!
 		expect(center.target).toBe('binding:c/arg0/arg0')
 		const next = drawnFrom(painted, env, 'x', 'rect', center, [20, 20], false)
-		expect(print(bound(next).at(-1)![1])).toBe('(path.rect ../c/path:/center: [20 20])')
+		expect(print(bound(next).at(-1)![1])).toBe('(path.rect /c/path:/center: [20 20])')
 		expect(gripAt(next, env, 'binding:x')!.handles[4]!.at).toEqual([0, 0])
 	})
 
@@ -1811,8 +1811,8 @@ describe('grips', () => {
 
 	it('go back to what the arguments come from', () => {
 		const source = '{r = 10 c = (path.circle [100 100] r)}'
-		expect(pulled(source, 0, [130, 100])).toBe('{r = 30 main = [c = (path.circle [100 100] r)]}')
-		expect(pulled(source, 1, [5, 6])).toBe('{r = 10 main = [c = (path.circle [5 6] r)]}')
+		expect(pulled(source, 0, [130, 100])).toBe('[r = 30 c = (path.circle [100 100] r)]')
+		expect(pulled(source, 1, [5, 6])).toBe('[r = 10 c = (path.circle [5 6] r)]')
 	})
 
 	it('stop at a pin', () => {
@@ -1822,16 +1822,16 @@ describe('grips', () => {
 	it('pull an ellipse one way at a time', () => {
 		const source = '{c = (path.ellipse [0 0] [10 20])}'
 		expect(kinds(source)).toEqual(['arrow', 'arrow', 'direction', 'translate'])
-		expect(pulled(source, 0, [30, 99])).toBe('{main = [c = (path.ellipse [0 0] [30 20])]}')
-		expect(pulled(source, 1, [99, 40])).toBe('{main = [c = (path.ellipse [0 0] [10 40])]}')
+		expect(pulled(source, 0, [30, 99])).toBe('[c = (path.ellipse [0 0] [30 20])]')
+		expect(pulled(source, 1, [99, 40])).toBe('[c = (path.ellipse [0 0] [10 40])]')
 	})
 
 	it('resize a rect by a corner, the opposite one staying where it is', () => {
 		const source = '{c = (path.rect [0 0] [10 10])}'
-		expect(pulled(source, 4, [-5, -6])).toBe('{main = [c = (path.rect [-5 -6] [15 16])]}')
-		expect(pulled(source, 5, [20, -6])).toBe('{main = [c = (path.rect [0 -6] [20 16])]}')
-		expect(pulled(source, 6, [-5, 20])).toBe('{main = [c = (path.rect [-5 0] [15 20])]}')
-		expect(pulled(source, 7, [20, 30])).toBe('{main = [c = (path.rect [0 0] [20 30])]}')
+		expect(pulled(source, 4, [-5, -6])).toBe('[c = (path.rect [-5 -6] [15 16])]')
+		expect(pulled(source, 5, [20, -6])).toBe('[c = (path.rect [0 -6] [20 16])]')
+		expect(pulled(source, 6, [-5, 20])).toBe('[c = (path.rect [-5 0] [15 20])]')
+		expect(pulled(source, 7, [20, 30])).toBe('[c = (path.rect [0 0] [20 30])]')
 	})
 
 	it('resize a rect about its center, when asked to', () => {
@@ -1840,10 +1840,10 @@ describe('grips', () => {
 			const handle = gripAt(root, env, row)!.handles[index]!
 			return print(changed(root, env, row, handle.to(to, to, { symmetric: true })).ast!)
 		}
-		expect(symmetric(2, [12, 99])).toBe('{main = [c = (path.rect [-2 0] [14 10])]}')
-		expect(symmetric(0, [-2, 99])).toBe('{main = [c = (path.rect [-2 0] [14 10])]}')
-		expect(symmetric(3, [99, 15])).toBe('{main = [c = (path.rect [0 -5] [10 20])]}')
-		expect(symmetric(7, [12, 15])).toBe('{main = [c = (path.rect [-2 -5] [14 20])]}')
+		expect(symmetric(2, [12, 99])).toBe('[c = (path.rect [-2 0] [14 10])]')
+		expect(symmetric(0, [-2, 99])).toBe('[c = (path.rect [-2 0] [14 10])]')
+		expect(symmetric(3, [99, 15])).toBe('[c = (path.rect [0 -5] [10 20])]')
+		expect(symmetric(7, [12, 15])).toBe('[c = (path.rect [-2 -5] [14 20])]')
 	})
 
 	it('take a rect by the middle of each side, the far side staying where it is', () => {
@@ -1854,30 +1854,30 @@ describe('grips', () => {
 			['offset', [10, 5]],
 			['offset', [5, 10]],
 		])
-		expect(pulled(source, 0, [-5, 99])).toBe('{main = [c = (path.rect [-5 0] [15 10])]}')
-		expect(pulled(source, 1, [99, -5])).toBe('{main = [c = (path.rect [0 -5] [10 15])]}')
-		expect(pulled(source, 2, [20, 99])).toBe('{main = [c = (path.rect [0 0] [20 10])]}')
-		expect(pulled(source, 3, [99, 20])).toBe('{main = [c = (path.rect [0 0] [10 20])]}')
+		expect(pulled(source, 0, [-5, 99])).toBe('[c = (path.rect [-5 0] [15 10])]')
+		expect(pulled(source, 1, [99, -5])).toBe('[c = (path.rect [0 -5] [10 15])]')
+		expect(pulled(source, 2, [20, 99])).toBe('[c = (path.rect [0 0] [20 10])]')
+		expect(pulled(source, 3, [99, 20])).toBe('[c = (path.rect [0 0] [10 20])]')
 	})
 
 	it('take a point of as many as there are', () => {
 		const source = '{c = (path.polyline [0 0] [1 1] [2 2])}'
 		expect(kinds(source)).toEqual(['point', 'point', 'point', 'offset', 'offset'])
-		expect(pulled(source, 2, [5, 5])).toBe('{main = [c = (path.polyline [0 0] [1 1] [5 5])]}')
+		expect(pulled(source, 2, [5, 5])).toBe('[c = (path.polyline [0 0] [1 1] [5 5])]')
 	})
 
 	it('take an edge as the two points it is between, moved alike', () => {
 		const polyline = '{c = (path.polyline [0 0] [10 0] [10 10])}'
 		const edges = gripAt(parse(polyline), env, row)!.handles.filter(h => h.between)
 		expect(edges.map(h => h.between)).toEqual([['arg0', 'arg1'], ['arg1', 'arg2']])
-		expect(pulled(polyline, 4, [5, 3], [5, 0])).toBe('{main = [c = (path.polyline [0 0] [10 3] [10 13])]}')
+		expect(pulled(polyline, 4, [5, 3], [5, 0])).toBe('[c = (path.polyline [0 0] [10 3] [10 13])]')
 		const polygon = '{c = (path.polygon [0 0] [10 0] [10 10])}'
 		expect(gripAt(parse(polygon), env, row)!.handles.filter(h => h.between).map(h => h.between)).toEqual([
 			['arg0', 'arg1'],
 			['arg1', 'arg2'],
 			['arg2', 'arg0'],
 		])
-		expect(pulled(polygon, 5, [2, 5], [5, 5])).toBe('{main = [c = (path.polygon [-3 0] [10 0] [7 10])]}')
+		expect(pulled(polygon, 5, [2, 5], [5, 5])).toBe('[c = (path.polygon [-3 0] [10 0] [7 10])]')
 	})
 
 	it('have a whole number of sides, of at least three, on an ngon', () => {
@@ -1888,7 +1888,7 @@ describe('grips', () => {
 	it('count the sides of an ngon by how far round', () => {
 		const source = '{c = (path.ngon [0 0] 10 6)}'
 		expect(kinds(source)).toEqual(['point', 'dia', 'direction', 'translate'])
-		expect(pulled(source, 1, [0, 50])).toBe('{main = [c = (path.ngon [0 0] 10 4)]}')
+		expect(pulled(source, 1, [0, 50])).toBe('[c = (path.ngon [0 0] 10 4)]')
 	})
 
 	it('turn the ends of an arc by the short way', () => {
@@ -1901,17 +1901,17 @@ describe('grips', () => {
 		const { handles } = gripAt(parse(source), env, row)!
 		const atStart = handles.flatMap((h, i) => (h.at![0] === 0 ? [i] : []))
 		// The last of them is what is found first.
-		expect(pulled(source, atStart.at(-1)!, [1, 1])).toBe('{main = [c = (path.cubic [1 1] [0 0] [5 5] [9 0])]}')
+		expect(pulled(source, atStart.at(-1)!, [1, 1])).toBe('[c = (path.cubic [1 1] [0 0] [5 5] [9 0])]')
 	})
 
 	it('take a square by a corner or side, as one size', () => {
 		const source = '{c = (path.square [0 0] 10)}'
-		expect(pulled(source, 0, [20, 99])).toBe('{main = [c = (path.square [0 0] 20)]}')
-		expect(pulled(source, 1, [99, 30])).toBe('{main = [c = (path.square [0 0] 30)]}')
-		expect(pulled(source, 2, [-5, -2])).toBe('{main = [c = (path.square [-5 -5] 15)]}')
-		expect(pulled(source, 3, [20, 40])).toBe('{main = [c = (path.square [0 0] 40)]}')
+		expect(pulled(source, 0, [20, 99])).toBe('[c = (path.square [0 0] 20)]')
+		expect(pulled(source, 1, [99, 30])).toBe('[c = (path.square [0 0] 30)]')
+		expect(pulled(source, 2, [-5, -2])).toBe('[c = (path.square [-5 -5] 15)]')
+		expect(pulled(source, 3, [20, 40])).toBe('[c = (path.square [0 0] 40)]')
 		const root = parse(source)
-		expect(print(changed(root, env, row, gripAt(root, env, row)!.move!([3, 4])).ast!)).toBe('{main = [c = (path.square [3 4] 10)]}')
+		expect(print(changed(root, env, row, gripAt(root, env, row)!.move!([3, 4])).ast!)).toBe('[c = (path.square [3 4] 10)]')
 	})
 
 	it('show what controls a curve', () => {
@@ -1921,8 +1921,8 @@ describe('grips', () => {
 	})
 
 	it('take a point that is all there is', () => {
-		expect(pulled('{c = ^point [1 2]}', 0, [5, 6])).toBe('{main = [c = ^point [5 6]]}')
-		expect(pulled('{d = ^point [1 2] c = d}', 0, [5, 6])).toBe('{main = [c = d d = ^point [5 6]]}')
+		expect(pulled('{c = ^point [1 2]}', 0, [5, 6])).toBe('[c = ^point [5 6]]')
+		expect(pulled('{d = ^point [1 2] c = d}', 0, [5, 6])).toBe('[c = d d = ^point [5 6]]')
 	})
 
 	describe('a path as its data', () => {
@@ -1941,19 +1941,19 @@ describe('grips', () => {
 			const source = '{c = (path.d "M 0,0 L 10,0")}'
 			// And what is between them, for the tool that goes by those.
 			expect(kinds(source)).toEqual(['point', 'point', 'offset'])
-			expect(pulled(source, 1, [5, 5])).toBe('{main = [c = (path.d "M 0,0 L 5,5")]}')
+			expect(pulled(source, 1, [5, 5])).toBe('[c = (path.d "M 0,0 L 5,5")]')
 		})
 
 		it('is moved as a whole', () => {
 			const root = parse('{c = (path.d "M 0,0 L 10,0")}')
 			const { ast } = changed(root, env, row, gripAt(root, env, row)!.move!([1, 2]))
-			expect(print(ast!)).toBe('{main = [c = (path.d "M 1,2 L 11,2")]}')
+			expect(print(ast!)).toBe('[c = (path.d "M 1,2 L 11,2")]')
 		})
 
 		it('moves an arc by where it goes, leaving its radii', () => {
 			const root = parse(`{c = ${data('(path.ellipse [0 0] [10 20])')}}`)
 			const { ast } = changed(root, env, row, gripAt(root, env, row)!.move!([1, 2]))
-			expect(print(ast!)).toBe('{main = [c = (path.d "M 11,2 A 10,20 0 0 1 -9,2 A 10,20 0 0 1 11,2 Z")]}')
+			expect(print(ast!)).toBe('[c = (path.d "M 11,2 A 10,20 0 0 1 -9,2 A 10,20 0 0 1 11,2 Z")]')
 		})
 
 		describe('with a curve', () => {
@@ -1966,12 +1966,12 @@ describe('grips', () => {
 			})
 
 			it('takes the controls along with a vertex', () => {
-				expect(pulled(source, 3, [13, 0])).toBe('{main = [c = (path.d "M 0,0 C 1,0 12,0 13,0")]}')
-				expect(pulled(source, 0, [10, 0])).toBe('{main = [c = (path.d "M 10,0 C 11,0 2,0 3,0")]}')
+				expect(pulled(source, 3, [13, 0])).toBe('[c = (path.d "M 0,0 C 1,0 12,0 13,0")]')
+				expect(pulled(source, 0, [10, 0])).toBe('[c = (path.d "M 10,0 C 11,0 2,0 3,0")]')
 			})
 
 			it('moves a control on its own', () => {
-				expect(pulled(source, 1, [5, 5])).toBe('{main = [c = (path.d "M 0,0 C 5,5 2,0 3,0")]}')
+				expect(pulled(source, 1, [5, 5])).toBe('[c = (path.d "M 0,0 C 5,5 2,0 3,0")]')
 			})
 		})
 
@@ -1983,7 +1983,7 @@ describe('grips', () => {
 	})
 
 	describe('a path through its anchors', () => {
-		const source = '{c = (path.anchors [[0 0] {at: [10 0] in: [5 0] out: [15 0]} (vec2.add [20 0] [0 0])])}'
+		const source = '{c = (path.anchors [[0 0] {at: [10 0] in: [5 0] out: [15 0]} (+ [20 0] [0 0])])}'
 		const data = (src: string) => print(toAst(evaluate(parse(src), env).value, env))
 
 		it('goes straight through a place, and curves toward handles', () => {
@@ -2006,23 +2006,23 @@ describe('grips', () => {
 
 		it('moves a place with its handles, and only that anchor', () => {
 			expect(pulled(source, 3, [10, 5])).toBe(
-				'{main = [c = (path.anchors [[0 0] {at: [10 5] in: [5 5] out: [15 5]} (vec2.add [20 0] [0 0])])]}'
+				'[c = (path.anchors [[0 0] {at: [10 5] in: [5 5] out: [15 5]} (+ [20 0] [0 0])])]'
 			)
 			expect(pulled(source, 0, [1, 2])).toBe(
-				'{main = [c = (path.anchors [[1 2] {at: [10 0] in: [5 0] out: [15 0]} (vec2.add [20 0] [0 0])])]}'
+				'[c = (path.anchors [[1 2] {at: [10 0] in: [5 0] out: [15 0]} (+ [20 0] [0 0])])]'
 			)
 		})
 
 		it('keeps a handle going the other way from the one across from it, which is moved', () => {
 			expect(pulled(source, 2, [10, 10])).toBe(
-				'{main = [c = (path.anchors [[0 0] {at: [10 0] in: [10 -5] out: [10 10]} (vec2.add [20 0] [0 0])])]}'
+				'[c = (path.anchors [[0 0] {at: [10 0] in: [10 -5] out: [10 10]} (+ [20 0] [0 0])])]'
 			)
 		})
 
 		it('is moved as a whole', () => {
 			const root = parse('{c = (path.anchors [[0 0] {at: [10 0] out: [15 0]}])}')
 			const { ast } = changed(root, env, row, gripAt(root, env, row)!.move!([1, 2]))
-			expect(print(ast!)).toBe('{main = [c = (path.anchors [[1 2] {at: [11 2] out: [16 2]}])]}')
+			expect(print(ast!)).toBe('[c = (path.anchors [[1 2] {at: [11 2] out: [16 2]}])]')
 		})
 	})
 
@@ -2031,10 +2031,10 @@ describe('grips', () => {
 			const source = '{c = (path.transform (path.circle [0 0] 1) [1 0 0 1 10 20])}'
 			expect(kinds(source)).toEqual(['path', 'point', 'point', 'point', 'translate'])
 			expect(pulled(source, 4, [30, 40])).toBe(
-				'{main = [c = (path.transform (path.circle [0 0] 1) [1 0 0 1 30 40])]}'
+				'[c = (path.transform (path.circle [0 0] 1) [1 0 0 1 30 40])]'
 			)
 			expect(pulled(source, 3, [170, 180])).toBe(
-				'{main = [c = (path.transform (path.circle [0 0] 1) [2 0 0 2 10 20])]}'
+				'[c = (path.transform (path.circle [0 0] 1) [2 0 0 2 10 20])]'
 			)
 		})
 
@@ -2047,18 +2047,18 @@ describe('grips', () => {
 
 		it('is taken by the call that makes the matrix', () => {
 			expect(pulled('{c = (path.transform (path.circle [0 0] 1) (mat2d.translate [1 2]))}', 0, [5, 6])).toBe(
-				'{main = [c = (path.transform (path.circle [0 0] 1) (mat2d.translate [5 6]))]}'
+				'[c = (path.transform (path.circle [0 0] 1) (mat2d.translate [5 6]))]'
 			)
 			expect(pulled('{c = (path.transform (path.circle [0 0] 1) (mat2d.scale [1 1]))}', 0, [160, 99])).toBe(
-				'{main = [c = (path.transform (path.circle [0 0] 1) (mat2d.scale [2 1]))]}'
+				'[c = (path.transform (path.circle [0 0] 1) (mat2d.scale [2 1]))]'
 			)
 			expect(pulled('{c = (path.transform (path.circle [0 0] 1) (mat2d.rotate 0))}', 0, [0, 80])).toBe(
-				'{main = [c = (path.transform (path.circle [0 0] 1) (mat2d.rotate 90))]}'
+				'[c = (path.transform (path.circle [0 0] 1) (mat2d.rotate 90))]'
 			)
 		})
 
 		it('says where what is inside it is', () => {
-			const root = parse('{main = [c = (path.transform (path.circle [0 0] 1) [2 0 0 2 10 20])]}')
+			const root = parse('[c = (path.transform (path.circle [0 0] 1) [2 0 0 2 10 20])]')
 			expect(gripAt(root, env, 'binding:c/arg0')!.transform).toEqual([2, 0, 0, 2, 10, 20])
 			expect(gripAt(root, env, 'binding:c')!.transform).toEqual([1, 0, 0, 1, 0, 0])
 		})
@@ -2093,17 +2093,17 @@ describe('moving the whole', () => {
 	}
 
 	it('moves what goes along, and not what is the shape\'s size', () => {
-		expect(move('{r = 10 c = (path.circle [100 100] r)}')).toBe('{r = 10 main = [c = (path.circle [110 120] r)]}')
+		expect(move('{r = 10 c = (path.circle [100 100] r)}')).toBe('[r = 10 c = (path.circle [110 120] r)]')
 	})
 
 	it('moves every point that makes a shape', () => {
-		expect(move('{c = (path.rect [0 0] [10 10])}')).toBe('{main = [c = (path.rect [10 20] [10 10])]}')
-		expect(move('{c = (path.polygon [0 0] [1 1])}')).toBe('{main = [c = (path.polygon [10 20] [11 21])]}')
+		expect(move('{c = (path.rect [0 0] [10 10])}')).toBe('[c = (path.rect [10 20] [10 10])]')
+		expect(move('{c = (path.polygon [0 0] [1 1])}')).toBe('[c = (path.polygon [10 20] [11 21])]')
 	})
 
 	it('goes back through what it refers to', () => {
-		expect(move('{p = [1 2] c = (path.circle p 5)}')).toBe('{p = [11 22] main = [c = (path.circle p 5)]}')
-		expect(move('{a = (path.circle [0 0] 1) c = a}')).toBe('{main = [c = a a = (path.circle [10 20] 1)]}')
+		expect(move('{p = [1 2] c = (path.circle p 5)}')).toBe('[p = [11 22] c = (path.circle p 5)]')
+		expect(move('{a = (path.circle [0 0] 1) c = a}')).toBe('[c = a a = (path.circle [10 20] 1)]')
 	})
 
 	it('says why it cannot, at a pin', () => {
@@ -2112,10 +2112,10 @@ describe('moving the whole', () => {
 
 	it('moves the matrix of a transformed path, or if that cannot, what is inside', () => {
 		expect(move('{c = (path.transform (path.circle [0 0] 1) (mat2d.translate [1 2]))}')).toBe(
-			'{main = [c = (path.transform (path.circle [0 0] 1) (mat2d.translate [11 22]))]}'
+			'[c = (path.transform (path.circle [0 0] 1) (mat2d.translate [11 22]))]'
 		)
 		expect(move('{c = (path.transform (path.circle [0 0] 1) (mat2d.scale [2 2]))}')).toBe(
-			'{main = [c = (path.transform (path.circle [5 10] 1) (mat2d.scale [2 2]))]}'
+			'[c = (path.transform (path.circle [5 10] 1) (mat2d.scale [2 2]))]'
 		)
 	})
 
@@ -2123,7 +2123,7 @@ describe('moving the whole', () => {
 		const root = parse('{c = (path.circle [0 0] 1)}')
 		const { move: by } = gripAt(root, env, 'binding:c')!
 		const once = changed(root, env, 'binding:c', by!([5, 5])).ast!
-		expect(print(changed(once, env, 'binding:c', by!([7, 7])).ast!)).toBe('{main = [c = (path.circle [7 7] 1)]}')
+		expect(print(changed(once, env, 'binding:c', by!([7, 7])).ast!)).toBe('[c = (path.circle [7 7] 1)]')
 	})
 })
 
@@ -2248,7 +2248,7 @@ describe('where a pen goes next', () => {
 
 describe('what is lined up with where a handle goes by, being dragged', () => {
 	it('refers to that place for it, as much as to a place it is put on', () => {
-		const root = parse('{main = [l = (line.fromPoints [0 0] [100 30])]}') as LetAST
+		const root = parse('[l = (line.fromPoints [0 0] [100 30])]') as LetAST
 		const start = placeOnRow(root, env, 'binding:l', [0, 0])!
 		const snap = nearestSnap(axesThrough([0, 0], [100, 2], start), [100, 2], 5)!
 		expect(snap.at).toEqual([100, 0])
@@ -2262,7 +2262,7 @@ describe('what is lined up with where a handle goes by, being dragged', () => {
 describe('where going across from one place meets going down from another', () => {
 	it('is a place, referring to both, so that a point dragged there stays there as they move', () => {
 		const src = (last: string) =>
-			parse(`{main = [g = (path.polygon [-75.6 119.4] [../points:/0/0 -154.4] [113.3 ../points:/1/1] [../points:/2/0 -320.1] [326 ../points:/3/1] ${last})]}`) as LetAST
+			parse(`[g = (path.polygon [-75.6 119.4] [../points:/0/0 -154.4] [113.3 ../points:/1/1] [../points:/2/0 -320.1] [326 ../points:/3/1] ${last})]`) as LetAST
 		const root = src('[301.5 93.2]')
 		const of = (at: Vec) => ({ at, code: placeOnRow(root, env, 'binding:g', at) })
 		const crossing = axesCrossing(of([-75.6, 119.4]), of([326, -320.1]))
@@ -2275,10 +2275,10 @@ describe('where going across from one place meets going down from another', () =
 
 describe('a point lined up with itself', () => {
 	it('does not refer to itself, which would be a circular reference', () => {
-		const root = parse('{main = [p = (path.polyline [54.5 15.5] [150 15.5] [150 100])]}') as LetAST
+		const root = parse('[p = (path.polyline [54.5 15.5] [150 15.5] [150 100])]') as LetAST
 		const self = placeOnRow(root, env, 'binding:p', [54.5, 15.5])
 		const snap = nearestSnap(axesThrough([54.5, 15.5], [54.5, 60], self), [55, 60], 5)!
-		expect(linked(parse('{main = [p = (path.polyline [54.5 60] [150 15.5] [150 100])]}') as LetAST, env, 'binding:p', 0, snap)).toBeNull()
+		expect(linked(parse('[p = (path.polyline [54.5 60] [150 15.5] [150 100])]') as LetAST, env, 'binding:p', 0, snap)).toBeNull()
 	})
 })
 
@@ -2345,14 +2345,14 @@ describe('lining up with a place', () => {
 })
 
 describe('the handles of a guide', () => {
-	const root = parse('{main = [p = ^point [1 2] l = (line.fromPoints [0 0] [0 10]) f = (rect.new [0 0] [10 10]) c = (path.circle [0 0] 5)]}')
+	const root = parse('[p = ^point [1 2] l = (line.fromPoints [0 0] [0 10]) f = (rect.new [0 0] [10 10]) c = (path.circle [0 0] 5)]')
 	const rowsOf = (rows: readonly string[], isReachable = (_: string) => true) =>
 		withGuideHandles(null, root, env, sceneOf(root, env), rows, isReachable)?.rowOf ?? []
 
 	it('are there with nothing selected, only as what it is itself, and of no other shape', () => {
 		// What a line or a frame is made from is there once it is selected, as it is for any shape.
 		expect(new Set(rowsOf([]))).toEqual(new Set(['binding:p']))
-		const reflected = parse('{main = [r = (vec2.reflect [1 2] (line.vertical [0 0]))]}')
+		const reflected = parse('[r = (vec2.reflect [1 2] (line.vertical [0 0]))]')
 		const held = withGuideHandles(null, reflected, env, sceneOf(reflected, env), [], () => true)!
 		expect(held.grip.handles.map(({ name, place }) => [name, place])).toEqual([['image', 'self']])
 	})
@@ -2383,7 +2383,7 @@ describe('the handles of a guide', () => {
 })
 
 describe('what is between two points', () => {
-	const root = parse('{main = [l = (vec2.lerp a b 0.25) a = ^point [0 0] b = ^point [100 0]]}')
+	const root = parse('[l = (vec2.lerp a b 0.25) a = ^point [0 0] b = ^point [100 0]]')
 	const grip = gripAt(root, env, 'binding:l')!
 
 	it('has a handle where it is, that says how far along', () => {
@@ -2409,7 +2409,7 @@ describe('what is between two points', () => {
 
 describe('a shape with a corner that is the image of another', () => {
 	it('moves as a whole, with the line it is across going along', () => {
-		const root = parse('{main = [k = (path.polygon [0 -100] [-60 0] [0 100] (vec2.reflect ../points:/1 (line.fromPoints [0 -120] [0 120])))]}')
+		const root = parse('[k = (path.polygon [0 -100] [-60 0] [0 100] (vec2.reflect ../points:/1 (line.fromPoints [0 -120] [0 120])))]')
 		const moved = changed(root, env, 'binding:k', gripAt(root, env, 'binding:k')!.move!([10, 5])).ast!
 		expect(print(moved)).toContain('(path.polygon [10 -95] [-50 5] [10 105] (vec2.reflect ../points:/1 (line.fromPoints [10 -115] [10 125])))')
 	})
@@ -2417,7 +2417,7 @@ describe('a shape with a corner that is the image of another', () => {
 
 describe('a path moved by a matrix', () => {
 	it('has the places of what is inside to line up with, where the matrix has them', () => {
-		const root = parse('{main = [t = (style (path.transform (path.rect [0 0] [100 60]) (mat2d.trs [200 100] 90)) {stroke: "red"})]}')
+		const root = parse('[t = (style (path.transform (path.rect [0 0] [100 60]) (mat2d.trs [200 100] 90)) {stroke: "red"})]')
 		const points = snapPointsOf(root, env, sceneOf(root, env)).filter(point => point.to === undefined)
 		const at = (label: string) => points.find(point => point.label === label)!.at.map(n => Math.round(n))
 		expect(at('center')).toEqual([170, 150])
@@ -2428,7 +2428,7 @@ describe('a path moved by a matrix', () => {
 
 describe('a path moved by a matrix that is pinned', () => {
 	const src = (pin: string) =>
-		`{main = [t = (style (path.transform c = (path.circle [100 100] 50) ${pin}(mat2d.trs [60 40] 90)) {stroke: "#a17ec0" width: 9})]}`
+		`[t = (style (path.transform c = (path.circle [100 100] 50) ${pin}(mat2d.trs [60 40] 90)) {stroke: "#a17ec0" width: 9})]`
 
 	it('is moved by the path inside, by as much as comes to that where the matrix has it', () => {
 		const root = parse(src('@'))
@@ -2446,7 +2446,7 @@ describe('a path moved by a matrix that is pinned', () => {
 })
 
 describe('what is offset from a point', () => {
-	const root = parse('{main = [n = (vec2.offset p [10 0]) p = ^point [100 100]]}')
+	const root = parse('[n = (vec2.offset p [10 0]) p = ^point [100 100]]')
 	const grip = gripAt(root, env, 'binding:n')!
 	const [from, to] = grip.handles
 
@@ -2479,7 +2479,7 @@ describe('what is offset from a point', () => {
 	})
 
 	it('says how far, where what it is from is pinned, which stays', () => {
-		const pinned = parse('{main = [p = ^point [100 100] n = (vec2.offset @p [10 0])]}')
+		const pinned = parse('[p = ^point [100 100] n = (vec2.offset @p [10 0])]')
 		const held = gripAt(pinned, env, 'binding:n')!
 		const moved = print(changed(pinned, env, 'binding:n', held.move!([5, 5])).ast!)
 		expect(moved).toContain('p = ^point [100 100]')
@@ -2491,7 +2491,7 @@ describe('what is offset from a point', () => {
 })
 
 describe('what is across a line from a point', () => {
-	const root = parse('{main = [i = (vec2.reflect p (line.fromPoints [50 0] [50 100])) p = ^point [10 20]]}')
+	const root = parse('[i = (vec2.reflect p (line.fromPoints [50 0] [50 100])) p = ^point [10 20]]')
 	const grip = gripAt(root, env, 'binding:i')!
 
 	it('is as far from the line on the other side, straight across', () => {
@@ -2520,10 +2520,10 @@ describe('what is across a line from a point', () => {
 		const end = placeOf(undefined, [50, 0])
 		expect(end.target).toBeNull()
 		expect([...end.code!.parts.values()]).toEqual(['binding:i/arg1/arg0'])
-		const through = parse('{main = [i = (vec2.reflect p (line.fromPoints [50 0] [50 100])) p = ^point [10 20] c = (path.line [200 200] [300 300])]}')
+		const through = parse('[i = (vec2.reflect p (line.fromPoints [50 0] [50 100])) p = ^point [10 20] c = (path.line [200 200] [300 300])]')
 		const put = (snap: SnapPoint) => print(bound(linked(through, env, 'binding:c', 0, snap) as LetAST).find(([name]) => name === 'c')![1])
 		expect(put(placeOf('image', [90, 20]))).toBe('(path.line i [300 300])')
-		expect(put(end)).toBe('(path.line ../i/line:/from: [300 300])')
+		expect(put(end)).toBe('(path.line /i/line:/from: [300 300])')
 	})
 
 	it('comes back to the point it is of, as a place it is asked to be', () => {
@@ -2548,19 +2548,19 @@ describe('what comes to a point', () => {
 	})
 
 	it('is a point to take all of it by, where what makes it has no handle there', () => {
-		const root = parse('{main = [p = (vec2.reflect [10 0] (line.fromPoints [0 -10] [0 10]))]}')
+		const root = parse('[p = (vec2.reflect [10 0] (line.fromPoints [0 -10] [0 10]))]')
 		const handles = gripAt(root, env, 'binding:p')!.handles
 		expect(handles.filter(({ at }) => at !== undefined && Math.hypot(at[0] + 10, at[1]) < 1e-9).map(({ kind }) => kind)).toContain('translate')
 	})
 
 	it('has the handles of what it is cast from, which moving them goes through', () => {
-		const root = parse('{main = [p = ^point (vec2.lerp a [10 0] 0.5) a = ^point [0 0]]}')
+		const root = parse('[p = ^point (vec2.lerp a [10 0] 0.5) a = ^point [0 0]]')
 		const grip = gripAt(root, env, 'binding:p')!
 		expect(grip.handles.map(({ kind }) => kind)).toEqual(['arrow', 'point', 'point'])
 		const moved = changed(root, env, 'binding:p', grip.handles[0]!.to([15, 0], [5, 0])).ast!
 		expect(print(moved)).toContain('p = ^point (vec2.lerp a [10 0] 1.5)')
 		// What is cast from what has no handles of its own is a point, all of it.
-		expect(gripAt(parse('{main = [p = ^point [5 0]]}'), env, 'binding:p')!.handles).toMatchObject([{ kind: 'translate', place: 'self' }])
+		expect(gripAt(parse('[p = ^point [5 0]]'), env, 'binding:p')!.handles).toMatchObject([{ kind: 'translate', place: 'self' }])
 	})
 
 	it.each(['^point [5 0]', '(vec2.offset [0 0] [5 0])'])(
@@ -2575,7 +2575,7 @@ describe('what comes to a point', () => {
 })
 
 describe('a percentage, where it is read', () => {
-	const root = parse('{main = [l = (vec2.lerp [0 0] [10 0] 0.25)]}')
+	const root = parse('[l = (vec2.lerp [0 0] [10 0] 0.25)]')
 
 	it('says what it is shown as, and goes on being what it is', () => {
 		expect(readoutOf(root, env, 'binding:l', [{ route: [2], value: 0.25 }])).toEqual(['Ratio 25%'])
@@ -2588,7 +2588,7 @@ describe('a percentage, where it is read', () => {
 
 describe('what turns a line at an angle', () => {
 	it('turns, and is not an arrow along the line', () => {
-		const root = parse('{main = [l = (line.at [0 0] 30)]}')
+		const root = parse('[l = (line.at [0 0] 30)]')
 		const handle = gripAt(root, env, 'binding:l')!.handles.find(({ kind }) => kind === 'direction')!
 		expect(handle.rotates).toBe(true)
 		expect(print(changed(root, env, 'binding:l', handle.to([0, 100], [0, 0])).ast!)).toContain('(line.at [0 0] 90)')
@@ -2641,23 +2641,23 @@ describe('what there is for colors', () => {
 
 describe('a place pulled from a row onto what is drawn', () => {
 	it('refers to the place it is let go on, and not to itself', () => {
-		const root = parse('{main = [a = (path.circle [0 0] 5) b = (path.circle [30 40] 6)]}')
+		const root = parse('[a = (path.circle [0 0] 5) b = (path.circle [30 40] 6)]')
 		const centerOf = (row: string) =>
 			snapPointsOf(root, env, sceneOf(root, env).filter(shape => shape.row === row)).find(point => point.label === 'center')!
-		expect(print(referredOnto(root, env, 'binding:a/arg0', centerOf('binding:b'))!)).toContain('a = (path.circle ../b/center: 5)')
+		expect(print(referredOnto(root, env, 'binding:a/arg0', centerOf('binding:b'))!)).toContain('a = (path.circle /b/center: 5)')
 		expect(referredOnto(root, env, 'binding:a/arg0', centerOf('binding:a'))).toBeNull()
 	})
 })
 
 describe('what is moved, by what it is put on', () => {
 	const root = parse(
-		'{main = [c1 = (path.circle [(+ (+ /main/c2/center:/0 /main/c2/radius:) ../../radius:) 217.6] 48.3) c2 = (path.circle [99.3 110.4] 48.3)]}'
+		'[c1 = (path.circle [(+ (+ /c2/center:/0 /c2/radius:) ../../radius:) 217.6] 48.3) c2 = (path.circle [99.3 110.4] 48.3)]'
 	)
 	const moved = (row: string, by: Vec) => print(changed(root, env, row, gripAt(root, env, row)!.move!(by)).ast!)
 
 	it('moves that only the ways it goes by it, and changes the shape of neither', () => {
 		expect(moved('binding:c1', [10, 20])).toBe(
-			'{main = [c1 = (path.circle [(+ (+ /main/c2/center:/0 /main/c2/radius:) ../../radius:) 237.6] 48.3) c2 = (path.circle [109.3 110.4] 48.3)]}'
+			'[c1 = (path.circle [(+ (+ /c2/center:/0 /c2/radius:) ../../radius:) 237.6] 48.3) c2 = (path.circle [109.3 110.4] 48.3)]'
 		)
 		expect(moved('binding:c1', [10.37, 20])).toContain('c2 = (path.circle [109.67 110.4] 48.3)')
 	})
@@ -2672,7 +2672,7 @@ describe('what is moved, by what it is put on', () => {
 
 describe('a side pulled, of what is written to be about its middle', () => {
 	const centered =
-		'{main = [r = (path.rect [(- ../../../../a/origin:/0 (/ ../../../size:/0 2)) (- ../../../../a/origin:/1 (/ ../../../size:/1 2))] [173.5 176.9]) a = (axes @[0 0])]}'
+		'[r = (path.rect [(- ../../../../a/origin:/0 (/ ../../../size:/0 2)) (- ../../../../a/origin:/1 (/ ../../../size:/1 2))] [173.5 176.9]) a = (axes @[0 0])]'
 	const pulled = (src: string, symmetric: boolean) => {
 		const root = parse(src)
 		const right = gripAt(root, env, 'binding:r')!.handles.find(({ name }) => name === 'right')!
@@ -2689,7 +2689,7 @@ describe('a side pulled, of what is written to be about its middle', () => {
 	})
 
 	it('changes fewer numbers keeping the other side, where it is written as where it starts', () => {
-		const plain = '{main = [r = (path.rect [0 0] [10 10])]}'
+		const plain = '[r = (path.rect [0 0] [10 10])]'
 		expect(pulled(plain, false).changed).toBeLessThan(pulled(plain, true).changed)
 	})
 

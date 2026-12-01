@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { type AST, buildPrelude, type Env, LetAST, makeType, parse, print, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
+import { pathsTogether } from '@glisp/tweeq'
+import { useMultiSelectStore } from 'tweeq/stores/multiSelect'
+import { canBeCard, cardsOf, iconOfColor, valueTypesIn, withCallOver, withCardAt, withCardNamed, withCardsMoved, withoutCard, withValueAdded , withActionAdded , withEmitterAdded } from './cards'
+import { extractedValueAt } from '@glisp/tweeq/multiRows'
+import { type Program, isProgram } from '@glisp/tweeq/structure'
+import { isEmitter, type AST, buildPrelude, type Env, evaluate, infer, type IO, isIO, LetAST, makeType, parse, print, pushLetFrame, SymAST, type TypeValue, typeFits, unwrapLazy, VecAST } from '@glisp/lang'
+import type { ActionItemOptions, ActionOptions } from 'tweeq/stores/actions'
+
+import { actionCall } from './actionCall'
+import { EMITTERS_TO_ADD, type EmitterSources, exposeTriggers, listening, triggerSaid, triggersOf, watching, withEmitters } from './emitters'
+import { actionAsked, actionIcon, actionIdOf, actionsFrame, actionValues, nameOfAction } from './actionValues'
 import { hasOffer, numbersAt, numbersOfSnap, type Offer, offersOf } from './offers'
 import {
 	AstEditor,
@@ -11,40 +21,51 @@ import {
 } from '@glisp/tweeq'
 import { combined, type Filter, filtersFor, functionsOfProgram, nameMadeBy, wrappedAt } from '@glisp/tweeq/filters'
 import { copiedBySlotCommand, copiedRows, reach, slotCommandAt, withBlanks, withSlotCommand } from '@glisp/tweeq/rowsClipboard'
-import { MAIN, MAIN_ROW, layersOf, renameBindingAt, withLayerAdded, SLOT_COMMANDS, type SlotCommand, slotCommandOfKey } from '@glisp/tweeq/structure'
+import { typeTip } from '@glisp/tweeq/typeTip'
+import { MAIN, PIPE_ICON, MAIN_ROW, layersOf, renameBindingAt, writtenReference, withLayerAdded, SLOT_COMMANDS, type SlotCommand, slotCommandOfKey, titleOf } from '@glisp/tweeq/structure'
 import { useCssVar, useEventListener, useMediaQuery } from '@vueuse/core'
 import type { mat2d } from 'linearly'
 import { App as TqApp } from 'tweeq/App'
 import { Icon } from 'tweeq/Icon'
 import { useAppConfigStore } from 'tweeq/stores/appConfig'
 import { useActionsStore } from 'tweeq/stores/actions'
+import * as Bndr from 'bndr-js'
+import { bindOfEvent, capturingBind, sameBind } from 'tweeq/InputBind'
+import { InputButton } from 'tweeq/InputButton'
+import { useModalStore } from 'tweeq/stores/modal'
 import { useThemeStore } from 'tweeq/stores/theme'
 import { Menu, type MenuItem } from 'tweeq/Menu'
 import { Popover } from 'tweeq/Popover'
 import { InputNumber, scaledBy } from 'tweeq/InputNumber'
 import { TitleBar } from 'tweeq/TitleBar'
 import { useToastStore } from 'tweeq/Toast'
-import { choiceRequests, choices, type RowMark, useHostDelete } from '@glisp/tweeq'
+import { choiceRequests, choices, easeWriter, type RowMark, useHostDelete } from '@glisp/tweeq'
 import { vTooltip } from 'tweeq/Tooltip'
 import { initTweeq } from 'tweeq/useTweeq'
-import { computed, nextTick, provide, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
+import { onScopeDispose, computed, markRaw, nextTick, provide, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 
 import { canListInstalledFonts, FONT_FILES, fontNames, listInstalledFonts, listInstalledFontsIfAllowed, onFontsChange, setFontSource } from './fonts'
 
 import CanvasView from './CanvasView.vue'
+import AiPreferences from './AiPreferences.vue'
+import { isProgramTool } from './brushes'
+import { toolsOfProgram } from './programTools'
+import { useAiKey } from './aiKey'
 import { exportSvg } from './files'
-import { listenForAgent } from './mcpBridge'
+import { type CanvasForAgent, listenForAgent } from './mcpBridge'
 import { sourceOfProgram } from '@glisp/tweeq/programSource'
 import { inspectRows } from '@glisp/tweeq/multiRows'
 import FileTabs from './FileTabs.vue'
+import { isPipeAt, isPipeStepAt, nextStepOf, withPipeAround } from './pipes'
 import { useFileTabs } from './useFileTabs'
 import FloatPanel from './FloatPanel.vue'
 import { iconOfFunction, SHAPE_ICONS } from './functionIcons'
+import { withAliases } from './actionAliases'
 import QuickAdd, { type QuickAddItem } from './QuickAdd.vue'
-import { addablesIn, areGuides, concerning, fillersAt, nodeOf, nodesIn, withAdded, withFilled } from './quickAdd'
+import { addablesIn, areGuides, changesGuides, concerning, fillersAt, nodeOf, nodesGiving, nodesIn, nodesOnWire, nodesTaking, withAdded, withFilled, withNumberTyped } from './quickAdd'
 import { flippedRelation, relationOf } from './relations'
-import { ARTBOARD_ICON, AXES_ICON, type ArtboardValue, isArtboard, iconOfPath, inkOn, isStyled, lineType, pointCloudType, type Path, PathValue, RAY_ICON, rayType, rectType, SHOWN_WHOLE, STRAIGHT_LINE_ICON, withGraphics, isRect, type RectValue, type Vec } from './graphics'
-import NodeGraph from './NodeGraph.vue'
+import { ARTBOARD_ICON, AXES_ICON, type ArtboardValue, easeWritten, fieldOf, isArtboard, iconOfPath, inkOn, isStyled, lineType, pointCloudType, type Path, PathValue, RAY_ICON, rayType, rectType, SHOWN_WHOLE, STRAIGHT_LINE_ICON, withGraphics, isRect, type RectValue, type Vec } from './graphics'
+import NodeGraph, { type WireEnd } from './NodeGraph.vue'
 import {
 	blockAt,
 	connected,
@@ -53,34 +74,58 @@ import {
 	type GraphNode,
 	rowOfNode,
 	withBlockAround,
+	withInputExtracted,
+	withNodeOnWire,
+	type GraphEdge,
+	NODE_WIDTH,
+	HEADER_HEIGHT,
+	ROW_HEIGHT,
+	withValue,
+	blockAround,
 	withBlockAt,
 	withNode,
 	withNodesAt,
+	withNodesPasted,
 	withoutNodes,
-	withResult,
+	BODY,
+	RESULT,
+	RESULT_INPUT,
+	withBodyNamed,
+	withAlias,
+	withAliasOnWire,
+	withNodeInto,
+	withNodeTaking,
+	grown,
 } from './nodeGraph'
-import { keptReferences } from '@glisp/tweeq/keptReferences'
+import { keptReferences, withStepKept } from '@glisp/tweeq/keptReferences'
 import PaintControls from './PaintControls.vue'
 import ToolPanel from './ToolPanel.vue'
 import { alone, type Place } from './panelLayout'
 import { PANEL_DOCK, usePanelLayout } from './usePanelLayout'
 import { withPaintCopied, withPaintReferred, withPaintsSwapped } from './paintArguments'
 import { switchPaintFront } from './paintFront'
-import { loadedSource, PAINT_ROW, paintOfAttributes, shapeAttributesOf, sourceOfAttributes, withAttribute, withPaintAdded, withPaintTaken } from './toolAttributes'
+import { loadedSource, PAINT_ROW, paintOfAttributes, shapeAttributesOf, sourceOfAttributes, textStyleOf, withAttribute, withPaintAdded, withPaintTaken } from './toolAttributes'
 import { checkWork, onWorkDone } from './heavy'
 import { startHeavyWork } from './heavyRunner'
 import IsolationBar from './IsolationBar.vue'
+import Preferences, { type Appearance } from './Preferences.vue'
+import { toastOf } from './toastAction'
+import { RULER_THICKNESS } from './rulers'
 import RowName from './RowName.vue'
 import {
 	pickedRows,
 	type Arrange,
 	arranged,
+	pasteStep,
+	withRowsMoved,
 	type Area,
 	crumbsOf,
 	boundsOfRows,
 	exportedRows,
 	generalizedRows,
+	partiallyAppliedAt,
 	freeName,
+	namesIn,
 	grouped,
 	nameOfRow,
 	rowCalled,
@@ -92,17 +137,23 @@ import {
 	withAxesToggled,
 	withGraphPaperToggled,
 } from './rows'
-import { solidOf, canIsolate, isDrawnAt, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withoutUnfitStyle, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded, nearestCallOf, isArtboardRow } from './scene'
+import { solidOf, canIsolate, isDrawnAt, hasRow, diveAt, drawsAt, axesCall, graphPaperCall, isOfCanvasAt, isWithin, paintAt, paintedRow, pathOfRow, rowsPaintedBy, rowsToTake, valueOfRow, withPaintOfRows, withoutUnfitStyle, withLayersFromOrder, writtenAsNow, isOutlined, sceneOf, referredOnto, type SnapPoint, withTextExpanded, nearestCallOf, isArtboardRow, elementsHeldIn } from './scene'
 import { boardOf, withLayerOnto } from './artboards'
 import {
 	actionTypesOver,
+	argumentType,
 	blocklessType,
+	pipelessType,
 	blockType,
 	copyableType,
 	exportableType,
 	ungroupableType,
+	cardableType,
+	cardType,
 	drawingType,
 	numberType,
+	textType,
+	toastIconType,
 	pathType,
 	rowType,
 	type Selected,
@@ -120,8 +171,11 @@ initTweeq('app.glisp.canvas', { accentColor: '#1473e6' })
 
 const theme = useThemeStore()
 const prefersDark = useMediaQuery('(prefers-color-scheme: dark)')
+/** Light or dark: as the system is, unless the preferences say one of them. */
+const appearance = useAppConfigStore().ref<Appearance>('glisp.canvas.appearance', 'system')
 watchEffect(() => {
-	theme.colorMode = prefersDark.value ? 'dark' : 'light'
+	const dark = appearance.value === 'system' ? prefersDark.value : appearance.value === 'dark'
+	theme.colorMode = dark ? 'dark' : 'light'
 })
 
 const EXAMPLE = `{
@@ -187,7 +241,7 @@ function fromBefore(source: string): string {
 
 const readsBack = (source: string): boolean => {
 	try {
-		return parse(source).kind === 'let'
+		return isProgram(parse(source))
 	} catch {
 		return false
 	}
@@ -203,7 +257,43 @@ function stored(): string | null {
 	}
 }
 
-const document = useGlispDocument(stored() ?? EXAMPLE, { env: withGraphics })
+/** Each env a program is read in has the actions in it, which are said once they are all there. */
+const actionFrames: ReturnType<typeof actionsFrame>[] = []
+// What fires something to do is a row of it, wherever it is inspected.
+exposeTriggers()
+
+/** Where the things that happen come from here: the keyboard, and the clock. Only once one is listened to. */
+let keyboard: ReturnType<typeof Bndr.keyboard> | undefined
+const emitterSources: EmitterSources = {
+	press(bind, next) {
+		// What is pressed while a bind is being captured is for that, and fires nothing.
+		const heard = (): void => {
+			if (!capturingBind.value) next()
+		}
+		const button = bind.startsWith('gamepad:') ? bind.slice('gamepad:'.length) : null
+		const pressed =
+			button !== null
+				? Bndr.gamepad().button(/^\d+$/.test(button) ? Number(button) : (button as Bndr.ButtonName)).down()
+				: (keyboard ??= Bndr.keyboard()).hotkey(bind, { capture: true, preventDefault: true })
+		pressed.on(heard)
+		return () => pressed.off(heard)
+	},
+	interval(ms, next) {
+		const timer = window.setInterval(next, ms)
+		return () => window.clearInterval(timer)
+	},
+	timeout(ms, next) {
+		const timer = window.setTimeout(next, ms)
+		return () => window.clearTimeout(timer)
+	},
+	now: () => performance.now(),
+}
+const withActions = (parent: Env): Env => {
+	const frame = actionsFrame(withEmitters(withGraphics(parent), emitterSources))
+	actionFrames.push(frame)
+	return frame.env
+}
+const document = useGlispDocument(stored() ?? EXAMPLE, { env: withActions })
 
 const toasts = useToastStore()
 /** What says that what referred to something deleted is now a value, while it does. */
@@ -228,7 +318,7 @@ function sayKept(rows: readonly string[], before: AST): void {
 				perform: () => {
 					// Not more of whatever was done last, which undoing it would take away with it.
 					document.release()
-					if (before.kind === 'let') document.setRoot(before)
+					if (isProgram(before)) document.setRoot(before)
 				},
 			},
 		],
@@ -276,7 +366,7 @@ const TOOLS = [
 	{ name: 'dubins', label: 'Dubins Path', icon: 'ph:path' },
 	{ name: 'belt', label: 'Belt', icon: SHAPE_ICONS.belt },
 ] as const
-const tool = ref<(typeof TOOLS)[number]['name']>('select')
+const tool = ref<(typeof TOOLS)[number]['name'] | `program:${string}`>('select')
 
 /** What is on the bar at first: what is taken up most often each in a place of its own, and the rest of what is drawn in one folder. */
 const FIRST_TOOLS: FirstTools = {
@@ -298,7 +388,22 @@ const FIRST_TOOLS: FirstTools = {
 	stowed: [],
 }
 const toolsKept = useAppConfigStore().ref<unknown>('glisp.canvas.tools', null)
-const toolArrangement = computed(() => arrangedTools(toolsKept.value, FIRST_TOOLS))
+/** What is on the bar with the tools that is turned on and off, by the names it is arranged by. */
+const TOGGLE_NAMES = ['dimensions', 'snapping', 'referring'] as const
+/** The line between the tools and those, at first. */
+const FIRST_DIVIDER = 'divider:1'
+/** The tools the program has of its own, as functions it says are tools: on the bar with the rest, after them at first. */
+const programTools = computed(() => {
+	const root = document.root.value
+	return isProgram(root) ? toolsOfProgram(root, document.env.value) : []
+})
+const toolArrangement = computed(() =>
+	arrangedTools(toolsKept.value, { ...FIRST_TOOLS, shown: [...FIRST_TOOLS.shown, ...programTools.value.map(({ name }) => name), FIRST_DIVIDER, ...TOGGLE_NAMES] })
+)
+// A tool of the program's that it no longer has is put down, for the one that points at what is there.
+watch(programTools, tools => {
+	if (isProgramTool(tool.value) && !tools.some(({ name }) => name === tool.value)) tool.value = 'select'
+})
 /** The tool, if it is one that draws: the others point at what is there. */
 const drawing = computed(() =>
 	tool.value === 'select' || tool.value === 'points' || tool.value === 'eyedropper' ? null : tool.value
@@ -318,6 +423,8 @@ setFontSource(async name => {
 })
 // What a font can be is picked from a list, which grows once those installed here are listed.
 choices.set('fonts', fontNames())
+// An ease made by an editor is written as the canvas has it: `ease.bias`, `ease.hold` and the like.
+easeWriter.write = ease => easeWritten(ease as (u: number) => number)
 void listInstalledFontsIfAllowed()
 // The browser only asks whether it may tell of them in answer to something done, which taking the field is.
 choiceRequests.set('fonts', () => void listInstalledFonts())
@@ -327,7 +434,8 @@ function workOutAgain(): void {
 		// The same program as another root, since what a canvas keeps of a root, it keeps by the
 		// root being the one it was. Not an edit: nothing to undo.
 		const root = each.root.value
-		each.adjust(Object.assign(new LetAST(root.bindings, root.body), { trivia: root.trivia, source: root.source }))
+		const same = root.kind === 'vec' ? new VecAST(root.elements) : new LetAST(root.bindings, root.body)
+		each.adjust(Object.assign(same, { trivia: root.trivia, source: root.source }))
 	}
 }
 onFontsChange(() => {
@@ -342,6 +450,7 @@ watch(toolDocument.root, root => (toolSource.value = sourceOfAttributes(root)))
 const toolAttributes = computed(() => ({
 	paint: paintOfAttributes(toolDocument.root.value, toolDocument.env.value),
 	shape: shapeAttributesOf(toolDocument.root.value, toolDocument.env.value),
+	textStyle: textStyleOf(toolDocument.root.value, toolDocument.env.value),
 }))
 const toolPanelOpen = useAppConfigStore().ref('glisp.canvas.tool.open', true)
 const PROJECT_PANEL = 'glisp.canvas.project'
@@ -377,7 +486,9 @@ const panels = usePanelLayout($stage, 'glisp.canvas.panels', [
 })
 provide(PANEL_DOCK, panels)
 const panelJoining = panels.joining
-const toolInHand = computed(() => TOOLS.find(({ name }) => name === tool.value)!)
+const toolInHand = computed(
+	() => TOOLS.find(({ name }) => name === tool.value) ?? programTools.value.find(({ name }) => name === tool.value) ?? TOOLS[0]
+)
 
 /** A drag says its numbers exactly, and they can be typed once it is let go of. */
 const dimensionsOn = useAppConfigStore().ref('glisp.canvas.dimensions', false)
@@ -387,6 +498,8 @@ const rulersOn = useAppConfigStore().ref('glisp.canvas.rulers', true)
 const titleBarHeight = useCssVar('--titlebar-area-height', $stage)
 /** Where they go on the canvas, which goes on up under the title bar. */
 const rulers = computed(() => (rulersOn.value ? { left: 0, top: parseFloat(titleBarHeight.value ?? '') || 0 } : null))
+/** Where the way back out of what is isolated goes: under the ruler along the top, if there is one. */
+const isolationBarTop = computed(() => (rulers.value ? rulers.value.top + RULER_THICKNESS : 0) + 8)
 
 /** A drag or a drawing goes to what it comes near. */
 const snappingOn = useAppConfigStore().ref('glisp.canvas.snapping', true)
@@ -395,19 +508,34 @@ const snappingBeyond = useAppConfigStore().ref('glisp.canvas.snappingBeyond', fa
 /** Whether what is snapped to is referred to, as an expression, rather than only its numbers written. */
 const referringOn = useAppConfigStore().ref('glisp.canvas.referring', true)
 
+/** What is turned on and off from the bar the tools are on, each with the action that does the same by a key. */
+const TOGGLES = [
+	{ name: 'dimensions', label: 'Dimensions', icon: 'ph:ruler', action: 'view_dimensions', on: dimensionsOn },
+	{ name: 'snapping', label: 'Snapping', icon: 'ph:magnet', action: 'view_snapping', on: snappingOn },
+	{ name: 'referring', label: 'References', icon: 'ph:link-simple', action: 'view_referring', on: referringOn },
+] as const
+
 /** What is laid over the canvas to see by, as the program says. */
 const toggleAxes = (): void => {
 	const root = document.root.value
-	if (root instanceof LetAST) setProgram(withAxesToggled(root, document.env.value))
+	if (isProgram(root)) setProgram(withAxesToggled(root, document.env.value))
 }
 const toggleGraphPaper = (kind: 'dots' | 'lines'): void => {
 	const root = document.root.value
-	if (root instanceof LetAST) setProgram(withGraphPaperToggled(root, document.env.value, kind))
+	if (isProgram(root)) setProgram(withGraphPaperToggled(root, document.env.value, kind))
 }
 
 const toolKeys = new Set<string>(TOOLS.flatMap(tool => ('key' in tool ? [tool.key] : [])))
 
 /** In a drawing app these are tools, before what they mean to a row in the tree. */
+/** The keys that the program says fire something, which are its own wherever else they would go. */
+const takenBinds = shallowRef<ReadonlySet<string>>(new Set())
+/** A key that the app around the list has for something else: a tool's, or one the program takes. */
+const isHostKey = (event: KeyboardEvent): boolean => isToolKey(event) || takenBinds.value.has(bindOfEvent(event))
+
+/** What a block is also called, as it is found by in quick add: what it is written as in code, and what it makes. */
+const BLOCK_ALIASES = ['let', 'scope']
+
 const isToolKey = (event: KeyboardEvent): boolean =>
 	!event.metaKey &&
 	!event.ctrlKey &&
@@ -416,13 +544,22 @@ const isToolKey = (event: KeyboardEvent): boolean =>
 	toolKeys.has(event.key.toLowerCase())
 
 /** The tools as the bar shows them, saying the keys that their actions have. */
-const toolsOnBar = computed(() =>
-	TOOLS.map(({ name, label, icon }) => ({
+const toolsOnBar = computed(() => [
+	...TOOLS.map(({ name, label, icon }) => ({
 		name,
 		icon,
 		tooltip: { content: label, shortcut: actions.shortcutOf(`tool_${name}`) },
-	}))
-)
+	})),
+	// What the program has of its own, said by it to be tools.
+	...programTools.value.map(({ name, label, icon }) => ({ name, icon, tooltip: { content: label } })),
+	// What is turned on and off is on the bar among the tools, to be put where they are and with them.
+	...TOGGLES.map(({ name, label, icon, action, on }) => ({
+		name,
+		icon,
+		tooltip: { content: label, shortcut: actions.shortcutOf(action) },
+		on: on.value,
+	})),
+])
 
 /** The project floats over the canvas, or is out of the way as a tab, across reloads. */
 const projectOpen = useAppConfigStore().ref('glisp.canvas.project.open', true)
@@ -445,11 +582,11 @@ const nodesOpen = useAppConfigStore().ref('glisp.canvas.nodes.open', true)
 const NODES_WIDTH = 560
 const NODES_HEIGHT = 380
 
-const programOf = (root: { kind: string }): LetAST | null =>
-	root instanceof LetAST ? root : null
+const programOf = (root: AST): Program | null =>
+	isProgram(root) ? root : null
 
 /** What is in a file as a program, and whether saving could go back to it. */
-function readFile(text: string): { readonly root: LetAST; readonly whole: boolean } | null {
+function readFile(text: string): { readonly root: Program; readonly whole: boolean } | null {
 	try {
 		const reading = programInFile(text)
 		const root = reading && programOf(parse(fromBefore(reading.source)))
@@ -459,8 +596,8 @@ function readFile(text: string): { readonly root: LetAST; readonly whole: boolea
 	}
 }
 
-const blankProgram = (): LetAST =>
-	withLayerAdded(withLayerAdded(new LetAST([[MAIN, new VecAST([])]], null), 'graphPaper1', graphPaperCall('dots')) as LetAST, 'axes1', axesCall(), 0) as LetAST
+const blankProgram = (): Program =>
+	withLayerAdded(withLayerAdded(new VecAST([]) as Program, 'graphPaper1', graphPaperCall('dots')), 'axes1', axesCall(), 0)
 
 const files = useFileTabs({
 	document,
@@ -475,7 +612,8 @@ const files = useFileTabs({
 	// A file is seen all of, the first time, and it has nothing selected in it either way.
 	onSwitched(firstTime) {
 		selectOnCanvas([])
-		if (firstTime) fit()
+		// At once: the view of the file before it is nothing to go over from.
+		if (firstTime) fit(undefined, false)
 	},
 })
 
@@ -566,7 +704,7 @@ function flipRelation(): void {
 	setProgram(next, [selectedRow!])
 }
 
-function setProgram(next: LetAST | null, rows?: readonly string[]): void {
+function setProgram(next: Program | null, rows?: readonly string[]): void {
 	if (next === null) return
 	document.setRoot(next)
 	if (rows) selectOnCanvas(rows)
@@ -596,13 +734,23 @@ function group(): void {
 function generalize(): void {
 	const root = programOf(document.root.value)
 	const result = root && generalizedRows(root, document.env.value, selected.value)
+	if (!result) return
+	setProgram(result.ast, selected.value)
+	// It is called something made up, which is the first thing to change about it.
+	void nextTick(() => $editor.value?.reveal(`binding:${result.name}`, true))
+}
+
+/** The call that `paths` are arguments of becomes a call to a function of them, bound beside it. */
+function partiallyApply(paths: readonly string[]): void {
+	const root = programOf(document.root.value)
+	const result = root && partiallyAppliedAt(root, document.env.value, paths)
 	if (result) setProgram(result.ast, selected.value)
 }
 
 /** The text selected becomes the outlines of its letters, to be worked on as any path is. */
 function expandText(): void {
 	const next = withTextExpanded(document.root.value, document.env.value, selected.value)
-	if (next?.kind === 'let') setProgram(next, selected.value)
+	if (isProgram(next)) setProgram(next, selected.value)
 }
 
 function ungroup(): void {
@@ -620,9 +768,13 @@ function freeArea(): Area {
 	return [left! + FIT_MARGIN, top! + FIT_MARGIN, width - right! - FIT_MARGIN, height - bottom! - FIT_MARGIN]
 }
 
-function fit(rows?: readonly string[]): void {
+/** See all of these rows, or of everything: going over to it, or at once where there is nothing to have come from. */
+function fit(rows?: readonly string[], glide = true): void {
 	const box = boundsOfRows(document.root.value, document.env.value, rows)
-	if (box) $canvas.value?.glideTo(viewToFit(box, freeArea()) as unknown as mat2d)
+	if (!box) return
+	const next = viewToFit(box, freeArea()) as unknown as mat2d
+	if (glide) $canvas.value?.glideTo(next)
+	else $canvas.value?.jumpTo(next)
 }
 
 const ZOOM_STEP = 1.5
@@ -638,22 +790,108 @@ function showCode(): void {
 }
 
 const selected = ref<readonly string[]>([])
-// From the dev server, an agent can read and edit what is open, through its MCP server: each edit one step to undo.
-if (import.meta.env.DEV) {
-	listenForAgent(
-		{
-			document,
-			selected: () => selected.value,
-			chosen: () => chosenParts.value,
-			edit: (next, rows) => {
-				document.hold()
-				setProgram(next, rows)
-				document.release()
-			},
-			paint: () => toolAttributes.value.paint,
+
+/**
+ * What rows are on a clipboard: an SVG, as an image for what takes one, as a slide does, and as
+ * its text beside that, for what reads it as code, and for it to be pasted back here.
+ */
+function copiedAsSvg(rows: readonly string[]): Record<string, string> | null {
+	const svg = svgOfRows(document.root.value, document.env.value, rows)
+	return svg === null ? null : { 'text/plain': svg, 'image/svg+xml': svg }
+}
+/** The canvas as an agent has it, to read and edit what is open: each edit one step to undo. */
+const canvasForAgent: CanvasForAgent = {
+	document,
+	selected: () => selected.value,
+	chosen: () => chosenParts.value,
+	edit: (next, rows) => {
+		document.hold()
+		setProgram(next, rows)
+		document.release()
+	},
+	paint: () => toolAttributes.value.paint,
+	select: rows => {
+		const root = document.root.value
+		selected.value = rows.filter(row => hasRow(root, document.env.value, row))
+	},
+	actions: {
+		// What is done from the menus, leaving out what only an agent outside or the AI itself asks for.
+		list: () =>
+			Object.values(actions.allActions)
+				.filter(({ id }) => id !== 'ai_ask')
+				.map(({ id, label, params }) => ({ id, label, params: (params ?? []).map(({ name, many, optional }) => ({ name, ...(many ? { many } : {}), ...(optional ? { optional } : {}) })) })),
+		run: (id, args) => {
+			const item = actions.allActions[id]
+			if (item === undefined || id === 'ai_ask') throw new Error(`There is no action called ${id}`)
+			const params = item.params ?? []
+			if (args.length === 0 || params.length === 0) {
+				// With nothing given, it is done to what is selected, as from a menu; what it still lacks is said rather than asked.
+				const done = actions.run(item)
+				return void done
+			}
+			const rowAt = (path: unknown): Selected => {
+				const row = typeof path === 'string' ? selectedRow(path) : null
+				if (row === null) throw new Error(`${String(path)} is not a row of this sketch`)
+				return row
+			}
+			const given = params.map(({ many, type }, i) => {
+				const arg = args[i]
+				if (arg === undefined || arg === null) return undefined
+				if (type === numberType || type === textType || type === toastIconType) return arg
+				return many ? (Array.isArray(arg) ? arg : [arg]).map(rowAt) : rowAt(arg)
+			})
+			item.perform(...given)
 		},
-		import.meta.env.BASE_URL
-	)
+	},
+}
+// From the dev server, an agent outside has it through the MCP server there.
+if (import.meta.env.DEV) listenForAgent(canvasForAgent, import.meta.env.BASE_URL)
+
+/** The user's own key for the Claude API, kept in this browser, which asking Claude from here goes by. */
+const aiKey = useAiKey()
+/** Stops what Claude is doing now, if it is doing anything. */
+let stopAi: (() => void) | null = null
+
+/** Asks Claude to do something with what is open, or what is selected of it, and says what came of it. */
+async function askClaude(prompt: string): Promise<void> {
+	const asked = prompt.trim()
+	if (asked === '') return
+	if (aiKey.value === '') {
+		toasts.show({
+			icon: 'mdi:key-outline',
+			tone: 'warning',
+			message: 'Asking Claude needs an API key of your own.',
+			actions: [{ label: 'Preferences', perform: () => void actions.perform('preferences') }],
+		})
+		return
+	}
+	stopAi?.()
+	const stopping = new AbortController()
+	stopAi = () => stopping.abort()
+	const working = toasts.show({
+		icon: 'mdi:creation-outline',
+		message: 'Claude is working on it…',
+		duration: 0,
+		actions: [{ label: 'Stop', perform: () => stopping.abort() }],
+	})
+	try {
+		const { askAi } = await import('./ai')
+		const { text, refused } = await askAi({ apiKey: aiKey.value, prompt: asked, canvas: canvasForAgent, signal: stopping.signal })
+		toasts.dismiss(working)
+		toasts.show({
+			icon: refused ? 'mdi:alert-circle-outline' : 'mdi:creation-outline',
+			...(refused ? { tone: 'warning' as const } : {}),
+			message: text === '' ? (refused ? 'Claude declined to do that.' : 'Done.') : text,
+			markdown: true,
+			duration: 0,
+		})
+	} catch (error) {
+		toasts.dismiss(working)
+		const { problemOf } = await import('./ai')
+		toasts.show({ icon: 'mdi:alert-circle-outline', tone: 'error', message: problemOf(error), duration: 0 })
+	} finally {
+		stopAi = null
+	}
 }
 /** The row that a handle was clicked on, whose part that is what is selected. */
 const keptRow = ref<string | null>(null)
@@ -719,7 +957,7 @@ function putOnto(board: string | null, of: readonly string[] = selected.value, s
 		if (put !== null) next = put.ast
 		rows.unshift(put?.row ?? row)
 	}
-	if (next !== document.root.value && next instanceof LetAST) document.setRoot(next)
+	if (next !== document.root.value && isProgram(next)) document.setRoot(next)
 	selectOnCanvas(rows)
 }
 
@@ -731,6 +969,37 @@ function putOnto(board: string | null, of: readonly string[] = selected.value, s
 function takePasted(rows: readonly string[]): void {
 	if (activeBoard.value === null) selectOnCanvas(rows)
 	else putOnto(activeBoard.value, rows, false)
+	if (pastingInPlace) return
+	// Off of where it was copied from, so that it is not right over that, and each time by as much again.
+	const root = programOf(document.root.value)
+	if (root === null) return
+	pastedTimes++
+	const by = Math.round(pasteStep($canvas.value?.scaleSeen() ?? 1) * pastedTimes * 1e6) / 1e6
+	// What is put on the canvas, as a number or a color is, is where it says it is, and goes from there.
+	const cards = withCardsMoved(root, document.env.value, selected.value, [by, by])
+	if (!isProgram(cards.ast)) return
+	const drawn = selected.value.filter(row => !cards.moved.includes(row))
+	setProgram(withRowsMoved(cards.ast, document.env.value, drawn, [by, by]))
+}
+/** What is pasted now stays where its numbers say, as it does in front or in back, or as a duplicate. */
+let pastingInPlace = false
+function inPlace(paste: () => void): void {
+	pastingInPlace = true
+	try {
+		paste()
+	} finally {
+		pastingInPlace = false
+	}
+}
+/** How many times over what is on the clipboard has been pasted, each further off than the last. */
+let pastedTimes = 0
+for (const taken of ['copy', 'cut', 'blur'] as const) {
+	useEventListener(window, taken, () => (pastedTimes = 0), { capture: true })
+}
+/** In front of what is selected, or behind it, where it was copied from. */
+async function pasteBeside(where: 'front' | 'back'): Promise<void> {
+	const written = await navigator.clipboard.readText()
+	inPlace(() => $editor.value?.pasteBeside(written, where))
 }
 /**
  * The shape that a part of it picked in the inspector is in, which the inspector stays about,
@@ -805,16 +1074,21 @@ watchEffect(
 
 const $code = useTemplateRef<{ format(): void }>('$code')
 const $editor = useTemplateRef<{
-	reveal(path: string): void
+	reveal(path: string, rename?: boolean): void
 	deselect(): void
 	copy(): void
 	cut(): void
 	remove(): void
 	paste(written: string): void
+	pasteBeside(written: string, where: 'front' | 'back'): void
 	duplicate(text: string): void
 }>('$editor')
+const $nodes = useTemplateRef<{ fit(animated?: boolean): void }>('$nodes')
 const $canvas = useTemplateRef<{
 	isAt(clientX: number, clientY: number): boolean
+	middleSeen(): Vec
+	scaleSeen(): number
+	whipCard(row: string, event: PointerEvent): void
 	placeAt(clientX: number, clientY: number): Vec
 	glideTo(next: mat2d): void
 	zoomBy(factor: number): void
@@ -943,13 +1217,16 @@ const renamed = (row: string, name: string) =>
 
 function renameRow(row: string, name: string): void {
 	const next = renamed(row, name)
-	if (!(next instanceof LetAST)) return
+	if (!(isProgram(next))) return
 	// What is gone into is there under its new name, whatever else there is to say of it.
 	isolation.value = isolation.value.map(through =>
 		isWithin(through, row) ? `${rowCalled(row, name)}${through.slice(row.length)}` : through
 	)
 	const board = activeBoard.value
 	if (board !== null && isWithin(board, row)) activeBoard.value = `${rowCalled(row, name)}${board.slice(row.length)}`
+	// The block whose nodes are showing, if it is this or in it, goes on showing.
+	const shown = graphPath.value
+	if (shown !== null && isWithin(shown, row)) graphPath.value = `${rowCalled(row, name)}${shown.slice(row.length)}`
 	document.setRoot(next)
 	if (about.value.includes(row)) {
 		const called = rowCalled(row, name)
@@ -976,14 +1253,59 @@ const graphPath = ref<string | null>(null)
 const graphBlock = computed(() =>
 	graphPath.value === null ? null : blockAt(document.root.value, document.env.value, graphPath.value)
 )
-const graph = computed(() => (graphBlock.value === null ? null : graphOf(graphBlock.value.block, graphBlock.value.env)))
+const graph = computed(() => (graphBlock.value === null ? null : graphOf(graphBlock.value.block, graphBlock.value.env, graphBlock.value.expected)))
 /** The nodes whose rows are selected. */
 const graphSelected = computed(() => {
 	const [path, nodes] = [graphPath.value, graph.value?.nodes ?? []]
 	return path === null ? [] : nodes.map(({ key }) => key).filter(key => selected.value.includes(rowOfNode(path, key)))
 })
 const graphName = computed(() => (graphPath.value === null ? null : nameOfRow(graphPath.value)))
-const iconOfNode = (node: GraphNode): string | null => (node.fn === null ? null : iconOfFunction(node.fn))
+/** What a value is shown by in a list of rows: a path by its shape, and a color by a disc of it. */
+const iconOfValue = (value: unknown): string | null => actionIcon(value) ?? iconOfPath(value) ?? iconOfColor(value)
+const iconOfNode = (node: GraphNode): string | null =>
+	node.field?.kind === 'color' ? iconOfColor(node.field.value) : node.fn === null ? null : iconOfFunction(node.fn)
+
+// The node editor goes with what is selected: the block that it is, past the style it is only
+// given, or that it is in. With none, or with more than one, it stays on what it was showing.
+watch(selected, rows => {
+	const [root, env] = [document.root.value, document.env.value]
+	// A node of what is showing is selected there, and is not gone into for being a block itself.
+	const shown = graphPath.value
+	if (shown !== null && rows.every(row => row.slice(0, Math.max(0, row.lastIndexOf('/'))) === shown)) return
+	const blocks = new Set(rows.flatMap(row => blockAround(root, env, paintedRow(root, env, row)) ?? []))
+	const [only] = blocks
+	if (blocks.size === 1 && only !== graphPath.value) graphPath.value = only!
+})
+
+/** The node at `key` is called `name`: what a block ends with that has no name comes to have one. */
+function renameNode(key: string, name: string): void {
+	const path = graphPath.value
+	if (path === null) return
+	if (key !== BODY) return renameRow(rowOfNode(path, key), name)
+	// A name that can be written, and that nothing has: one that is taken would catch what refers to the other.
+	if (parseName(name) === null || namesIn(document.root.value).has(name)) return
+	editGraph(block => withBodyNamed(block, name), [rowOfNode(path, `binding:${name}`)])
+}
+/** `name`, if it is written as a name is and as nothing else. */
+const parseName = (name: string): string | null => {
+	try {
+		const read = parse(name)
+		return read.kind === 'sym' && read.name === name ? name : null
+	} catch {
+		return null
+	}
+}
+
+/** The nodes at `keys` are what is selected, each as the row it is, for the inspector and the canvas to be about. */
+function selectNodes(keys: readonly string[]): void {
+	const [path, root, env] = [graphPath.value, document.root.value, document.env.value]
+	if (path === null) return
+	// The inspector is about the node itself, and not about a shape it was kept on that the node is in.
+	keptRow.value = heldInInspector.value = null
+	// Not shown in the list of rows as well: that has no row for what a block comes to, and would
+	// select the block it is in instead, which is to select nothing of this.
+	selected.value = keys.map(key => rowOfNode(path, key)).filter(row => hasRow(root, env, row))
+}
 
 function openNodes(path: string): void {
 	graphPath.value = path
@@ -996,7 +1318,7 @@ function editGraph(edit: (block: LetAST, env: Env) => LetAST | null, rows?: read
 	if (path === null || found === null) return
 	const block = edit(found.block, found.env)
 	const next = block === null ? null : withBlockAt(document.root.value, document.env.value, path, block)
-	if (next instanceof LetAST) setProgram(next, rows)
+	if (isProgram(next)) setProgram(next, rows)
 }
 
 function wireNodes(
@@ -1005,50 +1327,227 @@ function wireNodes(
 	was: { key: string; input: string | null } | null
 ): void {
 	editGraph((block, env) => {
-		const free = was === null ? block : disconnected(block, env, was.key, was.input)
+		// What the block ended with that had no name is called something, to stay when the end is wired anew.
+		const called = freeName(document.root.value, 'value')
+		const free = was === null ? block : disconnected(block, env, was.key, was.input, graphBlock.value?.expected ?? null, called)
 		if (free === null || to === null) return free
-		return connected(free, env, from, to.key, to.input)
+		return connected(free, env, from, to.key, to.input, called)
 	})
 }
+
+/** The rows of the nodes at `keys` that there can be another of, which are those that have names. */
+const copyableNodes = (keys: readonly string[]): string[] => keys.filter(key => key.startsWith('binding:'))
+
+/** What is on a clipboard for the nodes at `keys`: what each is bound as, a line to each. */
+function copiedNodes(keys: readonly string[]): string {
+	const path = graphPath.value
+	if (path === null) return ''
+	return copiedRows(document.root.value, document.env.value, copyableNodes(keys).map(key => rowOfNode(path, key)))
+}
+
+/** What `text` binds, as more nodes of the block that is shown, which are then what is selected. */
+function pasteNodes(text: string, place: (was: Vec | null, index: number) => Vec | null): boolean {
+	let keys: readonly string[] = []
+	const after = copyableNodes(graphSelected.value).at(-1) ?? null
+	editGraph((block, env) => {
+		const pasted = withNodesPasted(block, env, text, after, place)
+		keys = pasted?.keys ?? []
+		return pasted?.block ?? null
+	})
+	if (keys.length > 0) selectNodes(keys)
+	return keys.length > 0
+}
+
+/** Copies of the nodes of `places`, each where it says, with the nodes left where they were. */
+function copyNodesTo(places: ReadonlyMap<string, Vec>): void {
+	const keys = copyableNodes([...places.keys()])
+	const text = copiedNodes(keys)
+	if (text !== '' && text.split('\n').length === keys.length) pasteNodes(text, (_, i) => places.get(keys[i]!) ?? null)
+}
+
+// A copy or a paste made in the graph is of its nodes: before the rows of the program have their
+// say, which would paste them as rows, each right on top of what it is a copy of.
+const inGraph = (event: Event): boolean => {
+	const target = event.target as Element | null
+	return target?.closest?.('.NodeGraph') != null && target.closest('input, textarea, [contenteditable]') === null
+}
+for (const taking of ['copy', 'cut'] as const) {
+	useEventListener(
+		window,
+		taking,
+		(event: ClipboardEvent) => {
+			if (!inGraph(event)) return
+			const text = copiedNodes(graphSelected.value)
+			if (text === '') return
+			event.preventDefault()
+			event.stopImmediatePropagation()
+			event.clipboardData?.setData('text/plain', text)
+			pastedTimes = 0
+			if (taking === 'cut') removeNodes(copyableNodes(graphSelected.value))
+		},
+		{ capture: true }
+	)
+}
+useEventListener(
+	window,
+	'paste',
+	(event: ClipboardEvent) => {
+		if (!inGraph(event)) return
+		// Off of where each was copied from, and each time by as much again: where it says nothing
+		// of where it is, it goes where what it is wired to has it.
+		const by = NODE_PASTE_STEP * (pastedTimes + 1)
+		if (!pasteNodes(event.clipboardData?.getData('text') ?? '', was => (was === null ? null : [was[0] + by, was[1] + by]))) return
+		pastedTimes++
+		event.preventDefault()
+		event.stopImmediatePropagation()
+	},
+	{ capture: true }
+)
+/** How far off a node that is pasted goes, each way, in the graph. */
+const NODE_PASTE_STEP = 24
 
 /** Without the nodes, and with what referred to them now what they came to. */
 function removeNodes(keys: readonly string[]): void {
 	const [path, found, root] = [graphPath.value, graphBlock.value, document.root.value]
 	if (path === null || found === null) return
-	const without = withBlockAt(root, document.env.value, path, withoutNodes(found.block, found.env, keys))
+	const without = withBlockAt(root, document.env.value, path, withoutNodes(found.block, found.env, keys, found.expected))
 	if (without === null) return
 	const { ast } = keptReferences(root, without, document.env.value)
-	if (ast instanceof LetAST) setProgram(ast, [])
+	if (isProgram(ast)) setProgram(ast, [])
 }
 
 /** Where a node is being added, in the graph and on screen. */
-const graphAdd = ref<{ readonly at: Vec; readonly screen: Vec } | null>(null)
+const graphAdd = ref<{ readonly at: Vec; readonly screen: Vec; readonly onto: GraphEdge | null; readonly wire: WireEnd | null } | null>(null)
 const graphAddItems = computed<readonly QuickAddItem[]>(() => {
 	const [adding, path, root] = [graphAdd.value, graphPath.value, programOf(document.root.value)]
 	if (adding === null || path === null || root === null) return []
 	const env = document.env.value
-	return nodesIn(root, env).map(({ name, label, group }) => ({
+	const { onto, wire } = adding
+	const nodeAt = (key: string): GraphNode | undefined => graph.value?.nodes.find(node => node.key === key)
+	/** Another name: for an expression, with nothing else to it, which is a dot that wires go through. */
+	const alias = (perform: (called: string) => LetAST | null | ((block: LetAST, env: Env) => LetAST | null)): QuickAddItem => ({
+		id: 'node_alias',
+		name: 'alias',
+		label: 'Alias',
+		aliases: ['name', 'reroute', 'dot', 'rename'],
+		group: 'Values',
+		icon: 'ph:dot-outline-fill',
+		perform() {
+			const called = freeName(root, 'alias')
+			editGraph((block, at) => {
+				const made = perform(called)
+				return typeof made === 'function' ? made(block, at) : made
+			}, [rowOfNode(path, `binding:${called}`)])
+		},
+	})
+	const itemOf = ({ name, label, aliases, group, icon }: { name: string; label: string; aliases?: readonly string[]; group: string; icon?: string }, add: (block: LetAST, at: Env, called: string, ast: AST) => LetAST | null): QuickAddItem => ({
 		id: `node_${name}`,
 		name,
 		label,
+		...(aliases ? { aliases } : {}),
 		group,
-		icon: iconOfFunction(name) ?? (group === 'Values' ? 'ph:circle-dashed' : 'mdi:function-variant'),
+		// A value by the icon of its type, which it has said, and a function by its own.
+		icon: icon ?? iconOfFunction(name) ?? (group === 'Values' ? 'ph:circle-dashed' : 'mdi:function-variant'),
+		perform() {
+			const node = nodeOf(root, env, name)
+			if (node === null) return
+			const called = freeName(root, node.stem)
+			editGraph((block, at) => add(block, at, called, node.ast), [rowOfNode(path, `binding:${called}`)])
+		},
+	})
+	// What a wire carries is what the node it comes from is, by name, as the block sees it.
+	const found = graphBlock.value
+	const inside = found === null ? env : pushLetFrame(found.block, found.env)
+	const probeOf = (key: string): AST | null => (key.startsWith('binding:') ? new SymAST(key.slice('binding:'.length)) : null)
+	/** `items` with another name among them: after the values, where there are any, and never the first to be chosen. */
+	const withAliasAmong = (item: QuickAddItem, items: readonly QuickAddItem[]): QuickAddItem[] => {
+		const values = items.map(({ group }) => group).lastIndexOf('Values')
+		return [...items.slice(0, values + 1), ...(values < 0 ? items : []), item, ...(values < 0 ? [] : items.slice(values + 1))]
+	}
+	// At the end of a wire pulled out of a node: only what takes what it carries, which it then goes into.
+	if (wire !== null && 'from' in wire) {
+		const { from } = wire
+		return withAliasAmong(
+			alias(called => block => withAlias(block, called, from, adding.at)),
+			nodesTaking(root, env, probeOf(from), inside).map(item =>
+				itemOf(item, (block, at, called, ast) => withNodeTaking(block, at, from, called, ast, item.arg, adding.at))
+			)
+		)
+	}
+	// At the end of one pulled back out of an input: only what gives what that wants, which then goes into it.
+	if (wire !== null) {
+		const { key, input } = wire.to
+		const into = nodeAt(key)
+		const wanted = (input === null ? into?.type : into?.inputs.find(other => other.key === input)?.type) ?? null
+		// What the block ended with that had no name is called something, to stay when the end is wired anew.
+		const ended = freeName(root, 'value')
+		const giving = nodesGiving(root, env, wanted).map(item =>
+			itemOf(item, (block, at, called, ast) => withNodeInto(block, at, key, input, called, ast, adding.at, ended))
+		)
+		// What is written there, under a name of its own.
+		return input === null ? giving : withAliasAmong(alias(called => (block, at) => withInputExtracted(block, at, key, input, called, adding.at)), giving)
+	}
+	// Onto a wire, only what takes what it carries and gives the same, which the wire then goes through.
+	const carried = onto === null ? null : (graph.value?.nodes.find(node => node.key === onto.from)?.type ?? null)
+	if (onto !== null) {
+		return withAliasAmong(
+			alias(called => (block, at) => withAliasOnWire(block, at, onto, called, [adding.at[0] + NODE_WIDTH / 2, adding.at[1]])),
+			(carried === null ? [] : nodesOnWire(root, env, carried, probeOf(onto.from), inside)).map(({ name, label, aliases, group, arg, icon }) => ({
+					id: `node_${name}`,
+					name,
+					label,
+					...(aliases ? { aliases } : {}),
+					group,
+					icon: icon ?? iconOfFunction(name) ?? 'mdi:function-variant',
+					perform() {
+						const node = nodeOf(root, env, name)
+						if (node === null) return
+						const called = freeName(root, node.stem)
+						editGraph((block, at) => withNodeOnWire(block, at, onto, called, node.ast, arg, adding.at), [rowOfNode(path, `binding:${called}`)])
+					},
+				}))
+		)
+	}
+	return withAliasAmong(alias(called => block => withAlias(block, called, null, adding.at)), nodesIn(root, env).map(({ name, label, aliases, group, icon }) => ({
+		id: `node_${name}`,
+		name,
+		label,
+		...(aliases ? { aliases } : {}),
+		group,
+		icon: icon ?? iconOfFunction(name) ?? (group === 'Values' ? 'ph:circle-dashed' : 'mdi:function-variant'),
 		perform() {
 			const node = nodeOf(root, env, name)
 			if (node === null) return
 			const called = freeName(root, node.stem)
 			editGraph(block => withNode(block, called, node.ast, adding.at), [rowOfNode(path, `binding:${called}`)])
 		},
-	}))
+	})))
 })
 
-function openNodeMenu(key: string, [x, y]: Vec): void {
-	const node = graph.value?.nodes.find(other => other.key === key)
-	if (node === undefined) return
+function openNodeMenu(key: string, [x, y]: Vec, input: string | null): void {
+	const [node, path, root] = [graph.value?.nodes.find(other => other.key === key), graphPath.value, document.root.value]
+	if (node === undefined || path === null) return
+	// What is written in an input, and is not another node already, can be a node of its own.
+	const row = node.inputs.findIndex(other => other.key === input)
+	const written = row < 0 || node.inputs[row]!.from !== null ? null : node.inputs[row]!
 	offerMenu.value = {
 		at: [x, y],
 		items: [
-			...(node.name === null || node.result
+			...(written === null
+				? []
+				: [
+						{
+							label: 'Extract as Node',
+							icon: 'mdi:export',
+							perform() {
+								const called = freeName(root, written.label.replace(/[^a-zA-Z0-9]/g, '').replace(/^./, first => first.toLowerCase()) || 'value')
+								// To the left of what it goes into, level with the input it was in.
+								const at: Vec = [node.at[0] - NODE_WIDTH - 80, node.at[1] + HEADER_HEIGHT + row * ROW_HEIGHT]
+								editGraph((block, env) => withInputExtracted(block, env, key, written.key, called, at), [rowOfNode(path, `binding:${called}`)])
+							},
+						},
+					]),
+			...(node.result || node.name === null || graph.value?.edges.some(edge => edge.from === key && edge.to === RESULT)
 				? []
 				: [{ label: 'Set as Result', icon: 'ph:flag', perform: () => setResult(key) }]),
 			...(node.result ? [] : [{ label: 'Delete', icon: 'mdi:delete-outline', perform: () => removeNodes([key]) }]),
@@ -1056,24 +1555,45 @@ function openNodeMenu(key: string, [x, y]: Vec): void {
 	}
 }
 
+/** The node wired into where the graph ends, which is the block coming to it. */
 function setResult(key: string): void {
-	const root = document.root.value
-	editGraph(block => withResult(block, key, freeName(root, 'result')))
+	const called = freeName(document.root.value, 'value')
+	editGraph((block, env) => connected(block, env, key, RESULT, RESULT_INPUT, called))
 }
 
+/** The shape that a block added from the canvas starts with. */
+const BLOCK_STARTS_AS = 'path.circle'
+
 /** What there is to do with a row in the inspector about blocks: to show its nodes, or to give it some. */
-const blockCommandsFor = (row: string): MenuItem[] =>
-	blockAt(document.root.value, document.env.value, row) !== null
+/** What a row comes to, if that is something to be done: an `IO`, which is run when it is asked to be. */
+const ioAt = (row: string): IO | null => {
+	const value = valueOfRow(document.root.value, document.env.value, row)
+	return isIO(value) ? value : null
+}
+
+const blockCommandsFor = (row: string): MenuItem[] => [
+	...(ioAt(row) === null ? [] : [{ label: `Run: ${ioAt(row)!.description}`, icon: 'mdi:play', perform: () => void ioAt(row)?.run() }]),
+	...(blockAt(document.root.value, document.env.value, row) !== null
 		? [{ label: 'Open in Node Editor', icon: 'ph:graph', perform: () => openNodes(row) }]
-		: [{ label: 'Put in a Block', icon: 'mdi:code-braces', perform: () => putInBlock(row) }]
+		: [{ label: 'Put in a Block', icon: 'mdi:code-braces', perform: () => putInBlock(row) }]),
+	...(isPipeAt(document.root.value, document.env.value, row)
+		? []
+		: [{ label: 'Put in a Pipe', icon: PIPE_ICON, perform: () => putInPipe(row) }]),
+]
 
 /** What is at a row in a block of its own, with its nodes showing. */
 function putInBlock(row: string): void {
 	const root = document.root.value
 	const next = withBlockAround(root, document.env.value, row, freeName(root, 'value'))
-	if (!(next instanceof LetAST)) return
+	if (!isProgram(next)) return
 	setProgram(next)
 	openNodes(row)
+}
+
+/** What is at a row as what a pipe starts from, for steps to be added to it. */
+function putInPipe(row: string): void {
+	const next = withPipeAround(document.root.value, document.env.value, row)
+	if (isProgram(next)) setProgram(next)
 }
 
 /** The panels, as what can be closed and brought back. */
@@ -1083,6 +1603,7 @@ const WINDOWS = [
 	{ id: 'window_inspector', panel: INSPECTOR_PANEL, label: 'Inspector' },
 	{ id: 'window_tool', panel: TOOL_PANEL, label: 'Tool Options' },
 	{ id: 'window_nodes', panel: NODES_PANEL, label: 'Node Editor' },
+	{ id: 'window_tools', panel: barPanel(MAIN_BAR), label: 'Tools' },
 ] as const
 
 const actions = useActionsStore()
@@ -1142,13 +1663,35 @@ const wraps = computed(() => {
 		return []
 	}
 	const rows = chosen.map(({ row }) => row)
+	// Values that are gone by, as cards are, are not made into one thing: what is made of them is a
+	// row of its own that refers to them, and they stay to be changed.
+	if (chosen.every(({ isRow, onCanvas, value }) => isRow && onCanvas !== undefined && typeof value !== 'object' && typeof value !== 'function')) {
+		return filtersFor(chosen.map(({ value }) => value), env, functionsOfProgram(root, env))
+			.filter(({ name, more }) => !NOT_FILTERS.has(name) && more.length === 0)
+			.map(filter => ({
+				id: `wrap_${filter.name}`,
+				label: filter.label,
+				keywords: ['Wrap', ...(filter.aliases ?? [])],
+				tag: 'Wrap',
+				icon: iconOfFunction(filter.name) ?? 'mdi:function-variant',
+				around: false,
+				over: true,
+				perform(): void {
+					const canvas = $canvas.value
+					// As far below as a card is tall and a little more, however far in the canvas is.
+					const below = canvas ? canvas.placeAt(0, CARD_BELOW)[1] - canvas.placeAt(0, 0)[1] : CARD_BELOW
+					const made = withCallOver(root, env, filter, rows, below)
+					if (made) setProgram(made.ast, [made.row])
+				},
+			}))
+	}
 	// What is drawn of a row is what goes in. How it is drawn is not part of what it is given,
 	// and goes on to what they become, if that is something drawn.
 	const namesOf = (of: readonly string[]) => of.map(row => nameOfRow(row) ?? '')
 	const insideOf = (of: readonly string[]) =>
 		of.map(row => reach(root, env, paintedRow(root, env, row))?.chain.at(-1)?.ast) as AST[]
 	// What they become is called what makes it, and each of them goes on being called what it was, in there.
-	const all = (filter: Filter, of: readonly string[]): LetAST | null =>
+	const all = (filter: Filter, of: readonly string[]): Program | null =>
 		combined(
 			root,
 			env,
@@ -1171,6 +1714,7 @@ const wraps = computed(() => {
 				keywords: ['Wrap', ...(filter.aliases ?? [])],
 				tag: 'Wrap',
 				icon: iconOfFunction(filter.name) ?? 'mdi:function-variant',
+				around: changesGuides(filter.fn),
 			}
 			// What it wants more of is asked for, and it goes with what it takes when that is there.
 			if (filter.more.length > 0) {
@@ -1187,13 +1731,15 @@ const wraps = computed(() => {
 				]
 			}
 			const around = together ? null : wrappedAt(root, env, paintedRow(root, env, rows[0]!), filter, nameOfRow(rows[0]!))
-			// What it becomes may be nothing to draw with a style, which is then left off.
-			const done = together ? all(filter, rows) : around && withoutUnfitStyle(root, around, env, rows[0]!)
-			if (!(done instanceof LetAST)) return []
+			// What it becomes may be nothing to draw with a style, as places scattered are not: what is
+			// drawn with one stays as it is then, and that is added beside it instead, made of it.
+			if (around && withoutUnfitStyle(root, around, env, rows[0]!) !== around) return []
+			const done = together ? all(filter, rows) : around
+			if (!(isProgram(done))) return []
 			// What is around it now is called what it is.
 			const perform = (): void => {
 				const renamed = together || nameOfRow(rows[0]!) === null ? null : renameBindingAt(done, env, rows[0]!, nameMadeBy(root, filter))
-				if (renamed instanceof LetAST) setProgram(renamed, firstOf(rows, filter))
+				if (isProgram(renamed)) setProgram(renamed, firstOf(rows, filter))
 				else setProgram(done, together ? firstOf(rows, filter) : rows.slice(0, 1))
 			}
 			return [{ ...item, perform }]
@@ -1212,6 +1758,8 @@ actions.provideContext({
 		rows: () => rowsToChoose.value,
 		at: rowOnScreenAt,
 		from: rowOnScreenAt,
+		// As the row has it among the layers: what it is drawn as, or what makes it.
+		icon: ({ value }) => iconOfPath(value) ?? (isRect(value) ? 'mdi:crop-free' : isArtboard(value) ? ARTBOARD_ICON : undefined),
 	}),
 	subject: () => subject.value,
 	suggestions: () => {
@@ -1232,7 +1780,7 @@ watch(
 function swapPaints(): void {
 	const [painted, rows] = selected.value.length > 0 ? [document, paintable.value] : [toolDocument, [PAINT_ROW]]
 	const next = withPaintsSwapped(painted.root.value, painted.env.value, rows)
-	if (next.kind === 'let' && next !== painted.root.value) painted.setRoot(next)
+	if (isProgram(next) && next !== painted.root.value) painted.setRoot(next)
 }
 
 /** Does `act` to the rows it was given, which are then what is selected, if they were not. */
@@ -1265,9 +1813,9 @@ useEventListener(
 		for (const row of selected.value) {
 			const parts = row.split('/')
 			for (let upTo = parts.length; upTo > 0; upTo--) {
-				const next = withSlotCommand(before, document.env.value, [parts.slice(0, upTo).join('/')], command)
+				const next = withStepKept(before, document.env.value, [parts.slice(0, upTo).join('/')], command)
 				if (next === null || print(next) === print(before)) continue
-				document.setRoot(next as LetAST)
+				document.setRoot(next as Program)
 				return
 			}
 		}
@@ -1280,8 +1828,8 @@ const rowsToStep = (): readonly string[] => (chosenParts.value.length > 0 ? chos
 
 /** Steps `rows`, or works them out all the way. Whether anything changed. */
 function stepRows(rows: readonly string[], command: 'step' | 'all'): boolean {
-	const next = rows.length === 0 ? null : withSlotCommand(document.root.value, document.env.value, rows, command)
-	if (!(next instanceof LetAST)) return false
+	const next = rows.length === 0 ? null : withStepKept(document.root.value, document.env.value, rows, command)
+	if (!(isProgram(next))) return false
 	setProgram(next)
 	return true
 }
@@ -1334,16 +1882,49 @@ function slotAction(command: SlotCommand) {
 				return
 			}
 			const next = withSlotCommand(root(), document.env.value, rows, command)
-			if (next instanceof LetAST) setProgram(next, command === 'delete' ? [] : undefined)
+			if (isProgram(next)) setProgram(next, command === 'delete' ? [] : undefined)
 		},
 	}
 }
 
 /** What was last known of where the pointer is, for what comes up there. */
 let pointerAt: [number, number] | null = null
+/** The part of the program whose row in a list the pointer is over, if it is over one. */
+const slotUnderPointer = ref<string | null>(null)
 useEventListener(window, 'pointermove', (event: PointerEvent) => {
 	pointerAt = [event.clientX, event.clientY]
+	// Held down, it is dragging what it was over, as a number is, which it may go off the row of.
+	if (event.buttons !== 0) return
+	// Anywhere on its row, which its name is on as much as what it has: the first there is in it, of
+	// those of the rows inside it too, is its own.
+	const target = event.target as Element | null
+	const own = target?.closest?.('[data-row-path]') ?? target?.closest?.('.TqParameterTreeItem')?.querySelector('[data-row-path], .row-path[data-path]')
+	const under = own?.getAttribute('data-row-path') ?? own?.getAttribute('data-path') ?? null
+	if (under !== slotUnderPointer.value) slotUnderPointer.value = under
 }, { passive: true, capture: true })
+
+/**
+ * The field to show on the canvas, as where places go, for it to be seen while it is changed: the
+ * one whose row the pointer is over, or else the one that is selected or gone into. Something
+ * that is part of a field, as how far a noise carries is, stands for the field it is part of.
+ */
+const fieldShown = computed(() => {
+	const { root, env } = { root: document.root.value, env: document.env.value }
+	const fieldAt = (from: string | null): ((place: Vec) => Vec) | null => {
+		for (let path = from; path; path = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : null) {
+			const slot = reach(root, env, path)?.chain.at(-1)
+			if (slot === undefined) continue
+			const field = fieldOf(evaluate(slot.ast, slot.env).value, slot.expected ?? infer(slot.ast, slot.env))
+			if (field !== null) return field
+		}
+		return null
+	}
+	for (const from of [slotUnderPointer.value, inspectorRow.value, ...selected.value, isolated.value]) {
+		const field = fieldAt(from)
+		if (field !== null) return field
+	}
+	return null
+})
 
 /** Where what is searched for by Tab comes up, while it is up. */
 const quickAddAt = ref<readonly [number, number] | null>(null)
@@ -1414,17 +1995,18 @@ useHostDelete(() => {
 	const cleared = heldInInspector.value !== null || pickedOut.value.every(row => isPointedAt(expectedAt(row)))
 	if (!cleared) return false
 	const next = withBlanks(document.root.value, document.env.value, pickedOut.value)
-	if (next instanceof LetAST) setProgram(next)
+	if (isProgram(next)) setProgram(next)
 	return true
 })
 
-/** Something chosen for where nothing is, from among what fits there, coming up by it. */
-function fillBlank(path: string, from: Element): void {
+/** Something chosen for where nothing is, or in place of what is, from among what fits there, coming up by it. */
+function fillBlank(path: string, from: Element, blank = true): void {
 	const { left, bottom } = from.getBoundingClientRect()
 	// A shape goes in the middle of what is seen, there being nowhere on the canvas that was pointed at.
 	quickAddPlace.value = $canvas.value?.placeAt(window.innerWidth / 2, window.innerHeight / 2) ?? [0, 0]
 	quickFillAt.value = path
-	fillingBlank.value = true
+	// What is there already, as a function that is written out, can be gone around as well as replaced.
+	fillingBlank.value = blank
 	quickAddAt.value = [left, bottom + 4]
 }
 /** Whether what is being filled is where nothing is, which has nothing to wrap. */
@@ -1458,6 +2040,16 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 	quickAddAt.value = at
 })
 
+/** A number typed where one is wanted, as it is written, in place of what is there. */
+function quickAddTyped(query: string): QuickAddItem | null {
+	const [filling, program] = [quickFillAt.value, programOf(document.root.value)]
+	if (filling === null || program === null) return null
+	const next = withNumberTyped(program, document.env.value, filling, query)
+	if (!isProgram(next)) return null
+	const written = query.trim()
+	return { id: 'fill_typed', name: '', label: written, group: 'Values', icon: 'mdi:pound', action: 'replace', perform: () => setProgram(next) }
+}
+
 /** What takes what is selected, and then all there is to add, as what can be searched for. */
 const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 	if (quickAddAt.value === null) return []
@@ -1465,9 +2057,34 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 	const program = programOf(document.root.value)
 	if (filling !== null) {
 		const isBlock = blockAt(document.root.value, document.env.value, filling) !== null
-		const block: QuickAddItem[] = fillingBlank.value || isBlock
+		const isStep = isPipeStepAt(document.root.value, document.env.value, filling)
+		const block: QuickAddItem[] = fillingBlank.value || isStep
 			? []
-			: [{ id: 'fill_block', name: 'block', label: 'Block', group: 'Wrap', icon: 'mdi:code-braces', action: 'wrap', perform: () => putInBlock(filling) }]
+			: [
+					...(isBlock ? [] : [{ id: 'fill_block', name: 'block', label: 'Block', aliases: BLOCK_ALIASES, group: 'Wrap', icon: 'mdi:code-braces', action: 'wrap' as const, perform: () => putInBlock(filling) }]),
+					// A pipe goes around anything, as a block does: what was there is what its steps start from.
+					...(isPipeAt(document.root.value, document.env.value, filling)
+						? []
+						: [{ id: 'fill_pipe', name: 'pipe', label: 'Pipe', aliases: ['|>', 'steps', 'chain'], group: 'Wrap', icon: PIPE_ICON, action: 'wrap' as const, perform: () => putInPipe(filling) }]),
+				]
+		// With a pipe there, what is asked for is first of all one more step of it.
+		const nextStep = fillingBlank.value || program === null ? null : nextStepOf(program, document.env.value, filling)
+		const steps: QuickAddItem[] =
+			nextStep === null || program === null
+				? []
+				: fillersAt(program, document.env.value, nextStep).map(filler => ({
+						id: `step_${filler.name}`,
+						name: filler.name,
+						label: filler.label,
+						...(filler.aliases ? { aliases: filler.aliases } : {}),
+						group: 'Add Step',
+						icon: iconOfFunction(filler.name) ?? 'mdi:function-variant',
+						perform() {
+							const next = withFilled(program, document.env.value, nextStep, filler, quickAddPlace.value)
+							if (isProgram(next)) setProgram(next)
+						},
+					}))
+		if (steps.length > 0) return [...steps, ...block]
 		return program === null
 			? []
 			: [...block, ...fillersAt(program, document.env.value, filling)
@@ -1482,7 +2099,7 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 					action: filler.group === 'Wrap' ? ('wrap' as const) : ('replace' as const),
 					perform() {
 						const next = withFilled(program, document.env.value, filling, filler, quickAddPlace.value)
-						if (next instanceof LetAST) setProgram(next)
+						if (isProgram(next)) setProgram(next)
 					},
 				}))]
 	}
@@ -1497,7 +2114,9 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 	const drawn = new Set(addable.filter(({ alone }) => !alone).map(({ name }) => name))
 	// Points and other guides stay where they are, referred to by what is made of them.
 	const referred = root !== null && areGuides(root, env, selected.value)
-	const taken = (referred ? [] : wraps.value).filter(({ id }) => drawn.has(id.slice('wrap_'.length))).map(item => ({
+	// Unless it is what makes more of the same of them, as distorting a point cloud does, which goes around them.
+	// What is made of values that are gone by is anything that takes them, drawn or not.
+	const taken = wraps.value.filter(item => 'over' in item || ((!referred || item.around) && drawn.has(item.id.slice('wrap_'.length)))).map(item => ({
 		id: item.id,
 		name: item.id.slice('wrap_'.length),
 		label: item.label,
@@ -1510,8 +2129,69 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 		perform: item.perform as () => void,
 	}))
 	const already = new Set(taken.map(({ name }) => name))
+	// A block for nodes: around the one row that is selected, inside the style it is drawn with, or
+	// else a row of its own that starts with a shape where it was asked for.
+	const around = root !== null && parts.length === 0 && selected.value.length === 1 ? paintedRow(root, env, selected.value[0]!) : null
+	// A shape put down where it was asked for, as any is, for a block or a pipe to go around: inside
+	// its style, which leaves what goes around it as the path that takes.
+	const startedShape = (): { ast: AST; row: string; inside: string } | null => {
+		if (root === null) return null
+		const added = withAdded(root, env, BLOCK_STARTS_AS, quickAddPlace.value)
+		if (!added) return null
+		tool.value = 'select'
+		const painted = withPaintAdded(added.ast, env, added.row, toolAttributes.value.paint)
+		const put = activeBoard.value === null ? null : withLayerOnto(painted, env, added.row, activeBoard.value)
+		const [ast, row] = put !== null && isProgram(put.ast) ? [put.ast, put.row] : [painted, added.row]
+		return { ast, row, inside: paintedRow(ast, env, row) }
+	}
+	const block: QuickAddItem[] =
+		root === null || selected.value.length > 1 || parts.length > 0 || (around !== null && blockAt(root, env, around) !== null)
+			? []
+			: around !== null
+				? [
+						{ id: 'wrap_block', name: 'block', label: 'Block', aliases: BLOCK_ALIASES, group: 'Selected', icon: 'mdi:code-braces', action: 'wrap', perform: () => putInBlock(around) },
+						...(isPipeAt(root, env, around)
+							? []
+							: [{ id: 'wrap_pipe', name: 'pipe', label: 'Pipe', aliases: ['|>', 'steps', 'chain'], group: 'Selected', icon: PIPE_ICON, action: 'wrap' as const, perform: () => putInPipe(around) }]),
+					]
+				: [
+						{
+							id: 'add_block',
+							name: 'block',
+							label: 'Block',
+							aliases: [...BLOCK_ALIASES, 'nodes'],
+							group: 'Shapes',
+							icon: 'mdi:code-braces',
+							perform() {
+								// A block comes to its last, so it starts with something: a shape, as a row of a canvas
+								// says nothing of what it wants, put down as any shape is and then given the block.
+								const started = startedShape()
+								if (started === null) return
+								const next = withBlockAround(started.ast, env, started.inside, freeName(started.ast, 'value'))
+								if (!isProgram(next)) return
+								setProgram(next, [started.row])
+								openNodes(started.inside)
+							},
+						},
+						{
+							id: 'add_pipe',
+							name: 'pipe',
+							label: 'Pipe',
+							aliases: ['|>', 'steps', 'chain'],
+							group: 'Shapes',
+							icon: PIPE_ICON,
+							perform() {
+								// A pipe starts from something as a block does: a shape, for steps to be added to.
+								const started = startedShape()
+								if (started === null) return
+								const next = withPipeAround(started.ast, env, started.inside)
+								if (isProgram(next)) setProgram(next, [started.row])
+							},
+						},
+					]
 	return [
 		...taken,
+		...block,
 		...addable
 			.filter(({ name }) => !already.has(name))
 			.map(({ name, label, aliases, group, quiet }) => ({
@@ -1528,18 +2208,58 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 					const styled = root !== null && parts.length === 0 && selected.value.some(row => paintedRow(root, env, row) !== row)
 					const wrap = styled ? wraps.value.find(item => item.id === `wrap_${name}`) : undefined
 					if (wrap && 'perform' in wrap && !('params' in wrap)) return wrap.perform()
-					const added = root && withAdded(root, env, name, quickAddPlace.value, given)
+					// What it does not go around, as it gives nothing a style takes, is made of what is drawn there.
+					const added = root && withAdded(root, env, name, quickAddPlace.value, styled ? given.map(row => paintedRow(root, env, row)) : given)
 					if (!added) return
 					tool.value = 'select'
 					// What went into one of what is selected leaves that as it is selected.
 					if (added.into) return setProgram(added.ast)
+					// An artboard is as it is put down: nothing is drawn of it to give a style, and it is on no other.
+					if (added.whole) return setProgram(added.ast, [added.row])
 					const painted = withPaintAdded(added.ast, env, added.row, toolAttributes.value.paint)
 					// It goes onto the artboard that is being worked on, where it was put on the canvas.
 					const put = activeBoard.value === null ? null : withLayerOnto(painted, env, added.row, activeBoard.value)
-					if (put?.ast instanceof LetAST) setProgram(put.ast, [put.row])
+					if (put !== null && isProgram(put.ast)) setProgram(put.ast, [put.row])
 					else setProgram(painted, [added.row])
 				},
 			})),
+		// When something happens, put on the canvas as a card that lights up each time it does.
+		...(root === null
+			? []
+			: EMITTERS_TO_ADD.map(({ name, label, icon, code, aliases }) => ({
+					id: `emitter_${name}`,
+					name: `emitter.${name}`,
+					label,
+					aliases,
+					group: 'Values',
+					icon,
+					perform() {
+						const added = withEmitterAdded(root, env, parse(code), name, quickAddPlace.value)
+						if (!added) return
+						tool.value = 'select'
+						setProgram(added.ast, [added.row])
+					},
+				}))),
+		// A value of any type that can be written out, put where it was asked for as a card.
+		...(root === null
+			? []
+			: valueTypesIn(env)
+					// What is added as a guide already, as a point is, is not listed again as a value.
+					.filter(({ name }) => !addable.some(item => item.name === name) && !already.has(name))
+					.map(({ name, label, icon, common }) => ({
+					id: `value_${name}`,
+					name,
+					label,
+					group: 'Values',
+					...(common ? {} : { quiet: true }),
+					icon: icon ?? 'mdi:tag-outline',
+					perform() {
+						const added = withValueAdded(root, env, name, quickAddPlace.value)
+						if (!added) return
+						tool.value = 'select'
+						setProgram(added.ast, [added.row])
+					},
+				}))),
 	]
 })
 
@@ -1555,7 +2275,7 @@ useEventListener(
 		event.stopPropagation()
 		event.preventDefault()
 		const next = withSlotCommand(document.root.value, document.env.value, pickedOut.value, command)
-		if (next instanceof LetAST) setProgram(next)
+		if (isProgram(next)) setProgram(next)
 	},
 	{ capture: true }
 )
@@ -1563,23 +2283,199 @@ useEventListener(
 /** The same for each row of what is selected, of which there can be very many to list it for. */
 const selectionMenu = computed(() => actions.menuFor(selection.value))
 
+const multiSelect = useMultiSelectStore()
+
 /** What can be done to the slot at `path`, or to all that is selected, if it is among that. */
 function commandsFor(path: string): MenuItem[] {
 	if (selected.value.includes(path)) return selectionMenu.value
-	return actions.menuFor(selectedOf(document.root.value, document.env.value, [path]))
+	// Or to all of the fields selected along with it, as several numbers of a shape are.
+	return actions.menuFor(selectedOf(document.root.value, document.env.value, pathsTogether(path, multiSelect.selectedInputs)))
+}
+
+/** How far under the cards it is made of a card is put, on screen. */
+const CARD_BELOW = 44
+
+/** How far apart, on the canvas, cards are that are put on it together. */
+const CARD_GAP = 32
+
+/** The rows are put on the canvas as cards, in the middle of what is seen of it, one under another. */
+function putOnCanvas(rows: readonly string[]): void {
+	const [x, y] = $canvas.value?.middleSeen() ?? [0, 0]
+	const env = document.env.value
+	const next = rows.reduce<AST>((root, row, i) => cardPutAt(root, row, [x, y + i * CARD_GAP]) ?? root, document.root.value)
+	if (isProgram(next)) document.setRoot(next)
+}
+
+/**
+ * A row pulled out of a list onto the canvas is put there as a card, if it is something one can
+ * be of: a row of the program as it is, and what is written inside one under a name of its own.
+ */
+function dragRowOut(row: string, x: number, y: number): void {
+	const canvas = $canvas.value
+	const { root, env } = { root: document.root.value, env: document.env.value }
+	if (!canvas?.isAt(x, y)) return
+	// What is written inside something else, as an argument is, is given a name of its own first.
+	if (!elementsHeldIn(root, env).some(held => held.row === row)) return extractOntoCanvas(row, x, y)
+	if (!canBeCard(root, env, row)) return
+	const next = cardPutAt(root, row, canvas.placeAt(x, y))
+	if (isProgram(next)) setProgram(next, [row])
+}
+
+/** `root`, with the row at `row` a card at a place on the canvas, wide enough to show what it is called, as one pulled there is. */
+function cardPutAt(root: AST, row: string, at: Vec): AST | null {
+	const env = document.env.value
+	const placed = withCardAt(root, env, row, at)
+	return placed === null ? null : (withCardNamed(placed, env, row) ?? placed)
+}
+
+/**
+ * What is written at `path` is given a name of its own and put on the canvas as a card, at a place
+ * on screen, with where it was written referring to it.
+ */
+function extractOntoCanvas(path: string, x: number, y: number): void {
+	const canvas = $canvas.value
+	const env = document.env.value
+	if (!canvas?.isAt(x, y)) return
+	const extracted = extractedValueAt(document.root.value, env, path)
+	if (extracted !== null) extractedOntoCanvas(extracted, x, y)
+}
+
+/** What has been given a name of its own, as a program with it in, is put on the canvas as a card, at a place on screen. */
+function extractedOntoCanvas(extracted: { ast: AST; name: string }, x: number, y: number): void {
+	const canvas = $canvas.value
+	const env = document.env.value
+	if (!canvas?.isAt(x, y)) return
+	const row = `binding:${extracted.name}`
+	const next = canBeCard(extracted.ast, env, row) ? cardPutAt(extracted.ast, row, canvas.placeAt(x, y)) : extracted.ast
+	if (isProgram(next)) setProgram(next)
+}
+
+function takeOffCanvas(rows: readonly string[]): void {
+	const env = document.env.value
+	const next = rows.reduce<AST>((root, row) => withoutCard(root, env, row) ?? root, document.root.value)
+	if (isProgram(next)) document.setRoot(next)
 }
 
 const canvasMenu = ref<readonly [number, number] | null>(null)
-const canvasMenuItems = computed(() => (canvasMenu.value === null ? [] : actions.menuFor(subject.value)))
+/** The row a right click was on, which may be a card, and has more to offer then. */
+const canvasMenuRow = ref<string | null>(null)
+const canvasMenuItems = computed((): MenuItem[] => {
+	if (canvasMenu.value === null) return []
+	const row = canvasMenuRow.value
+	const card = row === null ? undefined : cardsOf(document.root.value, document.env.value).find(each => each.row === row)
+	if (row === null || card === undefined) return actions.menuFor(subject.value)
+	// What is done to what is selected is not done to a card that is not selected.
+	const rest: MenuItem[] = selected.value.includes(row)
+		? actions.menuFor(subject.value)
+		: [{ label: 'Take off Canvas', icon: 'mdi:pin-off-outline', perform: () => takeOffCanvas([row]) }]
+	return [
+		{
+			label: 'Link',
+			icon: 'mdi:link-variant',
+			// Only its end is pulled, onto what is to go by the card.
+			perform: () => {},
+			drag: { icon: 'ph:spiral', start: event => $canvas.value?.whipCard(row, event) },
+		},
+		{ separator: true },
+		...rest,
+	]
+})
 
 /** A right click is on what is under it, along with what it is selected with. */
 function openCanvasMenu(x: number, y: number, row: string | null): void {
 	if (row === null) return
-	if (!selected.value.includes(row)) selectOnCanvas([row])
+	// A card keeps what is selected, so that it can be pulled onto what the inspector shows of that.
+	const isCard = cardsOf(document.root.value, document.env.value).some(card => card.row === row)
+	if (!isCard && !selected.value.includes(row)) selectOnCanvas([row])
+	canvasMenuRow.value = row
 	canvasMenu.value = [x, y]
 }
 
-actions.register([
+/** Where a menu of the inspector's was opened on the canvas, for what it opens to write in to open from there. */
+const menuFrom = ref<readonly [number, number] | null>(null)
+const $menuFrom = useTemplateRef<HTMLElement>('$menuFrom')
+
+/**
+ * A right click on a handle is on what it is about, and offers what the inspector does for that:
+ * for one that is about several things, each of them, under what it is called.
+ */
+async function openHandleMenu(x: number, y: number, parameters: readonly string[], row: string): Promise<void> {
+	const inspector = $inspector.value
+	if (!inspector) return openCanvasMenu(x, y, row)
+	menuFrom.value = [x, y]
+	/** The row there is of `path` in the inspector: of itself, or of what it is in, as a number of a size that is closed. */
+	const shown = (path: string): string | null => {
+		for (let at = path; at.length > row.length; at = at.slice(0, at.lastIndexOf('/'))) {
+			if (inspector.menuAt(at) !== null) return at
+		}
+		return null
+	}
+	let paths = [...new Set(parameters.flatMap(path => shown(path) ?? []))]
+	// What is alone is brought into view there, if none of it is, as a row inside one that is closed.
+	if (paths.length === 0 && parameters.length === 1) {
+		inspector.reveal(parameters[0]!)
+		await nextTick()
+		await nextTick()
+		paths = parameters.filter(path => inspector.menuAt(path) !== null)
+	}
+	const { root, env } = document
+	const offered = paths.flatMap(path => {
+		const items = inspector.menuAt(path, $menuFrom.value ?? undefined) ?? []
+		const slot = reach(root.value, env.value, path)?.chain.at(-1)
+		return items.length === 0 || slot === undefined ? [] : [{ label: titleOf(slot), items }]
+	})
+	// With nothing of the inspector to offer, it is a click on the shape.
+	if (offered.length === 0) return openCanvasMenu(x, y, row)
+	offerMenu.value = {
+		at: [x, y],
+		items: offered.length === 1 ? offered[0]!.items : offered.map(({ items, ...said }) => ({ ...said, children: items })),
+	}
+}
+
+// Each with what else it is known as, to be found by.
+const registered = withAliases([
+	{
+		// Claude, asked in words to do something with what is selected, or with all of it if nothing is:
+		// it reads and edits the program as an agent does, with the key the user gave in Preferences.
+		id: 'ai_ask',
+		label: 'Ask AI...',
+		order: 980,
+		icon: 'mdi:creation-outline',
+		bind: 'command+k',
+		params: [{ name: 'prompt', type: textType, asked: true }],
+		perform: (prompt: string) => void askClaude(prompt),
+	},
+	{
+		// A notice, from a script or from here: what it says can be Markdown, and its icon says how
+		// it is to be taken, `info`, `warning` or `alert`, or is any icon by its name.
+		id: 'toast',
+		label: 'Show a Toast',
+		order: 990,
+		icon: 'mdi:message-alert-outline',
+		params: [
+			{ name: 'message', type: textType, asked: true },
+			{ name: 'icon', type: toastIconType, asked: true, optional: true },
+		],
+		perform: (message: string, icon?: string) => {
+			const toast = toastOf(message, icon)
+			if (toast !== null) toasts.show(toast)
+		},
+	},
+	{
+		id: 'preferences',
+		label: 'Preferences',
+		order: 1000,
+		icon: 'mdi:cog-outline',
+		bind: 'command+,',
+		perform: () =>
+			void useModalStore().promptTabs(
+				[
+					{ id: 'appearance', title: 'Appearance', component: markRaw(Preferences), props: { appearance } },
+					{ id: 'ai', title: 'AI', component: markRaw(AiPreferences) },
+				],
+				{ title: 'Preferences' }
+			),
+	},
 	{
 		id: 'file',
 		order: 10,
@@ -1598,7 +2494,7 @@ actions.register([
 				label: 'New Sketch',
 				icon: 'mdi:file-document-edit-outline',
 				perform() {
-					void files.add(parse(NEW_SKETCH) as LetAST)
+					void files.add(parse(NEW_SKETCH) as Program)
 				},
 			},
 			{ id: 'file_open', label: 'Open...', icon: 'mdi:folder-open-outline', bind: 'command+o', perform: () => files.open() },
@@ -1610,21 +2506,29 @@ actions.register([
 				: []),
 			{
 				id: 'file_export_svg',
-				label: 'Export Selection or Artboard...',
+				label: 'Export Region...',
 				icon: 'mdi:export-variant',
-				// All of a program is what saving it writes. This is what is drawn, or an area, or
-				// both: that much of those, and an area on its own is that much of everything.
-				params: [{ name: 'what', type: exportableType, many: true }],
-				perform(chosen: readonly Selected[]) {
+				// All of a program is what saving it writes. This is one region of it.
+				// Which region: an area, which is that much of everything, an artboard, which is as large as it is
+				// with what is on it, or something drawn, which is as much as it takes up.
+				params: [{ name: 'region', type: exportableType }],
+				perform(chosen: Selected) {
 					const root = document.root.value
 					const env = document.env.value
-					// An artboard is exported as large as it is, as an area would be, with what is on it.
-					const area =
-						(chosen.find(({ value }) => isRect(value))?.value as RectValue | undefined) ??
-						(chosen.find(({ value }) => isArtboard(value))?.value as ArtboardValue | undefined)?.area
-					const drawings = chosen.filter(({ value }) => !isRect(value)).map(({ row }) => row)
+					const { value, row } = chosen
+					const area = isRect(value) ? value : isArtboard(value) ? (value as ArtboardValue).area : undefined
+					const drawings = isRect(value) ? [] : [row]
 					const svg = svgOfRows(root, env, exportedRows(root, env, drawings), area)
-					if (svg !== null) void exportSvg(svg, files.activeTab.value?.name ?? 'sketch')
+					// It says so when it comes to nothing, or cannot be written, rather than only not happening.
+					if (svg === null) {
+						toasts.show({ icon: 'mdi:export-variant', tone: 'warning', message: 'There is nothing drawn there to export.' })
+						return
+					}
+					void exportSvg(svg, files.activeTab.value?.name ?? 'sketch').then(how => {
+						if (how === 'downloaded') {
+							toasts.show({ icon: 'mdi:export-variant', tone: 'info', message: 'Exported to your downloads, as the save dialog could not be opened.' })
+						}
+					})
 				},
 			},
 		],
@@ -1672,6 +2576,8 @@ actions.register([
 					$editor.value?.paste(await navigator.clipboard.readText())
 				},
 			},
+			{ id: 'edit_paste_front', label: 'Paste in Front', icon: 'mdi:arrange-bring-forward', bind: 'command+f', perform: () => pasteBeside('front') },
+			{ id: 'edit_paste_back', label: 'Paste in Back', icon: 'mdi:arrange-send-backward', bind: 'command+b', perform: () => pasteBeside('back') },
 			{
 				id: 'edit_duplicate',
 				label: 'Duplicate',
@@ -1680,7 +2586,7 @@ actions.register([
 				params: [rowsParam],
 				perform: onRows(() => {
 					const text = copiedRows(document.root.value, document.env.value, selected.value)
-					if (text !== '') $editor.value?.duplicate(text)
+					if (text !== '') inPlace(() => $editor.value?.duplicate(text))
 				}),
 			},
 			...(['copy', 'delete'] as const).map(slotAction),
@@ -1732,6 +2638,28 @@ actions.register([
 			{ id: 'object_group', label: 'Group', icon: 'mdi:group', bind: 'command+g', params: [rowsParam], perform: onRows(() => group()) },
 			{ id: 'object_generalize', label: 'Make into a Function', icon: 'mdi:function-variant', params: [rowsParam], perform: onRows(() => generalize()) },
 			{
+				id: 'object_partially_apply',
+				label: 'Partially Apply',
+				icon: 'mdi:function',
+				// The arguments chosen are what the function goes on being given, and the rest is said in it.
+				params: [{ name: 'arguments', type: argumentType, many: true }],
+				perform: (chosen: readonly Selected[]) => partiallyApply(chosen.map(({ row }) => row)),
+			},
+			{
+				id: 'object_put_on_canvas',
+				label: 'Put on Canvas',
+				icon: 'mdi:pin-outline',
+				params: [{ name: 'values', type: cardableType, many: true }],
+				perform: (chosen: readonly Selected[]) => putOnCanvas(chosen.map(({ row }) => row)),
+			},
+			{
+				id: 'object_take_off_canvas',
+				label: 'Take off Canvas',
+				icon: 'mdi:pin-off-outline',
+				params: [{ name: 'cards', type: cardType, many: true }],
+				perform: (chosen: readonly Selected[]) => takeOffCanvas(chosen.map(({ row }) => row)),
+			},
+			{
 				id: 'object_open_nodes',
 				label: 'Open in Node Editor',
 				icon: 'ph:graph',
@@ -1744,6 +2672,13 @@ actions.register([
 				icon: 'mdi:code-braces',
 				params: [{ name: 'expression', type: blocklessType }],
 				perform: ({ row }: Selected) => putInBlock(row),
+			},
+			{
+				id: 'object_put_in_pipe',
+				label: 'Put in a Pipe',
+				icon: PIPE_ICON,
+				params: [{ name: 'value', type: pipelessType }],
+				perform: ({ row }: Selected) => putInPipe(row),
 			},
 			{ id: 'object_ungroup', label: 'Ungroup', icon: 'mdi:ungroup', bind: 'command+shift+g', params: [{ name: 'groups', type: ungroupableType, many: true }], perform: onRows(ungroup) },
 		],
@@ -1795,7 +2730,8 @@ actions.register([
 		icon: 'ph:cursor-fill',
 		children: TOOLS.map(item => ({
 			id: `tool_${item.name}`,
-			label: item.label,
+			// Said to be a tool, where it is listed among what is done and what is added: Ellipse Tool.
+			label: `${item.label} Tool`,
 			icon: item.icon,
 			// Letting go of whatever else is being done is going back to selecting.
 			...('key' in item ? { bind: item.name === 'select' ? [item.key, 'esc'] : item.key } : {}),
@@ -1805,6 +2741,167 @@ actions.register([
 		})),
 	},
 ])
+actions.register(registered)
+
+// Each is a value of the language as well: an `IO`, or a function that comes to one, under `action`.
+{
+	const leaves = (options: readonly ActionOptions[]): ActionItemOptions[] =>
+		options.flatMap(option => ('children' in option ? leaves(option.children) : [option]))
+	const byId = new Map(leaves(registered).map(item => [item.id, item]))
+	/** A value as the row it is of, which is what an action is given: found by being the very value that row comes to. */
+	const rowOf = (value: unknown): Selected | undefined => rowsToChoose.value.find(row => row.value === value)
+	/** What is typed in or picked from a few, rather than pointed at, is given as it is, and says what it is. */
+	const isTyped = (type: unknown): boolean => type === numberType || type === textType || type === toastIconType
+	const values = actionValues(
+		[...byId.values()].map(({ id, label, icon, params }) => ({ id, label: label ?? id, ...(typeof icon === 'string' ? { icon } : {}), ...(params ? { params: params.map(({ name, many, optional, type }) => ({ name, ...(many ? { many } : {}), ...(optional ? { optional } : {}), ...(isTyped(type) ? { type: type as TypeValue } : {}) })) } : {}) })),
+		(id, args) => {
+			const item = byId.get(id)
+			if (item === undefined) return
+			if (!item.params || item.params.length === 0) return void actions.perform(id)
+			const given = item.params.map(({ many, type }, i) => {
+				const arg = args[i]
+				if (isTyped(type)) return (type as TypeValue).fits(arg) ? arg : undefined
+				// Any number of them is a vector of them, unless it is itself what a row comes to.
+				if (many) return (Array.isArray(arg) && rowOf(arg) === undefined ? arg : [arg]).map(rowOf)
+				return rowOf(arg)
+			})
+			// Each has to be what a row is, for the action to know which it is to do something with: one
+			// that can go unsaid is left out by being nothing.
+			if (given.some((each, i) => (each === undefined && !item.params![i]!.optional) || (Array.isArray(each) && each.some(row => row === undefined)))) {
+				toasts.show({ icon: 'mdi:play', tone: 'warning', message: `${item.label ?? id}: what it is given is not a row of this sketch.` })
+				return
+			}
+			item.perform(...given)
+		}
+	)
+	actionFrames.forEach(frame => frame.set(values))
+}
+
+// An action whose form is pulled away to float is kept in the program from then on: a call of
+// it, with what had been filled in, on the canvas as a card where the form was let go. It is done
+// from there as often as it is wanted, and what it is given is changed as anything written is.
+/** The rows that have just fired, or been done, which light up for a moment where they are shown. */
+const firing = ref<readonly string[]>([])
+const FLASH_MS = 400
+const flashTimers = new Map<string, number>()
+function flash(row: string): void {
+	window.clearTimeout(flashTimers.get(row))
+	// Taken away first, so that firing again while it still shows lights it up again.
+	firing.value = firing.value.filter(other => other !== row)
+	requestAnimationFrame(() => {
+		firing.value = [...firing.value, row]
+		flashTimers.set(row, window.setTimeout(() => (firing.value = firing.value.filter(other => other !== row)), FLASH_MS))
+	})
+}
+
+// What the program says is fired by something, with `^{on: ...}`, is done each time that fires:
+// an `IO` as it is, and an action that still needs something as it is from its card, with what is
+// selected or by asking. What is listened to follows the program as it changes.
+{
+	let running = new Map<string, () => void>()
+	let watched = new Map<string, () => void>()
+	watch(
+		() => [document.root.value, document.env.value] as const,
+		([root, env]) => {
+			const triggers = triggersOf(root, env)
+			running = listening(running, triggers, ({ row, io, asks }) => {
+				flash(row)
+				if (io !== null) io.run()
+				else if (asks !== null) void actions.perform(asks)
+			})
+			// What the program says fires an action takes the place of the key the application gives it,
+			// and a key the program uses is its own, whatever the application has it do.
+			const binds = triggers.flatMap(({ row }) => {
+				const said = triggerSaid(root, env, row)
+				return said?.kind === 'bind' ? [said.bind] : []
+			})
+			takenBinds.value = new Set(binds.map(sameBind))
+			actions.takeBinds(
+				triggers.flatMap(({ io, asks }) => asks ?? actionIdOf(io) ?? []),
+				binds
+			)
+			// An emitter on the canvas shows each time it fires, whatever goes by it.
+			const shown = cardsOf(root, env).flatMap(card =>
+				isEmitter(card.value) ? [{ row: card.row, emitter: card.value, written: card.bind ?? card.value.description }] : []
+			)
+			watched = watching(watched, shown, flash)
+		},
+		{ immediate: true }
+	)
+	onScopeDispose(() => {
+		running = listening(running, [], () => {})
+		watched = watching(watched, [], () => {})
+	})
+}
+
+/**
+ * What is inspected, as something to do, if it is that: an `IO`, which is done as it is, or an
+ * action that still needs something, which asks for it first unless what is selected is all of it.
+ */
+const toRun = computed((): { label: string; now: boolean; run(): void } | null => {
+	const row = inspected.value
+	if (row === null) return null
+	const value = valueOfRow(document.root.value, document.env.value, row)
+	if (isIO(value)) return { label: value.description, now: true, run: () => void value.run() }
+	const asks = actionAsked(value)
+	if (asks === null) return null
+	const item = actions.allActions[asks]
+	return {
+		label: item === undefined ? asks : actions.labelOf(item),
+		now: actionRunsNow(asks),
+		run: () => void actions.perform(asks),
+	}
+})
+
+/**
+ * What a row that is something to do is, for the inspector to say above it: the action by what the
+ * application calls it, with its icon, and what it still needs before it can be done.
+ */
+function aboutToRun(row: string): { label: string; doc: string | null; icon: string | null } | null {
+	const value = valueOfRow(document.root.value, document.env.value, row)
+	if (isIO(value)) {
+		return { label: value.description, doc: 'Something the application does, when it is run.', icon: actionIcon(value) ?? 'mdi:play-outline' }
+	}
+	const asks = actionAsked(value)
+	if (asks === null) return null
+	const item = actions.allActions[asks]
+	const needs = (item?.params ?? []).filter(({ optional }) => !optional).map(({ name }) => name)
+	return {
+		label: item?.label ?? asks,
+		doc:
+			needs.length === 0
+				? 'Something the application does, when it is run.'
+				: `Something the application does, when it is run. It needs ${needs.join(', ')}: what is selected, if that is all of it, or else it asks.`,
+		icon: actionIcon(value) ?? 'mdi:play-outline',
+	}
+}
+
+/** Whether the action `id` would be done at once: what is selected is all that it still needs. */
+const actionRunsNow = (id: string): boolean => {
+	const item = actions.allActions[id]
+	return item !== undefined && actions.filled(item).missing.length === 0
+}
+
+actions.takeFloatingForm((form, [x, y]) => {
+	const root = programOf(document.root.value)
+	const canvas = $canvas.value
+	const { id, params } = form.action
+	if (root === null || !canvas || params === undefined) return false
+	// What is selected goes where it fits, as it does when the action is done: what was given in the form, over it.
+	const selection = actions.filled(form.action).args
+	const args = params.map((_, i) => form.holes.find(hole => hole.index === i)?.value ?? form.args[i] ?? selection[i])
+	const [root0, env] = [document.root.value, document.env.value]
+	const refer = (row: string): AST | null => {
+		const text = writtenReference(root0, env, row)
+		return text === null ? null : parse(text)
+	}
+	const call = actionCall(id, params, args, refer)
+	const added = call === null ? null : withActionAdded(root, document.env.value, call, nameOfAction(id), canvas.placeAt(x, y))
+	if (added === null) return false
+	setProgram(added.ast, [added.row])
+	return true
+})
+
 
 /** A click on a row, with what the keys held mean, as they do on a canvas and in a list. */
 const $inspector = useTemplateRef<InstanceType<typeof AstEditor>>('$inspector')
@@ -1871,7 +2968,7 @@ function offerAll(offers: readonly Offer[], at: readonly [number, number]): bool
 				: {
 						...shown,
 						perform() {
-							if (written instanceof LetAST) setProgram(written)
+							if (isProgram(written)) setProgram(written)
 							pickingFor.value = null
 							pickListAt.value = null
 						},
@@ -1965,7 +3062,7 @@ const valuePicker = {
 				return pointerAt !== null && offerAll(numbersOfSnap(root, env, path, snap, expected), pointerAt)
 			}
 			const next = snap === null ? null : referredOnto(root, env, path, snap)
-			if (!(next instanceof LetAST)) return false
+			if (!(isProgram(next))) return false
 			setProgram(next)
 			return true
 		}
@@ -2014,8 +3111,12 @@ useEventListener(
 	window,
 	'pointerdown',
 	(event: PointerEvent) => {
-		const item = (event.target as Element | null)?.closest?.('[data-panel="glisp.canvas.project"] .TqParameterTreeItem')
-		const row = item?.querySelector('.row-path')?.getAttribute('data-path')
+		const target = event.target as Element | null
+		const item = target?.closest?.('[data-panel="glisp.canvas.project"] .TqParameterTreeItem')
+		// What is drawn is pulled from the canvas as much as its row is from the list.
+		const row =
+			item?.querySelector('.row-path')?.getAttribute('data-path') ??
+			(target?.closest?.('.CanvasView') ? $canvas.value?.rowAtPoint(event.clientX, event.clientY) : null)
 		dragged = row == null ? null : { row, x: event.clientX, y: event.clientY }
 	},
 	{ capture: true }
@@ -2028,9 +3129,15 @@ useEventListener(window, 'pointermove', (event: PointerEvent) => {
 useEventListener(
 	window,
 	'pointerup',
-	() => {
+	(event: PointerEvent) => {
 		const source = dropOn?.getAttribute('data-takes-drop')
-		if (source != null && dragged !== null && canPick(source, dragged.row)) $inspector.value?.link(source, dragged.row)
+		if (source != null && dragged !== null && canPick(source, dragged.row)) {
+			// It was only ever being brought here, as the canvas it was dragged from can tell by this.
+			event.preventDefault()
+			// Once the canvas has gone back to how it was before the drag, which would undo this with it.
+			const row = dragged.row
+			setTimeout(() => $inspector.value?.link(source, row))
+		}
 		setDropOn(null)
 		dragged = null
 	},
@@ -2121,6 +3228,7 @@ function selectInTree(row: string | null): void {
 						@select="files.switchTo"
 						@close="files.close"
 						@rename="files.rename"
+						:canRename="files.canRename"
 						@move="files.move"
 						@add="files.add()"
 					/>
@@ -2157,23 +3265,31 @@ function selectInTree(row: string | null): void {
 					:origin="origin"
 					:drawing="drawing"
 					:byPoints="tool === 'points'"
+					:actionRunsNow="actionRunsNow"
+					:firing="firing"
+					@askAction="id => void actions.perform(id)"
 					:attributes="toolAttributes"
 					:dimensions="dimensionsOn"
 					:snapping="snappingOn"
 					:snappingBeyond="snappingBeyond"
 					:referring="referringOn"
 					:rulers="rulers"
+					:field="fieldShown"
 					:addingAt="quickAddAt !== null && quickFillAt === null ? quickAddPlace : null"
 					v-model:keptRow="keptRow"
 					v-model:isolation="isolation"
 					v-model:activeBoard="activeBoard"
+					:canLinkCard="(row, path) => canPick(path, row)"
+					@linkCard="(row, path) => $inspector?.link(path, row)"
 					@select="selectOnCanvas"
 					@menu="openCanvasMenu"
+					@handleMenu="openHandleMenu"
 					@attribute="(name, value) => toolDocument.setRoot(withAttribute(toolDocument.root.value, name, value))"
 					@chosen="chooseParts"
 				/>
-				<IsolationBar v-if="crumbs.length > 0" :crumbs="crumbs" @back="backOneLevel" @go="goToCrumb" />
+				<IsolationBar v-if="crumbs.length > 0" :crumbs="crumbs" :style="{ top: `${isolationBarTop}px` }" @back="backOneLevel" @go="goToCrumb" />
 				<WorkStatus />
+				<div ref="$menuFrom" class="menu-from" :style="menuFrom ? { left: `${menuFrom[0]}px`, top: `${menuFrom[1]}px` } : undefined" />
 				<QuickAdd
 					v-if="pickListAt !== null && pickingFor !== null"
 					:items="pickItems"
@@ -2185,6 +3301,7 @@ function selectInTree(row: string | null): void {
 					v-if="quickAddAt !== null"
 					:items="quickAddItems"
 					:at="quickAddAt"
+					:typed="quickAddTyped"
 					:placeholder="quickFillAt === null ? 'Add…' : fillingBlank ? 'Fill…' : 'Replace or wrap…'"
 					@close="quickAddAt = null"
 				/>
@@ -2218,12 +3335,13 @@ function selectInTree(row: string | null): void {
 					<div class="tab-content">
 						<AstEditor
 							ref="$editor"
+							@dragOut="dragRowOut"
 							:document="document"
 							compact
 							layers
-							:hostKey="isToolKey"
+							:hostKey="isHostKey"
 							:commandsFor="commandsFor"
-							:iconOfValue="iconOfPath"
+							:iconOfValue="iconOfValue"
 							:alsoSelected="about"
 							:isolated="isolation"
 							:shownWhole="SHOWN_WHOLE"
@@ -2232,7 +3350,7 @@ function selectInTree(row: string | null): void {
 							:markOf="markOfRow"
 							:faint="row => !isDrawnAt(document.root.value, document.env.value, row)"
 							mainIcon="ph:infinity"
-							:copyAs="rows => svgOfRows(document.root.value, document.env.value, rows)"
+							:copyAs="copiedAsSvg"
 							:pasteAs="bindingsOfSvg"
 							@select="selectInTree"
 							@code="showCode"
@@ -2312,16 +3430,18 @@ function selectInTree(row: string | null): void {
 						:iconOfFunction="iconOfFunction"
 						:picked="chosenParts"
 					>
-						<PaintControls v-if="paintable.length > 0" :document="document" :rows="paintable" />
+						<PaintControls v-if="paintable.length > 0" :document="document" :rows="paintable" @extractOut="extractedOntoCanvas" />
 					</AstMultiInspector>
 					<AstEditor
 						v-else
 						:document="document"
 						:inspect="inspected"
+						:openBlock="openNodes"
 						ref="$inspector"
+						@dragOut="dragRowOut"
 						:valuePicker="valuePicker"
 						:alsoSelected="pickedOut.length > 0 ? pickedOut : chosenParts"
-						:iconOfValue="iconOfPath"
+						:iconOfValue="iconOfValue"
 						:fillBlank="fillBlank"
 						:moreCommandsFor="blockCommandsFor"
 						:pickRow="pickRowInInspector"
@@ -2329,12 +3449,22 @@ function selectInTree(row: string | null): void {
 						@select="pickInInspector"
 						@selectTogether="selectedTogether = $event"
 						@kept="sayKept"
-						:copyAs="rows => svgOfRows(document.root.value, document.env.value, rows)"
+						:copyAs="copiedAsSvg"
 						:pasteAs="bindingsOfSvg"
 						:iconOfFunction="iconOfFunction"
+						:aboutOf="aboutToRun"
 					>
 						<p v-if="selected.length === 0" class="nothing-selected">Nothing selected</p>
-						<PaintControls v-if="paintable.length > 0" :document="document" :rows="paintable" />
+						<!-- Something to do is done from here as well, whatever else there is to see of it. -->
+						<div v-if="toRun !== null" class="run-row">
+							<InputButton
+								:icon="toRun.now ? 'mdi:play' : 'mdi:play-outline'"
+								:label="toRun.now ? 'Run' : 'Run…'"
+								:tooltip="toRun.now ? toRun.label : `${toRun.label}: asks for what it needs first`"
+								@click="toRun.run()"
+							/>
+						</div>
+						<PaintControls v-if="paintable.length > 0" :document="document" :rows="paintable" @extractOut="extractedOntoCanvas" />
 					</AstEditor>
 				</FloatPanel>
 				<FloatPanel
@@ -2344,6 +3474,7 @@ function selectInTree(row: string | null): void {
 					:height="NODES_HEIGHT"
 					label="Node Editor"
 					icon="ph:graph"
+					:menu="[{ label: 'Fit All', icon: 'mdi:fit-to-screen-outline', perform: () => $nodes?.fit(true) }]"
 				>
 					<template #header>
 						<span class="panel-title">
@@ -2354,17 +3485,23 @@ function selectInTree(row: string | null): void {
 					<div class="tab-content">
 						<NodeGraph
 							v-if="graph !== null"
+							ref="$nodes"
 							:key="graphPath ?? ''"
 							:graph="graph"
 							:selected="graphSelected"
 							:iconOf="iconOfNode"
-							@select="selectOnCanvas($event.map(key => rowOfNode(graphPath!, key)))"
+							:tipOf="type => typeTip(type, document.env.value)"
+							:adding="graphAdd !== null"
+							@select="selectNodes"
 							@move="places => editGraph(block => withNodesAt(block, places))"
+							@copy="copyNodesTo"
 							@wire="wireNodes"
-							@result="setResult"
 							@remove="removeNodes"
-							@add="(at, screen) => (graphAdd = { at, screen })"
+							@add="(at, screen, onto, wire) => (graphAdd = { at, screen, onto, wire })"
 							@menu="openNodeMenu"
+							@rename="renameNode"
+							@grow="key => editGraph((block, env) => grown(block, env, key))"
+							@set="(key, input, value) => editGraph((block, env) => withValue(block, env, key, input, value))"
 						/>
 						<p v-else class="nothing-selected">
 							No block is open. Select one and choose Open in Node Editor, or put something in a block.
@@ -2403,40 +3540,9 @@ function selectInTree(row: string | null): void {
 					:active="tool"
 					:arrangement="toolArrangement"
 					@select="tool = $event as typeof tool"
+					@toggle="name => TOGGLES.forEach(toggle => toggle.name === name && (toggle.on.value = !toggle.on.value))"
 					@update:arrangement="toolsKept = $event"
-				>
-					<span class="tools-divider" />
-					<button
-						v-tooltip="{ content: 'Dimensions', shortcut: actions.shortcutOf('view_dimensions') }"
-						class="tool"
-						:class="{ active: dimensionsOn }"
-						aria-label="Dimensions"
-						:aria-pressed="dimensionsOn"
-						@click="dimensionsOn = !dimensionsOn"
-					>
-						<Icon icon="ph:ruler" />
-					</button>
-					<button
-						v-tooltip="{ content: 'Snapping', shortcut: actions.shortcutOf('view_snapping') }"
-						class="tool"
-						:class="{ active: snappingOn }"
-						aria-label="Snapping"
-						:aria-pressed="snappingOn"
-						@click="snappingOn = !snappingOn"
-					>
-						<Icon icon="ph:magnet" />
-					</button>
-					<button
-						v-tooltip="{ content: 'References', shortcut: actions.shortcutOf('view_referring') }"
-						class="tool"
-						:class="{ active: referringOn }"
-						aria-label="References"
-						:aria-pressed="referringOn"
-						@click="referringOn = !referringOn"
-					>
-						<Icon icon="ph:link-simple" />
-					</button>
-				</ToolBar>
+				/>
 			</div>
 		</template>
 	</TqApp>
@@ -2562,6 +3668,20 @@ function selectInTree(row: string | null): void {
 	box-sizing: border-box;
 	height: 100%;
 	padding: var(--tq-pane-padding);
+}
+.menu-from {
+	position: fixed;
+	width: 1px;
+	height: 1px;
+	pointer-events: none;
+}
+
+/* What is inspected is something to do: the button that does it, under what it is given. */
+.run-row {
+	display: flex;
+	justify-content: flex-end;
+	/* In line with the fields above it, which go to the edge of what holds them. */
+	padding-block: var(--tq-gap-control, 9px);
 }
 .nothing-selected {
 	padding-block: 12px;

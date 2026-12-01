@@ -108,8 +108,56 @@ function showRows(rows: readonly string[]): void {
 	editor.revealRangeInCenterIfOutsideViewport(first)
 }
 
+/** Which way the text last went by the editor's own undoing, for the program to go the same way. */
+let wentBy: 'undo' | 'redo' | null = null
+
+/**
+ * CMD+Z here, where the editor has nothing of its own to take back: what was typed is its to
+ * undo, but an edit from elsewhere replaces all that is written, and what it could undo with it.
+ * It is then the program that goes back, as it does anywhere else. Whether it did.
+ */
+function undoProgram(event: KeyboardEvent): boolean {
+	const model = editor?.getModel()
+	if (!editor || !model || event.altKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return false
+	if (event.shiftKey ? model.canRedo() : model.canUndo()) return false
+	const at = editor.getSelections()
+	if (event.shiftKey) props.document.redo()
+	else props.document.undo()
+	// All that is written is replaced, which would leave the cursor at the top.
+	void nextTick(() => {
+		if (at !== null) editor?.setSelections(at)
+	})
+	return true
+}
+
+/** How far the code fades away, at most, where it goes on past the top or the bottom. */
+const FADE = 20
+const fades = ref({ top: 0, bottom: 0 })
+
 function onMount(instance: monaco.editor.IStandaloneCodeEditor): void {
 	editor = instance
+	// Ahead of the editor, which would take the key as its own and do nothing with it.
+	instance.getDomNode()?.addEventListener(
+		'keydown',
+		event => {
+			if (!undoProgram(event)) return
+			event.preventDefault()
+			event.stopPropagation()
+		},
+		{ capture: true }
+	)
+	instance.onDidChangeModelContent(({ isUndoing, isRedoing }) => {
+		wentBy = isUndoing ? 'undo' : isRedoing ? 'redo' : null
+	})
+	// What goes on past the top or the bottom fades away there, by how far there is to go.
+	const fade = (): void => {
+		const [top, all, seen] = [instance.getScrollTop(), instance.getScrollHeight(), instance.getLayoutInfo().height]
+		fades.value = { top: Math.min(FADE, top), bottom: Math.min(FADE, Math.max(0, all - seen - top)) }
+	}
+	instance.onDidScrollChange(fade)
+	instance.onDidLayoutChange(fade)
+	instance.onDidContentSizeChange(fade)
+	fade()
 	showProblem()
 	showRows(props.selected ?? [])
 	// What is only being shown here moves it too, as what is written anew does, and neither
@@ -143,9 +191,22 @@ watch(
 // Whatever can be read shows as it is written, for its result to be watched.
 watch(draft, () => {
 	const current = reading.value
-	if ('ast' in current && sourceOfProgram(current.ast) !== sourceOfProgram(props.document.root.value)) {
-		props.document.setRoot(current.ast)
+	const by = wentBy
+	wentBy = null
+	if (!('ast' in current)) return
+	const source = sourceOfProgram(current.ast)
+	if (source === sourceOfProgram(props.document.root.value)) return
+	// Typing taken back is the program going back to what it was, and not one more edit of it,
+	// which undoing further from anywhere would come to again.
+	const { past, future } = props.document.state()
+	if (by === 'undo') {
+		const was = [...past].reverse().find(program => sourceOfProgram(program) === source)
+		if (was !== undefined) return was === past.at(-1) ? props.document.undo() : props.document.rewind(was)
+	} else if (by === 'redo') {
+		const next = future.at(-1)
+		if (next !== undefined && sourceOfProgram(next) === source) return props.document.redo()
 	}
+	props.document.setRoot(current.ast)
 })
 
 watch(
@@ -182,7 +243,14 @@ defineExpose({ format })
 
 <template>
 	<div class="AstProgramCode" data-selects-rows>
-		<InputCode v-model="draft" class="code" :lang="GLISP" :options="OPTIONS" @mount="onMount" />
+		<InputCode
+			v-model="draft"
+			class="code"
+			:style="{ '--fade-top': `${fades.top}px`, '--fade-bottom': `${fades.bottom}px` }"
+			:lang="GLISP"
+			:options="OPTIONS"
+			@mount="onMount"
+		/>
 		<div v-if="problem !== null" class="problem">
 			<p class="message">{{ problem.message }}</p>
 			<InputButton
@@ -208,6 +276,13 @@ defineExpose({ format })
 .code {
 	flex: 1 1 auto;
 	min-height: 0;
+	mask-image: linear-gradient(
+		to bottom,
+		transparent,
+		#000 var(--fade-top, 0px),
+		#000 calc(100% - var(--fade-bottom, 0px)),
+		transparent
+	);
 }
 /* The panel is the editor, so the field has no box of its own. */
 .AstProgramCode :deep(.TqInputCode),

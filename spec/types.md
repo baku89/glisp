@@ -67,6 +67,7 @@ A conversion that changes a value is never implicit, but for one: a derived type
 | `unit` | `()` |
 | `ast` | Any AST node, as handed over by the host |
 | `IO` | Deferred host effects — opaque values produced by host functions and shell assignment. Parametric: `(IO T)` is an IO that produces a `T` when forced; bare `IO` is sugar for `(IO _)` (see [eval.md](./eval.md)) |
+| `Emitter` | When something happens, as a host knows it. A value that fires with nothing to tell, which a host listens to (see [host-api.md](./host-api.md#emitters)) |
 | `_` (top) | Any value |
 | `!` (bottom) | No value |
 
@@ -264,6 +265,24 @@ When the target type of `^T v` is a function type `(=> [...]: R)` and the input 
 ```
 
 Lifting only happens inside `^T v` against a function type. Outside it a value's identity is unchanged.
+
+## Arithmetic on vectors
+
+`+`, `-`, `*`, `/` and `mod`, and what is of one number, as `abs`, `floor`, `sqrt` and `sin`, are of numbers, and of vectors of numbers too, which they work on component by component:
+
+<!-- test -->
+```glisp
+(+ [1 2] [3 4])            ;; → [4 6]
+(- [5 5])                  ;; → [-5 -5]
+(* [1 2] [3 4])            ;; → [3 8]
+(abs [-1 2])               ;; → [1 2]
+```
+
+- The arguments are all numbers, or all vectors of one length. A number is not made into a vector, so `(+ 1 [2 2])` is `()` with a diagnostic, as `(+ [1 2] [1 2 3])` is.
+- A vector is of numbers, not of vectors.
+- What comes of vectors is a vector as long as they are: `(+ [1 2] [3 4])` is a `[number number]`. It is of numbers, whatever narrower type the arguments had.
+- With no vector among its arguments, such a function is one of numbers. By itself it reads as both: `+` is an `(overload (=> [...xs: number]: number) (=> [...xs: [...number]]: [...number]))`, which is of numbers where it is passed as a function.
+- Working backward goes through each component by itself.
 
 ## Members
 

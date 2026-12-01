@@ -54,7 +54,17 @@ describe('scattering, among what can be added', () => {
 })
 
 describe('scattering in what is drawn with a style', () => {
-	it('leaves the style off, as places are nothing a style takes', async () => {
+	it('is added beside it, made of the path that is drawn, which stays as it is', async () => {
+		const { print } = await import('@glisp/lang')
+		const { withAdded } = await import('./quickAdd')
+		const { paintedRow } = await import('./scene')
+		const root = parse('[a = (style (path.circle [0 0] 10) {stroke: "#ff0000" width: 2})]')
+		const added = withAdded(root as never, env, 'path.scatter', [0, 0], [paintedRow(root, env, 'binding:a')])!
+		expect(print(added.ast)).toBe('[scatter1 = (path.scatter /a/path: 20) a = (style (path.circle [0 0] 10) {stroke: "#ff0000" width: 2})]')
+		expect(sceneOf(added.ast, env).map(({ draw }) => draw).sort()).toEqual([...Array.from({ length: 20 }, () => 'point'), 'path'].sort())
+	})
+
+	it('would leave the style off if it went around it, which is how it is known not to', async () => {
 		const { print } = await import('@glisp/lang')
 		const { filtersFor, wrappedAt } = await import('@glisp/tweeq/filters')
 		const { paintedRow, valueOfRow, withoutUnfitStyle } = await import('./scene')
@@ -64,7 +74,7 @@ describe('scattering in what is drawn with a style', () => {
 			const around = wrappedAt(root, env, paintedRow(root, env, 'binding:a'), filter, 'a')!
 			return withoutUnfitStyle(root, around, env, 'binding:a')
 		}
-		expect(print(wrap('path.scatter'))).toBe('{main = [a = (path.scatter a = (path.circle [0 0] 10) 20)]}')
+		expect(print(wrap('path.scatter'))).toBe('[a = (path.scatter a = (path.circle [0 0] 10) 20)]')
 		expect(sceneOf(wrap('path.scatter'), env).map(({ draw }) => draw)).toEqual(Array.from({ length: 20 }, () => 'point'))
 		// What gives a path goes on being drawn as it was.
 		expect(print(wrap('path.offset'))).toContain('(style (path.offset a = (path.circle [0 0] 10)')
@@ -86,13 +96,13 @@ describe('a point cloud', () => {
 		const type = evaluate(expression('PointCloud'), env).value as { fits(value: unknown): boolean }
 		expect(type.fits([[0, 0], [1, 2]])).toBe(true)
 		expect(type.fits([1, 2])).toBe(false)
-		const scene = sceneOf(parse('{f = (=> [n: number]: PointCloud [[0 0] [n 10]]) main = [a = (f 3)]}'), env)
+		const scene = sceneOf(parse('[f = (=> [n: number]: PointCloud [[0 0] [n 10]]) a = (f 3)]'), env)
 		expect(scene.map(({ draw }) => draw)).toEqual(['point', 'point'])
 	})
 })
 
 describe('a place of a point cloud, to snap to', () => {
-	const SOURCE = `{main = [point1 = ^point [500 500] cloud = (path.scatter ${CIRCLE} 5)]}`
+	const SOURCE = `[point1 = ^point [500 500] cloud = (path.scatter ${CIRCLE} 5)]`
 
 	it('is each of them, where it is drawn, said by which of them it is', async () => {
 		const { print } = await import('@glisp/lang')
@@ -112,7 +122,7 @@ describe('a place of a point cloud, to snap to', () => {
 
 	it('is not there for a point by itself more than once', async () => {
 		const { snapPointsOf } = await import('./scene')
-		const root = parse('{main = [point1 = ^point [500 500]]}')
+		const root = parse('[point1 = ^point [500 500]]')
 		expect(snapPointsOf(root, env, sceneOf(root, env)).filter(({ at }) => at[0] === 500)).toHaveLength(1)
 	})
 })
@@ -159,7 +169,7 @@ describe('what a hull goes around, pointed at', () => {
 	it('is a point cloud, referred to where nothing was yet', async () => {
 		const { check, print } = await import('@glisp/lang')
 		const { referredOnto, valueOfRow } = await import('./scene')
-		const root = parse(`{main = [h = (path.convexHull ()) s = (path.scatter ${CIRCLE} 50)]}`)
+		const root = parse(`[h = (path.convexHull ()) s = (path.scatter ${CIRCLE} 50)]`)
 		const next = referredOnto(root, env, 'binding:h/arg0', { at: [0, 0], label: '', target: 'binding:s' })!
 		expect(print(next)).toMatch(/h = \(path\.convexHull \S*s\)/)
 		expect(check(next, env).filter(({ level }) => level === 'error')).toEqual([])
@@ -169,7 +179,7 @@ describe('what a hull goes around, pointed at', () => {
 })
 
 describe('a hull added with something selected', () => {
-	const root = parse(`{main = [s = (path.scatter ${CIRCLE} 50) c = ${CIRCLE} d = (path.rect [0 0] [10 10])]}`) as never
+	const root = parse(`[s = (path.scatter ${CIRCLE} 50) c = ${CIRCLE} d = (path.rect [0 0] [10 10])]`) as never
 
 	it('goes around what is selected, which stays as it is', async () => {
 		const { print } = await import('@glisp/lang')
@@ -185,7 +195,7 @@ describe('a hull added with something selected', () => {
 describe('what is listed under places scattered', () => {
 	it('is the path they are in, and not how many there are', async () => {
 		const { rowsListedIn } = await import('./scene')
-		const root = parse(`{main = [s = (path.scatter c = ${CIRCLE} 20) h = (path.convexHull s)]}`)
+		const root = parse(`[s = (path.scatter c = ${CIRCLE} 20) h = (path.convexHull s)]`)
 		expect(rowsListedIn(root, env, 'binding:s')).toEqual(['binding:s/arg0'])
 	})
 })

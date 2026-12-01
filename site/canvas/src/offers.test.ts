@@ -8,7 +8,7 @@ import { parse } from './program.testing'
 import { sceneOf, snapPointsOf } from './scene'
 
 const env: Env = withGraphics(buildPrelude())
-const root = parse('{main = [r = (path.rect [10 20] [100 50]) c = (path.circle [0 0] 5)]}')
+const root = parse('[r = (path.rect [10 20] [100 50]) c = (path.circle [0 0] 5)]')
 const expectedAt = (path: string) => reach(root, env, path)!.chain.at(-1)!.expected as TypeValue
 const find = (offers: readonly Offer[], ...labels: string[]): Offer | undefined => {
 	const [first, ...rest] = labels
@@ -22,7 +22,7 @@ describe('what something pointed at offers, where it is not what is asked for', 
 		const x = find(offers, 'Snaps', 'Top Right', 'X')
 		expect(x).toBeDefined()
 		// Its right, which is as far along as the rect's origin and size are, together.
-		expect(print(x!.written!)).toContain('c = (path.circle [0 0] (+ ../../r/origin:/0 ../../r/size:/0))')
+		expect(print(x!.written!)).toContain('c = (path.circle [0 0] (+ /r/origin:/0 /r/size:/0))')
 	})
 
 	it('has its parameters, and a place among them as a whole where a place is asked for', () => {
@@ -40,7 +40,7 @@ describe('what something pointed at offers, where it is not what is asked for', 
 })
 
 describe('a place pointed at where a number is asked for', () => {
-	const line = parse('{main = [p = (path.polyline [-93.5 0] [-55.3 10] [20 71.9])]}')
+	const line = parse('[p = (path.polyline [-93.5 0] [-55.3 10] [20 71.9])]')
 	const at = (path: string) => reach(line, env, path)!.chain.at(-1)!.expected as TypeValue
 	const labels = (offers: readonly Offer[]) => offers.map(({ label, detail }) => `${label} ${detail}`)
 

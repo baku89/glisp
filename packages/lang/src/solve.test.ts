@@ -202,6 +202,27 @@ describe('solve — held', () => {
 	})
 })
 
+describe('solve — what is wanted as it already is', () => {
+	it('follows what was asked to change, where it refers to that', () => {
+		// Both are `a`, and only the first is asked to be anything else.
+		expect(edited('{a = 1 r = [a a]}', [5, 1])).toBe('{a = 5 r = [a a]}')
+		expect(edited('{a = 1 r = [a a]}', [1, 5])).toBe('{a = 5 r = [a a]}')
+	})
+
+	it('does so within a record, as one field that refers to another does', () => {
+		expect(edited('{r = {in: ./out: out: [1 2]}}', { in: [5, 7], out: [1, 2] })).toBe('{r = {in: ./out: out: [5 7]}}')
+		expect(edited('{r = {in: ./out: out: [1 2]}}', { in: [1, 2], out: [5, 7] })).toBe('{r = {in: ./out: out: [5 7]}}')
+	})
+
+	it('still fails where both are asked to be different things', () => {
+		expect(edited('{a = 1 r = [a a]}', [5, 7])).toBeNull()
+	})
+
+	it('still fails where one value is asked for, which it cannot come to', () => {
+		expect(edited('{a = 1 r = (+ a a)}', 10)).toBeNull()
+	})
+})
+
 describe('solve — what cannot add up', () => {
 	it('reports a name that would need two values', () => {
 		const f = 'f = (=> [x: number]: [number number] [x x])'
@@ -479,5 +500,22 @@ describe('solve — a node inside what is pinned', () => {
 		const first = (r: AST) => (bare(r) as CallAST).args[0]!
 		const { ast } = inside('{r = (+ 1 @2)}', first, 5)
 		expect(ast && print(ast)).toBe('{r = (+ 5 @2)}')
+	})
+})
+
+describe('solve — arithmetic on vectors', () => {
+	it('works each component back by itself', () => {
+		expect(edited('{a = [1 2] r = (- [10 10] a)}', [5, 5])).toBe('{a = [5 5] r = (- [10 10] a)}')
+		expect(edited('{a = [1 2] r = (+ a [10 10])}', [15, 20])).toBe('{a = [1 2] r = (+ a [14 18])}')
+		expect(edited('{a = [4 9] r = (sqrt a)}', [3, 4])).toBe('{a = [9 16] r = (sqrt a)}')
+	})
+
+	it('leaves a component that can be whatever it comes to', () => {
+		expect(edited('{a = [1 2] r = (- [10 10] a)}', [5, UNSET])).toBe('{a = [5 2] r = (- [10 10] a)}')
+	})
+
+	it('has no way back where a component has none', () => {
+		expect(edited('{a = [1 2] r = (* a [0 1])}', [5, 5])).toBe('{a = [1 2] r = (* a [5 2.5])}')
+		expect(edited('{r = (* [0 1] [0 1])}', [5, 5])).toBeNull()
 	})
 })

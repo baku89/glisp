@@ -1,7 +1,7 @@
 import { buildPrelude, type Env, evaluate, parse, print } from '@glisp/lang'
 import { describe, expect, it } from 'vitest'
 
-import { keptReferences } from './keptReferences'
+import { keptReferences, keptValues, withStepKept } from './keptReferences'
 import { withoutRows } from './rowsClipboard'
 
 const env: Env = buildPrelude()
@@ -46,3 +46,36 @@ describe('what referred to what has been taken away', () => {
 		expect(removing('{a = 10 b = 2 c = (+ b 1)}', ['binding:a'])).toEqual({ source: '{b = 2 c = (+ b 1)}', rows: [] })
 	})
 })
+
+describe('what referred into what has been worked out a step', () => {
+	const stepping = (source: string, rows: string[], command: 'step' | 'all' = 'all'): string | null => {
+		const next = withStepKept(parse(source), env, rows, command)
+		return next === null ? null : print(next)
+	}
+
+	it('is written as what it came to, where it no longer comes to that', () => {
+		// The second of what is added is not there once the sum is one number.
+		expect(stepping('{a = (+ 1 2) b = /a/xs:/1}', ['binding:a'])).toBe('{a = 3 b = 2}')
+		expect(stepping('{a = [(+ 1 2) 5] b = (* /a/0/xs:/0 10)}', ['binding:a'])).toBe('{a = [3 5] b = (* 1 10)}')
+	})
+
+	it('stays a reference where it still comes to the same', () => {
+		expect(stepping('{a = (+ 1 2) b = a c = (+ a 1)}', ['binding:a'])).toBe('{a = 3 b = a c = (+ a 1)}')
+		expect(stepping('{a = [(+ 1 2) 5] b = /a/1}', ['binding:a'])).toBe('{a = [3 5] b = /a/1}')
+	})
+
+	it('keeps what was said of the reference, and what it is cast to', () => {
+		expect(stepping('{a = (+ 1 2) b = ^{label: "B"} /a/xs:/1}', ['binding:a'])).toBe('{a = 3 b = ^{label: "B"} 2}')
+	})
+
+	it('is nothing where nothing was worked out', () => {
+		expect(stepping('{a = 3 b = a}', ['binding:a'])).toBeNull()
+	})
+
+	it('leaves the program as the step has it where nothing referred into it', () => {
+		const before = parse('{a = (+ 1 2) b = 4}')
+		const after = parse('{a = 3 b = 4}')
+		expect(keptValues(before, after, env)).toEqual({ ast: after, rows: [] })
+	})
+})
+

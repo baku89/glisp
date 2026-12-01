@@ -7,7 +7,7 @@
  * Currently bound:
  * - primitive types: `number`, `string`, `boolean`, `unit`, `_` (top),
  *   `!` (bottom), `IO`
- * - arithmetic (variadic): `+`, `-`, `*`, `/`
+ * - arithmetic (variadic): `+`, `-`, `*`, `/`, of numbers or of vectors of one length
  * - comparison (chain): `<`, `>`, `<=`, `>=`, `==`, `!=`
  * - utilities: `not`, `identity`, `show`, `first`, `last`, `count`
  *
@@ -20,12 +20,14 @@ import {
 	MetaAST,
 	RecordAST,
 	type AST,
+	type Diagnostic,
 	type Env,
 	UNIT,
 	VecAST,
 } from './types.js'
 import {
 	booleanType,
+	Emitter,
 	type HostInverse,
 	IO,
 	isGlispClosure,
@@ -34,6 +36,9 @@ import {
 	makeTopLevel,
 	makeTupleType,
 	makeType,
+	type Specialize,
+	typeFits,
+	unwrapLazy,
 	makeTypedFn,
 	makeTypeVar,
 	failing,
@@ -50,6 +55,7 @@ import {
 	withDoc,
 	withExpansion,
 	withInverse,
+	withMembers,
 	withOptional,
 	withSignature,
 } from './eval.js'
@@ -99,28 +105,48 @@ const invertOr: HostInverse = (index, result, args) =>
 			? undefined
 			: false
 
-const invertAdd: HostInverse = (index, result, args) =>
-	(result as number) - sumOf(without(args, index))
-
-const invertMultiply: HostInverse = (index, result, args) => {
-	const others = productOf(without(args, index))
-	return unlessZero(others, () => (result as number) / others)
+/**
+ * An inverse of numbers, for vectors too: each component is worked back by itself,
+ * and one that can be whatever it comes to stays so.
+ */
+const eachComponent = (inverse: HostInverse): HostInverse => (index, result, args, context) => {
+	if (!Array.isArray(result)) {
+		return args.every(arg => typeof arg === 'number')
+			? inverse(index, result, args, context)
+			: undefined
+	}
+	if (!args.every(arg => Array.isArray(arg) && arg.length === result.length)) return undefined
+	const needed = result.map((wanted, i) =>
+		wanted === UNSET
+			? UNSET
+			: inverse(index, wanted, args.map(arg => (arg as unknown[])[i]), context)
+	)
+	return needed.includes(undefined) ? undefined : needed
 }
 
-const invertSubtract: HostInverse = (index, result, args) => {
+const invertAdd = eachComponent((index, result, args) =>
+	(result as number) - sumOf(without(args, index))
+)
+
+const invertMultiply = eachComponent((index, result, args) => {
+	const others = productOf(without(args, index))
+	return unlessZero(others, () => (result as number) / others)
+})
+
+const invertSubtract = eachComponent((index, result, args) => {
 	const wanted = result as number
 	if (args.length === 1) return -wanted
 	if (index === 0) return wanted + sumOf(args.slice(1))
 	return (args[0] as number) - sumOf(without(args.slice(1), index - 1)) - wanted
-}
+})
 
-const invertDivide: HostInverse = (index, result, args) => {
+const invertDivide = eachComponent((index, result, args) => {
 	const wanted = result as number
 	if (args.length === 1) return unlessZero(wanted, () => 1 / wanted)
 	if (index === 0) return wanted * productOf(args.slice(1))
 	const others = productOf(without(args.slice(1), index - 1))
 	return unlessZero(wanted * others, () => (args[0] as number) / (wanted * others))
-}
+})
 
 const invertPower: HostInverse = (index, result, args) => {
 	const wanted = result as number
@@ -162,6 +188,123 @@ function makeIOType(payload: TypeValue): TypeValue {
 
 export const ioType: TypeValue = makeIOType(topType)
 
+// -----------------------------------------------------------------------------
+// Putting effects together
+// -----------------------------------------------------------------------------
+// Each makes an `IO` of others, and does nothing until a host runs what it made:
+// then the parts are done in order, and what each comes to goes on to the next.
+// A function given to one is called as the effect is run, and not before.
+
+const NOTHING_DONE = IO.returning('nothing', () => ({ value: UNIT, diagnostics: [] }))
+
+const asIO = (value: unknown): IO => (value instanceof IO ? value : NOTHING_DONE)
+
+function makeIOMembers(): Record<string, unknown> {
+	const ioOf = (payload: TypeValue): TypeValue => makeIOType(payload)
+	const said = (doc: string, label: string, fn: TypedHostFn): TypedHostFn => withDoc(fn, doc, label)
+
+	const pure = withSignature(
+		makeTypedFn([topType], ioType, value => IO.returning('nothing', () => ({ value, diagnostics: [] })), ['value']),
+		generic(['T'], { value: T }, ioOf(T))
+	)
+
+	const map = withSignature(
+		makeTypedFn(
+			[ioType, makeFunctionType([topType], topType, { paramNames: ['x'] })],
+			ioType,
+			(io, f) =>
+				IO.returning(asIO(io).description, () => {
+					const { value, diagnostics } = asIO(io).perform()
+					return { value: (f as (x: unknown) => unknown)(value), diagnostics }
+				}),
+			['io', 'f']
+		),
+		generic(['T', 'U'], { io: ioOf(T), f: makeFunctionType([T], U, { paramNames: ['x'] }) }, ioOf(U))
+	)
+
+	const bind = withSignature(
+		makeTypedFn(
+			[ioType, makeFunctionType([topType], ioType, { paramNames: ['x'] })],
+			ioType,
+			(io, f) =>
+				IO.returning(`${asIO(io).description}, then what comes of it`, () => {
+					const first = asIO(io).perform()
+					const next = (f as (x: unknown) => unknown)(first.value)
+					// What it gives that is no effect is what it comes to, with nothing more done.
+					if (!(next instanceof IO)) return { value: next, diagnostics: first.diagnostics }
+					const second = next.perform()
+					return { value: second.value, diagnostics: [...first.diagnostics, ...second.diagnostics] }
+				}),
+			['io', 'f']
+		),
+		generic(['T', 'U'], { io: ioOf(T), f: makeFunctionType([T], ioOf(U), { paramNames: ['x'] }) }, ioOf(U))
+	)
+
+	const seq = withSignature(
+		makeTypedFn(
+			[],
+			ioType,
+			(...ios) => {
+				const all = ios.map(asIO)
+				return IO.returning(all.map(({ description }) => description).join(', then ') || 'nothing', () => {
+					let value: unknown = UNIT
+					const diagnostics: Diagnostic[] = []
+					for (const io of all) {
+						const done = io.perform()
+						value = done.value
+						diagnostics.push(...done.diagnostics)
+					}
+					return { value, diagnostics }
+				})
+			},
+			[],
+			ioType,
+			'ios'
+		),
+		makeFunctionType([], ioType, { variadicTail: ioType, variadicName: 'ios' })
+	)
+
+	const all = withSignature(
+		makeTypedFn(
+			[vectorOf(ioType)],
+			ioType,
+			ios => {
+				const each = (ios as unknown[]).map(asIO)
+				return IO.returning(each.map(({ description }) => description).join(', ') || 'nothing', () => {
+					const values: unknown[] = []
+					const diagnostics: Diagnostic[] = []
+					for (const io of each) {
+						const done = io.perform()
+						values.push(done.value)
+						diagnostics.push(...done.diagnostics)
+					}
+					return { value: values, diagnostics }
+				})
+			},
+			['ios']
+		),
+		generic(['T'], { ios: vectorOf(ioOf(T)) }, ioOf(vectorOf(T)))
+	)
+
+	const when = makeTypedFn([booleanType, ioType], ioType, (condition, io) => (condition === true ? asIO(io) : NOTHING_DONE), ['condition', 'io'])
+
+	return {
+		none: NOTHING_DONE,
+		pure: said('An effect that does nothing, and comes to `value`.', 'Pure', pure),
+		map: said('`io`, coming to what `f` makes of what it came to.', 'Map', map),
+		bind: said('`io`, and then the effect that `f` gives for what it came to: it comes to what that does.', 'Bind', bind),
+		seq: said('Each of `ios` in order, as one effect: it comes to what the last does.', 'Sequence', seq),
+		all: said('Each of `ios` in order, as one effect: it comes to what each came to, as a vector.', 'All', all),
+		when: said('`io` if `condition` is true, and nothing otherwise.', 'When', when),
+	}
+}
+
+/** One that never fires, for where an emitter is wanted and there is none. */
+const NEVER = new Emitter('never', () => () => {})
+
+/** When something happens, as a host knows it. See `Emitter`. */
+export const emitterType: TypeValue = makeType('Emitter', v => v instanceof Emitter, NEVER)
+
 /**
  * `vector`: any vector. As a constructor, `(vector T)` is `[...T]`.
  */
@@ -199,6 +342,9 @@ function generic(
 	})
 }
 
+// What is done with effects goes with their type, as `IO.seq` and `IO.map`.
+withMembers(ioType, makeIOMembers())
+
 // -----------------------------------------------------------------------------
 // Operator helpers — variadic by default
 // -----------------------------------------------------------------------------
@@ -215,6 +361,94 @@ const numberOneType: TypeValue = makeType(
 	1
 )
 
+/** What arithmetic takes past numbers: vectors of numbers, to work on component by component. */
+const numbers: TypeValue = vectorOf(numberType)
+
+/**
+ * Work on numbers, or on vectors of one length component by component. A number and
+ * a vector do not go together, and neither do vectors of different lengths.
+ */
+function eachNumber(args: readonly unknown[], fold: (xs: number[]) => number): unknown {
+	if (args.every(arg => typeof arg === 'number')) return fold(args as number[])
+	const vectors = args.filter((arg): arg is number[] => Array.isArray(arg))
+	if (vectors.length !== args.length) {
+		failing('a number and a vector do not go together')
+		return UNIT
+	}
+	const length = vectors[0]!.length
+	if (vectors.some(v => v.length !== length)) {
+		failing(`vectors of different lengths do not go together: ${vectors.map(v => v.length).join(' and ')}`)
+		return UNIT
+	}
+	return vectors[0]!.map((_, i) => fold(vectors.map(v => v[i]!)))
+}
+
+/** How many numbers a type's values have: 0 for a number, `'any'` for a vector that does not say. */
+function numbersIn(type: TypeValue): number | 'any' | null {
+	let t = unwrapLazy(type)
+	while (t.shape.kind === 'refine') t = unwrapLazy(t.shape.base)
+	if (t.typeName === '_' || t.shape.kind === 'var') return null
+	if (typeFits(t, numberType)) return 0
+	if (!typeFits(t, numbers)) return null
+	return t.shape.kind === 'tuple' && t.shape.rest === undefined ? t.shape.elements.length : 'any'
+}
+
+/**
+ * A function of numbers, which is of vectors when it is given them: as long as they are,
+ * each parameter and what it gives. `of` makes the function type for what its numbers are,
+ * with nothing for plain numbers.
+ */
+function ofNumbersOrVectors(of: (numeric: TypeValue | null) => TypeValue): TypeValue {
+	const plain = of(null)
+	const specialize: Specialize = args => {
+		const counts = args.map(numbersIn).filter(count => count !== null)
+		if (counts.every(count => count === 0)) return plain
+		if (counts.includes(0)) return { error: 'a number and a vector do not go together' }
+		const lengths = [...new Set(counts.filter(count => count !== 'any'))]
+		if (lengths.length > 1) {
+			return { error: `vectors of different lengths do not go together: ${lengths.join(' and ')}` }
+		}
+		return of(
+			lengths.length === 0
+				? numbers
+				: makeTupleType(new Array<TypeValue>(lengths[0] as number).fill(numberType))
+		)
+	}
+	// By itself it is the one of numbers, and reads as both, as what is one of several does
+	return {
+		...plain,
+		typeName: `(overload ${plain.typeName} ${of(numbers).typeName})`,
+		shape: { ...plain.shape, specialize } as TypeValue['shape'],
+	}
+}
+
+/** A variadic function of numbers, or of vectors of one length, `fold` being what it is of numbers. */
+function variadicArithmetic(fold: (xs: number[]) => number, identity: TypeValue): TypedHostFn {
+	return withSignature(
+		makeTypedFn([], numberType, (...xs) => eachNumber(xs, fold), [], identity, 'xs', numbers),
+		ofNumbersOrVectors(numeric =>
+			makeFunctionType([], numeric ?? numberType, {
+				variadicTail: numeric ?? identity,
+				variadicName: 'xs',
+			})
+		)
+	)
+}
+
+/** A function of so many numbers, or of as many vectors of one length. */
+function componentwise(
+	names: ReadonlyArray<string>,
+	f: (...xs: number[]) => number
+): TypedHostFn {
+	const params = names.map(() => numberType)
+	return withSignature(
+		makeTypedFn(params, numberType, (...xs) => eachNumber(xs, ns => f(...ns)), names, undefined, undefined, numbers),
+		ofNumbersOrVectors(numeric =>
+			makeFunctionType(names.map(() => numeric ?? numberType), numeric ?? numberType, { paramNames: names })
+		)
+	)
+}
+
 /**
  * `+` and `*` style: fold every arg through `op`, starting from the operator's
  * identity, so `(+)` is 0 and `(*)` is 1.
@@ -226,19 +460,7 @@ function variadicNumFold(
 	op: (a: number, b: number) => number,
 	identity: TypeValue
 ): TypedHostFn {
-	return withSignature(
-		makeTypedFn(
-			[],
-			numberType,
-			(...xs) => (xs as number[]).reduce(op, identity.default as number),
-			[],
-			identity
-		),
-		makeFunctionType([], numberType, {
-			variadicTail: identity,
-			variadicName: 'xs',
-		})
-	)
+	return variadicArithmetic(xs => xs.reduce(op, identity.default as number), identity)
 }
 
 /** `and` and `or` style: with nothing to go on, each gives its identity. */
@@ -271,24 +493,11 @@ function variadicNumLeftFold(
 	identity: number,
 	tailType: TypeValue
 ): TypedHostFn {
-	return withSignature(
-		makeTypedFn(
-			[],
-			numberType,
-			(...args) => {
-				const xs = args as number[]
-				if (xs.length === 0) return identity
-				if (xs.length === 1) return op(identity, xs[0]!)
-				return xs.slice(1).reduce(op, xs[0]!)
-			},
-			[],
-			tailType
-		),
-		makeFunctionType([], numberType, {
-			variadicTail: tailType,
-			variadicName: 'xs',
-		})
-	)
+	return variadicArithmetic(xs => {
+		if (xs.length === 0) return identity
+		if (xs.length === 1) return op(identity, xs[0]!)
+		return xs.slice(1).reduce(op, xs[0]!)
+	}, tailType)
 }
 
 /**
@@ -365,7 +574,7 @@ function makePower(multiply: TypedHostFn): TypedHostFn {
 const PARAMS: Readonly<
 	Record<string, Readonly<Record<string, readonly [label: string, doc: string]>>>
 > = {
-	'+': { xs: ['Values', 'The numbers to add up.'] },
+	'+': { xs: ['Values', 'The numbers to add up, or vectors of one length.'] },
 	'*': { xs: ['Values', 'The numbers to multiply.'] },
 	and: { xs: ['Values', 'The booleans that all have to be true.'] },
 	or: { xs: ['Values', 'The booleans of which one has to be true.'] },
@@ -579,7 +788,7 @@ export function buildPrelude(): Env {
 	): TypedHostFn => makeTypedFn([ta, tb], ret, (a, b) => f(a, b), names)
 
 	const numUnary = (f: (n: number) => number, name = 'x'): TypedHostFn =>
-		fn1(numberType, numberType, n => f(n as number), name)
+		componentwise([name], f)
 
 	const hostBindings: Record<string, AST> = {
 		// -----------------------------------------------------------------
@@ -596,23 +805,27 @@ export function buildPrelude(): Env {
 			host(vectorType)
 		),
 		IO: bind(
-			'Deferred host effect. Parametric: `(IO T)` produces a `T` when forced.',
+			'Deferred host effect. Parametric: `(IO T)` produces a `T` when forced. Effects are put together with `IO.seq`, `IO.map`, `IO.bind` and the like.',
 			host(ioType)
+		),
+		Emitter: bind(
+			'When something happens, as a host knows it: a key pressed, or time gone by. A host runs an `IO` each time one fires, where `^{on: ...}` says so.',
+			host(emitterType)
 		),
 
 		// -----------------------------------------------------------------
 		// Arithmetic
 		// -----------------------------------------------------------------
 		'+': bind(
-			'Adds up `xs`. With nothing to add, it is 0.',
+			'Adds up `xs`: numbers, or vectors of one length, component by component. With nothing to add, it is 0.',
 			host(withInverse(variadicNumFold((a, b) => a + b, numberType), invertAdd))
 		),
 		'*': bind(
-			'Multiplies `xs` together. With nothing to multiply, it is 1.',
+			'Multiplies `xs` together: numbers, or vectors of one length, component by component. With nothing to multiply, it is 1.',
 			host(withInverse(multiply, invertMultiply))
 		),
 		'-': bind(
-			'Takes the rest of `xs` away from the first. With just one, it flips the sign.',
+			'Takes the rest of `xs` away from the first: numbers, or vectors of one length, component by component. With just one, it flips the sign.',
 			host(withInverse(variadicNumLeftFold((a, b) => a - b, 0, numberType), invertSubtract))
 		),
 		'/': bind(
@@ -621,16 +834,16 @@ export function buildPrelude(): Env {
 		),
 		mod: bind(
 			'What is left after dividing `a` by `b`. There is nothing left of dividing by 0.',
-			host(fn2(numberType, numberType, numberType, (a, b) => {
+			host(componentwise(['a', 'b'], (a, b) => {
 				if (b === 0) failing('cannot divide by 0')
-				return (a as number) % (b as number)
+				return a! % b!
 			}))
 		),
 		'**': bind(
 			'`base` raised to the power of `exp`.',
 			host(withInverse(makePower(multiply), invertPower))
 		),
-		sqrt: bind('The square root of `x`. A negative number has none, and gives NaN.', host(withInverse(numUnary(Math.sqrt), (_, result) => (result as number) ** 2))),
+		sqrt: bind('The square root of `x`. A negative number has none, and gives NaN.', host(withInverse(numUnary(Math.sqrt), eachComponent((_, result) => (result as number) ** 2)))),
 		abs: bind('How far `x` is from 0.', host(numUnary(Math.abs))),
 		sign: bind('−1, 0 or 1, by whether `x` is below, at or above 0.', host(numUnary(Math.sign))),
 		floor: bind('Rounds `x` down to a whole number.', host(numUnary(Math.floor))),

@@ -1,12 +1,18 @@
 <script setup lang="ts">
-import { type AST, type Diagnostic, type Env, infer, isHidden, isPinned, readByName, UNIT, unwrapLazy, UNSET } from '@glisp/lang'
+import { type AST, type Diagnostic, type Env, type TypeValue, MetaAST, SymAST, infer, isHidden, isPinned, readByName, UNIT, unwrapLazy, UNSET } from '@glisp/lang'
 import { InputColor } from 'tweeq/InputColor'
+import type { ColorPreset } from 'tweeq/InputColor/types'
+import { InputCurve } from 'tweeq/InputCurve'
+import { InputBind } from 'tweeq/InputBind'
+import { InputButton } from 'tweeq/InputButton'
 import { InputDropdown } from 'tweeq/InputDropdown'
 import { InputEnum } from 'tweeq/InputEnum'
+import { InputGradient } from 'tweeq/InputGradient'
 import { InputGroup } from 'tweeq/InputGroup'
 import { InputNumber } from 'tweeq/InputNumber'
 import { InputSeed } from 'tweeq/InputSeed'
 import { vTooltip } from 'tweeq/Tooltip'
+import { InputIcon } from 'tweeq/InputIcon'
 import { InputString } from 'tweeq/InputString'
 import { InputSwitch } from 'tweeq/InputSwitch'
 import { InputTextBase } from 'tweeq/InputTextBase'
@@ -21,7 +27,7 @@ import InputUnit from './InputUnit.vue'
 import { editMenuItems } from './menu'
 import type { Place } from './multiRows'
 import { displayedAs } from './numberField'
-import { BLANK_FILLER, FUNCTION_ICON, HOST_KEY, LOCKED, RATIO_KEEPER, SOLVER } from './selection'
+import { BLANK_FILLER, BLOCK_OPENER, FUNCTION_ICON, HOST_KEY, LAYERS, LOCKED, RATIO_KEEPER, SOLVER } from './selection'
 import {
 	canSolve,
 	editorOfValue,
@@ -34,13 +40,17 @@ import {
 	numberOptionsAt,
 	problemOf,
 	type Slot,
+	colorsInScope,
+	referredOf,
+	saidOf,
 	sourceOf,
 	summaryOf,
 	countOf,
 	viewOf,
 	withLiteral,
 } from './structure'
-import { choiceRequests } from './choices'
+import { choiceRequests, easeWriter } from './choices'
+import { describeType } from './typeTip'
 
 type InputPosition = 'start' | 'middle' | 'end'
 
@@ -71,6 +81,15 @@ const emit = defineEmits<{
 }>()
 
 const ast = computed(() => props.entry.ast)
+/** A block where a host shows blocks as nodes: what there is to do with it here is to open it there. */
+const blockOpener = inject(BLOCK_OPENER, null)
+const inLayers = inject(LAYERS, false)
+const opensAsNodes = computed(
+	() =>
+		blockOpener !== null &&
+		!inLayers &&
+		(ast.value.kind === 'meta' ? ast.value.expr : ast.value).kind === 'let'
+)
 // By where it is, in the program as it is now, as several can change at once: another
 // of them may have changed it since this was drawn.
 const lockedAround = inject(LOCKED, null)
@@ -119,40 +138,53 @@ const onlyRefers = computed(
 		solvableNumbers.value === null
 )
 
-/** What the field shows while it is not being edited. */
+/** What `value` is, where it is not something to read on a row: what its type is called, and not how it would be written. */
+const called = (value: unknown, of: AST, env: Env): string => {
+	if (value === UNIT) return 'Nothing'
+	if (typeof value === 'number') return String(Number(value.toFixed(4)))
+	if (typeof value === 'string' || typeof value === 'boolean') return String(value)
+	if (typeof value === 'function') return saidOf(of, env)
+	const type = infer(readByName(of), env)
+	const about = describeType(type, env)
+	// A record with no name of its own says how much it holds, as a vector of many does.
+	const shape = type === null ? null : unwrapLazy(type).shape
+	if (shape?.kind === 'record' && about?.label === 'Record') {
+		return `${shape.fields.size} field${shape.fields.size === 1 ? '' : 's'}`
+	}
+	return about?.label ?? saidOf(of, env)
+}
+
+/**
+ * What the field shows while it is not being edited: what is there, said as what it is. How it is
+ * written is only seen by going into it.
+ */
 const shown = computed(() => {
 	if (props.entry.display !== undefined) return props.entry.display
-	if (onlyRefers.value) return sourceOf(ast.value)
+	if (onlyRefers.value) return referredOf(ast.value) ?? saidOf(ast.value, props.entry.env)
 	const value = result.value?.value
 	// What holds many of what is not to be read on a row says how many, and of what.
 	const count = countOf(value, props.entry.expected)
 	if (count !== null) return count
 	if (summary.value !== null) return summary.value
-	if (result.value === null || typeof value === 'function') {
-		return sourceOf(ast.value)
-	}
-	if (value === UNIT) return '()'
-	if (typeof value === 'number') return String(Number(value.toFixed(4)))
-	if (typeof value === 'string') return value
-	// What a host has made its own type goes by that, rather than what it is made of.
-	const type = infer(readByName(ast.value), props.entry.env)
-	if (type !== null && unwrapLazy(type).shape.kind === 'primitive') return type.typeName
-	return props.show(value, props.entry.env)
+	if (result.value === null) return saidOf(ast.value, props.entry.env)
+	return called(value, ast.value, props.entry.env)
 })
+
+// A color is picked from those that go by a name there, as well as made: picking one refers to
+// it, so that it goes on being that color as the name comes to be another.
+const colorPresets = computed<ColorPreset[]>(() =>
+	locked.value
+		? []
+		: colorsInScope(props.entry.env, ast.value).map(({ name, color }) => ({
+				color,
+				label: name,
+				pick: () => update(ast.value.kind === 'meta' ? new MetaAST(ast.value.metadata, new SymAST(name)) : new SymAST(name)),
+			}))
+)
 
 // A step is called and not a value, and looks like it: an outline, not a fill.
 const isCallee = computed(() => props.entry.role === 'step')
 
-/** What a pipe has come to by the end of this step. */
-const upToNow = computed(() => {
-	const { upTo, env } = props.entry
-	if (upTo === undefined) return null
-	const { value } = props.read(upTo, env)
-	if (value === UNIT) return '()'
-	return typeof value === 'number'
-		? String(Number(value.toFixed(4)))
-		: props.show(value, env)
-})
 
 // What comes to nothing looks like it, as does a block of only bindings.
 const isUnit = computed(() => {
@@ -263,6 +295,17 @@ const solvable = computed(
 	() => solver !== null && canSolve(props.entry, result.value?.value)
 )
 /** What it comes to is edited as such a value would be, if it can be sent back. */
+/**
+ * The keys of a curve as they come from its editor, for what makes it to be given them: an
+ * ease is as a host writes it, and is left out where it has no way to.
+ */
+const keysWritten = (keys: ReadonlyArray<object>): unknown[] =>
+	keys.map(key => {
+		const { ease, ...rest } = key as { ease?: unknown }
+		const written = ease === undefined ? undefined : easeWriter.write(ease)
+		return written === undefined ? rest : { ...rest, ease: written }
+	})
+
 const solvedEditor = computed(() =>
 	solvable.value ? editorOfValue(result.value?.value, props.entry.expected) : null
 )
@@ -347,6 +390,20 @@ function onBlank(): void {
 	else fillBlank(props.path, $root.value)
 }
 
+// What is wanted there is chosen as well, from among what gives it, rather than written, where it
+// is nothing to type, as a path, a rectangle or a field is not, whatever is there now: its code is
+// still gone into by its key or from the menu, and what it is made of is gone to by its row. A
+// number or a text is as well written, and may be worked out by what is.
+const takesTyping = (expected: TypeValue): boolean => expected.fits(0) || expected.fits('') || expected.fits(true)
+const isChosen = computed(() => {
+	const { expected } = props.entry
+	return fillBlank !== null && !locked.value && expected != null && !takesTyping(expected)
+})
+function onChosen(): void {
+	if (fillBlank === null || $root.value === null) editExpression()
+	else fillBlank(props.path, $root.value, false)
+}
+
 const hostKey = inject(HOST_KEY, undefined)
 const editItems = computed(() =>
 	locked.value ? [] : editMenuItems(hasNumber.value ? editValue : null, editExpression, hostKey)
@@ -382,11 +439,16 @@ const label = (value: unknown): string =>
 			error: problem !== null,
 		}"
 		v-tooltip="problem ?? headInField?.doc ?? undefined"
-		:title="problem === null && !headInField?.doc && (summary === null || isExpression(ast)) ? sourceOf(ast) : undefined"
 		@keydown.capture="onFieldKey"
 	>
+		<InputButton
+			v-if="opensAsNodes"
+			icon="ph:graph"
+			label="Open in Node Editor"
+			@click="blockOpener?.(path)"
+		/>
 		<InputSeed
-			v-if="view.editor?.kind === 'number' && view.editor.seed"
+			v-else-if="view.editor?.kind === 'number' && view.editor.seed"
 			:modelValue="view.editor.value"
 			:menuItems="fieldMenu"
 			@update:modelValue="update(withLiteral(ast, $event))"
@@ -429,8 +491,21 @@ const label = (value: unknown): string =>
 			v-else-if="solvedEditor?.kind === 'color'"
 			alpha
 			:modelValue="solvedEditor.value"
+			:presets="colorPresets"
 			:inlinePosition="inlinePosition"
 			@update:modelValue="solver?.solve(ast, $event, path)"
+		/>
+		<InputGradient
+			v-else-if="solvedEditor?.kind === 'ramp'"
+			class="wide"
+			:modelValue="{ keys: solvedEditor.value.stops }"
+			@update:modelValue="solver?.solve(ast, solvedEditor.value.withStops($event.keys), path)"
+		/>
+		<InputCurve
+			v-else-if="solvedEditor?.kind === 'curve'"
+			class="wide"
+			:modelValue="{ keys: solvedEditor.value as never }"
+			@update:modelValue="solver?.solve(ast, keysWritten($event.keys), path)"
 		/>
 		<AstLongText
 			v-else-if="solvedEditor?.kind === 'longText'"
@@ -441,6 +516,12 @@ const label = (value: unknown): string =>
 			:menuItems="fieldMenu"
 			:inlinePosition="inlinePosition"
 			@change="solver?.solve(ast, $event, path)"
+		/>
+		<InputIcon
+			v-else-if="solvedEditor?.kind === 'icon'"
+			:modelValue="solvedEditor.value"
+			:inlinePosition="inlinePosition"
+			@update:modelValue="solver?.solve(ast, $event, path)"
 		/>
 		<InputString
 			v-else-if="solvedEditor?.kind === 'string'"
@@ -489,6 +570,18 @@ const label = (value: unknown): string =>
 			:inlinePosition="inlinePosition"
 			@change="update(withLiteral(ast, $event))"
 		/>
+		<InputBind
+			v-else-if="view.editor?.kind === 'bind'"
+			:modelValue="view.editor.value"
+			:inlinePosition="inlinePosition"
+			@update:modelValue="update(view.editor.rewrite ? view.editor.rewrite($event) : withLiteral(ast, $event))"
+		/>
+		<InputIcon
+			v-else-if="view.editor?.kind === 'icon'"
+			:modelValue="view.editor.value"
+			:inlinePosition="inlinePosition"
+			@update:modelValue="update(withLiteral(ast, $event))"
+		/>
 		<InputString
 			v-else-if="view.editor?.kind === 'string'"
 			:modelValue="view.editor.value"
@@ -501,6 +594,7 @@ const label = (value: unknown): string =>
 			v-else-if="view.editor?.kind === 'color'"
 			alpha
 			:modelValue="view.editor.value"
+			:presets="colorPresets"
 			:inlinePosition="inlinePosition"
 			@update:modelValue="update(withLiteral(ast, $event))"
 		/>
@@ -509,6 +603,15 @@ const label = (value: unknown): string =>
 			:modelValue="view.editor.value"
 			:multiSelectData="place"
 			@update:modelValue="update(withLiteral(ast, $event))"
+		/>
+		<InputDropdown
+			v-else-if="view.editor?.kind === 'type'"
+			:modelValue="view.editor.value"
+			:options="[...view.editor.options]"
+			:labels="[...view.editor.labels]"
+			:icons="[...view.editor.icons]"
+			:inlinePosition="inlinePosition"
+			@update:modelValue="update(view.editor.rewrite($event))"
 		/>
 		<!-- Taking the field is when a host is asked for the rest of its list: a press, or the keyboard coming to it. -->
 		<span
@@ -540,35 +643,33 @@ const label = (value: unknown): string =>
 		/>
 		<AstShownField
 			v-else-if="place !== undefined"
-			:source="sourceOf(ast)"
+			:shown="headInField?.label ?? shown"
 			:place="place"
-			:pressEdits="headInField === null && !onlyRefers"
-			:font="isNumber ? 'numeric' : isString || summary !== null || headInField !== null ? undefined : 'monospace'"
+			:pressEdits="headInField === null && !onlyRefers && !isChosen"
+			:font="isNumber ? 'numeric' : undefined"
 			:leftIcon="headIcon"
 			:align="isNumber ? 'center' : undefined"
 			:inlinePosition="inlinePosition"
 			:menuItems="fieldMenu"
 			@edit="editExpression"
-			@press="headInField !== null ? emit('select', $event) : onlyRefers ? undefined : editExpression()"
+			@press="isChosen ? onChosen() : headInField !== null ? emit('select', $event) : onlyRefers ? undefined : editExpression()"
 		>
 			<span class="shown">{{ headInField?.label ?? shown }}</span>
-			<span v-if="upToNow !== null" class="up-to-now">{{ upToNow }}</span>
 		</AstShownField>
 		<InputTextBase
 			v-else
-			:modelValue="sourceOf(ast)"
-			:font="isNumber ? 'numeric' : isString || summary !== null || headInField !== null ? undefined : 'monospace'"
+			:modelValue="headInField?.label ?? shown"
+			:font="isNumber ? 'numeric' : undefined"
 			:leftIcon="headIcon"
 			:align="isNumber ? 'center' : undefined"
 			:inlinePosition="inlinePosition"
 			ignoreInput
 			:menuItems="fieldMenu"
-			@click="headInField === null ? editExpression() : emit('select', $event)"
-			@focus="headInField === null && editExpression()"
+			@click="isChosen ? onChosen() : headInField === null ? editExpression() : emit('select', $event)"
+			@focus="headInField === null && !isChosen && editExpression()"
 		>
 			<template #inactiveContent>
 				<span class="shown">{{ headInField?.label ?? shown }}</span>
-				<span v-if="upToNow !== null" class="up-to-now">{{ upToNow }}</span>
 			</template>
 		</InputTextBase>
 		<AstCodePopup
@@ -643,18 +744,6 @@ const label = (value: unknown): string =>
 }
 .value :deep(.TqInputTextBase:not(.TqInputNumber)) {
 	cursor: text;
-}
-.up-to-now {
-	position: absolute;
-	top: 0;
-	right: 0;
-	max-width: 50%;
-	overflow: hidden;
-	line-height: var(--tq-input-height);
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	color: var(--tq-color-text-mute);
-	pointer-events: none;
 }
 .value .shown {
 	display: block;

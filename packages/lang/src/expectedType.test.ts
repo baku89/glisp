@@ -24,6 +24,14 @@ describe('expectedTypeAt — call positions', () => {
 		expect(t?.typeName).toBe('number')
 	})
 
+	it('is what the other arguments are, for a function of numbers or vectors', () => {
+		const call = parse('(+ [1 2] [3 4])') as CallAST
+		expect(expectedTypeAt(call, 1, env)?.typeName).toBe('[number number]')
+		expect(expectedTypeAt(call, 2, env)?.typeName).toBe('[number number]')
+		expect(expectedTypeAt(parse('(+ [1 2])') as CallAST, 0, env)?.typeName).toBe('number')
+		expect(expectedTypeAt(parse('(abs [1 2])') as CallAST, 0, env)?.typeName).toBe('number')
+	})
+
 	it('kwarg name resolves to its declared type', () => {
 		// `not` has paramNames undefined → no kwarg slot. Use a closure
 		// where param names are intrinsic.

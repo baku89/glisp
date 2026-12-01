@@ -10,7 +10,8 @@
       "pave/*": ["../../dev_modules/pave/src/*"],
       "geome": ["../../dev_modules/geome/src"],
       "@qnu/typography": ["../../dev_modules/typography/src"],
-      "@qnu/typography/*": ["../../dev_modules/typography/src/*"]
+      "@qnu/typography/*": ["../../dev_modules/typography/src/*"],
+      "@qnu/curve": ["../../dev_modules/curve/src"]
     },
     "exactOptionalPropertyTypes": false
   },

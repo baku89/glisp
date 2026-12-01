@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { evaluate } from './eval.js'
 import { expand } from './expand.js'
-import { generalized } from './generalize.js'
+import { generalized, partiallyApplied } from './generalize.js'
 import { parse } from './parse.js'
 import { buildPrelude } from './prelude.js'
 import { print } from './print.js'
@@ -122,5 +122,54 @@ describe('generalized', () => {
 		expect(up('{a = (dot [1 2] 5) b = (dot [1 2] 5)}', ['a', 'b'])).toBeNull()
 		expect(up('{a = (dot [1 2] 5) b = "b"}', ['a', 'b'])).toBeNull()
 		expect(up('{a = (dot [1 2] 5) b = (dot [3 4] 5)}', ['a', 'b'], 'a')).toBeNull()
+	})
+})
+
+describe('partiallyApplied', () => {
+	/** The call bound as `a`, with the arguments at `holes` left to be given. */
+	const applied = (src: string, holes: readonly number[], name = 'made'): string | null => {
+		const root = parse(src) as LetAST
+		const next = partiallyApplied(root, env, root.bindings.find(([bound]) => bound === 'a')![1], holes, name)
+		return next === null ? null : print(next)
+	}
+
+	it('has one argument be what a function is given, written as %, with the rest said in it', () => {
+		expect(applied('{a = (+ 1 2 3)}', [0])).toBe('{made = #(+ % 2 3) a = (made 1)}')
+		expect(applied('{a = (+ 1 2 3)}', [2])).toBe('{made = #(+ 1 2 %) a = (made 3)}')
+	})
+
+	it('has several be its parameters, in the order they were given', () => {
+		expect(applied('{a = (+ 1 2 3)}', [2, 0])).toBe('{made = (=> [x: number y: number] (+ x 2 y)) a = (made 1 3)}')
+	})
+
+	it('calls a parameter what the function called calls it, apart from what is written there', () => {
+		expect(applied('{a = (dot [1 2] 3)}', [0, 1])).toBe('{made = (=> [center: _ radius: number] (dot center radius)) a = (made [1 2] 3)}')
+		expect(applied('{radius = 3 a = (paint (dot [1 2] radius) "red" 2)}', [1, 2])).toBe(
+			'{radius = 3 made = (=> [fill: string width: number] (paint (dot [1 2] radius) fill width)) a = (made "red" 2)}'
+		)
+	})
+
+	it('names the parameter where % is written already, as that is of another function', () => {
+		expect(applied('{a = (+ 1 (#(* % 2) 3))}', [0])).toBe('{made = (=> [x: number] (+ x (#(* % 2) 3))) a = (made 1)}')
+	})
+
+	it('comes to what it came to', () => {
+		const root = parse('{k = 10 a = (+ 1 k 3)}') as LetAST
+		const next = partiallyApplied(root, env, root.bindings[1]![1], [0, 2], 'made')!
+		expect(valueIn(next, 'a')).toBe(valueIn(root, 'a'))
+	})
+
+	it('goes ahead of all a vector holds', () => {
+		const root = parse('[a = (+ 1 2 3)]') as never as LetAST
+		const call = (root as never as { elements: readonly AST[] }).elements[0]!
+		expect(print(partiallyApplied(root, env, withoutMeta(call), [0], 'made')!)).toBe('[made = #(+ % 2 3) a = (made 1)]')
+	})
+
+	it('is nothing for what is no call, for no argument or one that is not there, or for a name that is taken', () => {
+		expect(applied('{a = 5}', [0])).toBeNull()
+		expect(applied('{a = (+ 1 2)}', [])).toBeNull()
+		expect(applied('{a = (+ 1 2)}', [2])).toBeNull()
+		expect(applied('{a = (+ 1 2)}', [0, 0])).toBeNull()
+		expect(applied('{a = (+ 1 2)}', [0], 'a')).toBeNull()
 	})
 })

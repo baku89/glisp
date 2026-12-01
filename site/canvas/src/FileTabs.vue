@@ -8,6 +8,8 @@ import type { FileTab } from './fileTabs'
 const props = defineProps<{
 	tabs: readonly FileTab[]
 	active: string | null
+	/** Whether a tab can be called something else from here: a file of the person's own, only where the browser can rename it. */
+	canRename?: (id: string) => boolean
 }>()
 
 const emit = defineEmits<{
@@ -18,12 +20,12 @@ const emit = defineEmits<{
 	add: []
 }>()
 
-/** Only what is in this browser is called anything here. A file's name is its own. */
+/** The tab whose name is being typed, there where it is. */
 const renaming = ref<string | null>(null)
 const $name = ref<HTMLInputElement[]>([])
 
 async function startRenaming(tab: FileTab): Promise<void> {
-	if (tab.handle !== null) return
+	if (!(props.canRename?.(tab.id) ?? tab.handle === null)) return
 	renaming.value = tab.id
 	await nextTick()
 	$name.value[0]?.select()
@@ -33,6 +35,30 @@ function finishRenaming(id: string, name: string): void {
 	if (renaming.value !== id) return
 	renaming.value = null
 	emit('rename', id, name)
+}
+
+/**
+ * A press on the name of the tab that is open already is to rename it, as a document's name is in
+ * its title bar. On another tab, it opens that one, which is renamed by pressing again or by ENTER.
+ */
+function pressTab(tab: FileTab): void {
+	const onName = pressedName === tab.id
+	pressedName = null
+	if (onName && !moved) void startRenaming(tab)
+	else emit('select', tab.id)
+}
+/**
+ * The tab whose name was pressed while it was open already. Known at the press, as the tab holds
+ * the pointer until it is let go, which is where the click then is, and not on its name.
+ */
+let pressedName: string | null = null
+
+/** ENTER on the tab that has the keyboard, which a press on it gives it, is to rename it. */
+function onKey(event: KeyboardEvent, tab: FileTab): void {
+	if (event.key !== 'Enter' || event.isComposing || renaming.value !== null || event.target !== event.currentTarget) return
+	event.preventDefault()
+	event.stopPropagation()
+	void startRenaming(tab)
 }
 
 // What is being edited can always be seen, however many there are.
@@ -59,11 +85,15 @@ interface Held {
 
 let held: Held | null = null
 const dragged = ref<string | null>(null)
+/** Whether the press that is ending moved a tab, which is then not a press on its name. */
+let moved = false
 
 const xAlong = (event: PointerEvent): number => event.clientX + ($tabs.value?.scrollLeft ?? 0)
 
 function take(event: PointerEvent, tab: FileTab): void {
 	if (event.button !== 0 || (event.target as Element).closest('button, input')) return
+	moved = false
+	pressedName = tab.id === props.active && (event.target as Element).closest('.name') !== null ? tab.id : null
 	const el = event.currentTarget as HTMLElement
 	el.setPointerCapture(event.pointerId)
 	held = { id: tab.id, el, pointerId: event.pointerId, fromX: xAlong(event), fromLeft: el.offsetLeft }
@@ -76,6 +106,7 @@ async function drag(event: PointerEvent): Promise<void> {
 	const by = xAlong(event) - fromX
 	if (dragged.value === null && Math.abs(by) < DRAG_AFTER_PX) return
 	dragged.value = id
+	moved = true
 
 	const all = [...$tabs.value.querySelectorAll<HTMLElement>('.tab')]
 	const others = all.filter(other => other !== el)
@@ -109,8 +140,23 @@ function drop(): void {
 	dragged.value = null
 }
 
-const whereItIs = (tab: FileTab): string =>
-	tab.handle === null ? 'Only in this browser' : `${tab.handle.name}${tab.dirty ? ', not saved' : ''}`
+/** How it is kept, which is said where the pointer rests on it: a file and whether it is saved, or this browser's storage. */
+const howKept = (tab: FileTab): { title: string; description: string; icon: string } =>
+	tab.handle === null
+		? {
+				icon: STORED,
+				title: 'Kept in this browser',
+				description: 'Saved as you go, in this browser’s storage. Save it to a file to have it anywhere else.',
+			}
+		: {
+				icon: FILE,
+				title: tab.dirty ? 'File, with changes not saved' : 'Saved to a file',
+				description: `${tab.handle.name}. Saving writes over it.`,
+			}
+
+/** What is in this browser's storage, and a file of the person's own. */
+const STORED = 'ph:database'
+const FILE = 'ph:file-text'
 </script>
 
 <template>
@@ -122,16 +168,19 @@ const whereItIs = (tab: FileTab): string =>
 			:class="{ active: tab.id === active, dragged: tab.id === dragged }"
 			role="tab"
 			:aria-selected="tab.id === active"
+			:tabindex="tab.id === active ? 0 : -1"
+			@keydown="onKey($event, tab)"
 			@pointerdown="take($event, tab)"
 			@pointermove="drag"
 			@pointerup="drop"
 			@pointercancel="drop"
-			@click="emit('select', tab.id)"
+			@click="pressTab(tab)"
 			@auxclick.middle="emit('close', tab.id)"
 			@dblclick="startRenaming(tab)"
 		>
-			<span v-tooltip="whereItIs(tab)" class="where">
-				<Icon :icon="tab.handle === null ? 'ph:browser' : 'ph:hard-drive'" />
+			<span class="where">
+				<!-- Kept in this browser, or a file of the person's own, which saving writes over. -->
+				<Icon :icon="tab.handle === null ? STORED : FILE" />
 			</span>
 			<input
 				v-if="renaming === tab.id"
@@ -144,7 +193,13 @@ const whereItIs = (tab: FileTab): string =>
 				@keydown.stop.enter="($event.target as HTMLInputElement).blur()"
 				@keydown.stop.esc="renaming = null"
 			/>
-			<span v-else class="name">{{ tab.name }}</span>
+			<span
+				v-else
+				v-tooltip="{ ...howKept(tab), placement: 'bottom' }"
+				class="name"
+				:class="{ renamable: tab.id === active && (canRename?.(tab.id) ?? tab.handle === null) }"
+				>{{ tab.name }}</span
+			>
 			<button
 				class="close"
 				:class="{ dirty: tab.dirty }"
@@ -251,6 +306,14 @@ bar's, which goes by what the background is, so that it can be seen on any. */
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
+}
+/* The name of the tab that is open is there to be renamed, by pressing it. */
+.name.renamable {
+	cursor: text;
+}
+.tab:focus-visible {
+	outline: none;
+	box-shadow: inset 0 -2px 0 currentColor, inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
 }
 .name.editing {
 	field-sizing: content;

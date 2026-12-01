@@ -23,6 +23,8 @@ const props = defineProps<{
 	/** Where it comes up, on screen. */
 	at: readonly [number, number]
 	placeholder: string
+	/** What is typed, as something to choose in itself, where it can be one: a number written out. */
+	typed?: (query: string) => QuickAddItem | null
 }>()
 
 const emit = defineEmits<{ close: [] }>()
@@ -42,7 +44,11 @@ const $input = useTemplateRef<HTMLInputElement>('$input')
 const query = ref('')
 const current = ref(0)
 
-const shown = computed(() => matching(props.items, query.value))
+const shown = computed<readonly QuickAddItem[]>(() => {
+	const typed = props.typed?.(query.value) ?? null
+	const found = matching(props.items, query.value)
+	return typed === null ? found : [typed, ...found]
+})
 watch(query, () => (current.value = 0))
 
 /** All of it stays on the window, however near an edge it was asked for. */

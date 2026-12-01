@@ -65,13 +65,15 @@ import {
 	unpin,
 	unwrapLazy,
 	withoutUnit,
+	UNWRITTEN_RETURN,
+	withTypeMeta,
 	VecAST,
 	COERCE,
 	coerce,
 	isCoerce,
 } from '@glisp/lang'
 
-import { choices } from './choices'
+import { choices, exposedMeta, hostEditors } from './choices'
 
 /**
  * The slot that `keys` lead to from `ast`, going through those on the way as if they were not
@@ -162,10 +164,13 @@ export function listedSlots(ast: AST, env: Env, whole: readonly TypeValue[]): Sl
 }
 
 /**
- * What a row among layers is called when it has no name of its own: the name it refers to,
- * or what makes it, past what only holds it.
+ * What a row among layers is called where it is not one of the program's own: the name it is given
+ * where it stands, as `shape = (g)` given to a call is `shape`, or else the name it refers to, or
+ * what makes it, past what only holds it.
  */
 export function layerLabelOf(ast: AST, env: Env): string | null {
+	const given = nameOf(ast)
+	if (given !== null) return given
 	const labels = heldChainOf(ast, env).map(({ node, env: at }) => {
 		const bare = node.kind === 'meta' ? node.expr : node
 		return bare.kind === 'sym' ? bare.name : (viewOf(node, at).head?.label ?? null)
@@ -192,16 +197,44 @@ export const MAIN_ROW = `binding:${MAIN}`
 export type Layered = LetAST | VecAST
 
 /**
+ * A program: a vector, of what it draws and what that goes by, each by name, or a block that
+ * comes to one, as a program was before it could be only a vector.
+ */
+export type Program = LetAST | VecAST
+
+/** Where what a program draws is worked out: inside its vector, which is the program itself or what a block comes to. */
+export function layersEnvOf(program: Program, env: Env): Env {
+	if (program.kind === 'vec') return enterNode(program, env)
+	const inside = pushLetFrame(program, env)
+	const vector = layersVectorOf(program)?.vector
+	return vector === undefined ? inside : enterNode(vector, inside)
+}
+
+/** What a program only binds, which a vector has none of: all it names is among what it holds. */
+export const boundOnlyOf = (program: Program): readonly (readonly [string, AST])[] => {
+	if (program.kind === 'vec') return []
+	const layered = layersVectorOf(program)
+	return program.bindings.filter(([name]) => name !== layered?.name)
+}
+
+/** Whether `ast` is still a program, after what was done to it. */
+export const isProgram = (ast: AST | null | undefined): ast is Program =>
+	ast !== null && ast !== undefined && (ast.kind === 'let' || ast.kind === 'vec')
+
+
+/**
  * The vector a block comes to, which holds its layers: what it ends with, or the last of its
  * bindings, as the program names what it draws (`main = [...]`). `name` is that binding's,
  * and `with` is the block holding another vector in its place.
  */
-export function layersVectorOf(
-	block: LetAST
-): { readonly vector: VecAST; readonly name: string | null; readonly with: (vector: VecAST) => LetAST } | null {
+export function layersVectorOf<T extends LetAST | VecAST>(
+	block: T
+): { readonly vector: VecAST; readonly name: string | null; readonly with: (vector: VecAST) => T } | null {
+	// A program that is a vector is the vector it draws, with what it only names among the rest.
+	if (block.kind === 'vec') return { vector: block, name: null, with: vector => vector as T }
 	if (block.body !== null) {
 		return block.body.kind === 'vec'
-			? { vector: block.body, name: null, with: vector => new LetAST(block.bindings, vector) }
+			? { vector: block.body, name: null, with: vector => new LetAST(block.bindings, vector) as T }
 			: null
 	}
 	const last = block.bindings.at(-1)
@@ -218,7 +251,7 @@ export function layersVectorOf(
 			new LetAST(
 				[...block.bindings.slice(0, -1), [name, value.kind === 'meta' ? new MetaAST(value.metadata, next) : next] as const],
 				null
-			),
+			) as T,
 	}
 }
 
@@ -297,6 +330,15 @@ export type Editor =
 			readonly seed?: true
 	  }
 	| { readonly kind: 'string'; readonly value: string }
+	/** The name of an icon, which is searched for rather than remembered. */
+	| { readonly kind: 'icon'; readonly value: string }
+	/** A key, keys held together, or a button of a gamepad, which is pressed to say it rather than typed. */
+	| {
+			readonly kind: 'bind'
+			readonly value: string
+			/** What is written for another bind, where that is more than the text of it. */
+			rewrite?(bind: string): AST
+	  }
 	| { readonly kind: 'color'; readonly value: string }
 	| {
 			readonly kind: 'longText'
@@ -308,6 +350,10 @@ export type Editor =
 			readonly language?: string
 	  }
 	| { readonly kind: 'boolean'; readonly value: boolean }
+	/** Colors along a way, as a gradient has them. */
+	| { readonly kind: 'ramp'; readonly value: Ramp }
+	/** The keys of a curve of numbers. */
+	| { readonly kind: 'curve'; readonly value: ReadonlyArray<Readonly<Record<string, unknown>>> }
 	| {
 			readonly kind: 'enum'
 			readonly value: unknown
@@ -318,6 +364,18 @@ export type Editor =
 			readonly from?: string
 	  }
 	| { readonly kind: 'unit' }
+	/** A type, picked by name from those there are to pick from. */
+	| {
+			readonly kind: 'type'
+			/** The name it goes by as it is written. */
+			readonly value: string
+			readonly options: readonly string[]
+			/** What each of the options is called, and shown by. */
+			readonly labels: readonly string[]
+			readonly icons: readonly string[]
+			/** The node, being of the type called `name`. */
+			rewrite(name: string): AST
+	  }
 
 /** A position inside a node holding a child. */
 export interface Slot {
@@ -348,6 +406,8 @@ export interface Slot {
 	readonly icon?: string
 	/** What part it plays in what holds it, where that is more than being an argument. */
 	readonly role?: SlotRole
+	/** Set apart from the rows after it, by a line under it: what a pipe starts from, from its steps. */
+	readonly apart?: boolean
 	/** What has been worked out by the end of this part, for a pipe's steps. */
 	readonly upTo?: AST
 	/** Its place among the slots it can swap places with, if it has one. */
@@ -435,6 +495,13 @@ export interface MissingArgument {
 	readonly expected: TypeValue | null
 	/** It as a slot, if it comes to something as it is, which is written by being edited. */
 	readonly slot?: Slot
+	/**
+	 * It is one of what can be said of something, as a label or a default is, rather than what a
+	 * call is given: those are offered together from one row, so as not to be a row each.
+	 */
+	readonly option?: true
+	/** What it is shown by where it is offered. */
+	readonly icon?: string
 	/** The new call, with this argument given its type's default. */
 	add(): AST
 	/** The new call, with this argument being `child`. */
@@ -460,6 +527,17 @@ export interface NodeView {
 	/** Set if a widget can edit this node directly. */
 	readonly editor: Editor | null
 	readonly slots: ReadonlyArray<Slot>
+	/**
+	 * The rows under headings, where they are of more than one kind, as a function has what is
+	 * said of it, what it is given and what it gives: each by the keys of its rows, and whether what
+	 * can be said or what can be added is offered under it.
+	 */
+	readonly sections?: ReadonlyArray<{
+		readonly title: string
+		readonly keys: readonly string[]
+		readonly options?: true
+		readonly append?: true
+	}>
 	/** What a cast is to, which says what it is, as a call's head does for a function. */
 	readonly castTo?: { readonly label: string | null; readonly doc: string | null }
 	readonly missing: ReadonlyArray<MissingArgument>
@@ -470,6 +548,8 @@ export interface NodeView {
 		/** What it is for, where that is said. */
 		readonly doc?: string
 		readonly label: string
+		/** What it adds is chosen from among what fits there, where a host has that, as nothing is it by itself. */
+		readonly choose?: boolean
 		add(): AST
 		/** The new node with one more, before the one now at `at` of those that can grow. */
 		insert(at: number): AST
@@ -493,7 +573,7 @@ const LEAF: NodeView = {
  * `softMax` are where a slider goes from and to, which can be typed or dragged past, and are what
  * it shows in place of `min` and `max`.
  */
-function numberOptionsOf(metadata: MetaAST['metadata'] | null | undefined): NumberOptions {
+export function numberOptionsOf(metadata: MetaAST['metadata'] | null | undefined): NumberOptions {
 	const read = (key: string): number | undefined => {
 		const field = metadata?.get(key)
 		return field?.kind === 'lit' && typeof field.value === 'number'
@@ -678,7 +758,96 @@ export function viewOf(
 	env: Env,
 	wanted: TypeValue | null = null
 ): NodeView {
+	const shown = viewOfItself(ast, env, wanted)
+	const view = exposedMeta.size === 0 ? shown : withExposedMeta(shown, ast, env)
+	// A host's own way of changing what is written here, where it has one.
+	for (const editorOf of hostEditors) {
+		const editor = editorOf(ast, env, wanted) as Editor | null
+		if (editor !== null) return { ...view, editor }
+	}
+	return view
+}
+
+/** The key of a row that shows something said in a node's metadata starts with this, before the key there. */
+export const META = 'meta:'
+
+const exposedViews = new WeakMap<AST, WeakMap<object, WeakMap<NodeView, NodeView>>>()
+
+/**
+ * `view`, of `ast`, with a row for each thing a host has shown of its metadata that is said of
+ * it: what is written there, or nothing yet, which is written by being filled as any empty place
+ * is. Each is under its own heading, after what the node is given. Worked out once for a view.
+ */
+function withExposedMeta(view: NodeView, ast: AST, env: Env): NodeView {
+	if (env === null || ast.kind === 'lit') return view
+	let byEnv = exposedViews.get(ast)
+	if (byEnv === undefined) exposedViews.set(ast, (byEnv = new WeakMap()))
+	let byView = byEnv.get(env)
+	if (byView === undefined) byEnv.set(env, (byView = new WeakMap()))
+	const known = byView.get(view)
+	if (known !== undefined) return known
+
+	const shown = [...exposedMeta.values()].filter(each => each.applies(ast, env))
+	let next = view
+	if (shown.length > 0) {
+		const [said, inner] = ast.kind === 'meta' ? [ast.metadata, ast.expr] : [null, ast]
+		const fields = said?.fields ?? []
+		const isOf = (field: (typeof fields)[number], key: string): boolean => !('kind' in field) && field[0] === key
+		const saying = (kept: typeof fields): AST => (kept.length === 0 ? inner : new MetaAST(new RecordAST(kept, said?.optional), inner))
+		const rows = shown.map((each): Slot => {
+			const written = said?.get(each.key)
+			return {
+				key: `${META}${each.key}`,
+				label: each.label,
+				labelled: true,
+				// By its name there, as what a call is given is by its parameter: so that it is
+				// pointed at something as one of those is, with a pick whip.
+				parameter: each.key,
+				...(each.icon === undefined ? {} : { icon: each.icon }),
+				...(each.doc === undefined ? {} : { doc: each.doc }),
+				// Not said yet is an empty place, to be filled as one is.
+				ast: written ?? lit(UNIT),
+				env,
+				expected: each.expected(env),
+				// Filled with nothing, it is not said at all.
+				replace: child =>
+					child.kind === 'lit' && child.value === UNIT
+						? saying(fields.filter(field => !isOf(field, each.key)))
+						: saying(
+								fields.some(field => isOf(field, each.key))
+									? fields.map(field => (isOf(field, each.key) ? ([each.key, child] as const) : field))
+									: [...fields, [each.key, child] as const]
+							),
+				...(written === undefined ? {} : { remove: () => saying(fields.filter(field => !isOf(field, each.key))) }),
+			}
+		})
+		const sections = [...new Set(shown.map(each => each.section))].map(title => ({
+			title,
+			keys: shown.filter(each => each.section === title).map(each => `${META}${each.key}`),
+		}))
+		next = {
+			...view,
+			slots: [...view.slots, ...rows],
+			// What it had before is first, under what headings it had, or under none.
+			sections: [
+				...(view.sections ?? [{ title: '', keys: view.slots.map(({ key }) => key), options: true as const, append: true as const }]),
+				...sections,
+			],
+		}
+	}
+	byView.set(view, next)
+	return next
+}
+
+/** How to show `ast` by what it is, before what is shown of its metadata. */
+function viewOfItself(
+	ast: AST,
+	env: Env,
+	wanted: TypeValue | null = null
+): NodeView {
 	const expected = memberOf(wanted, ast, env)
+	if (isParameterType(ast, env)) return remembered(ast, env, null, () => viewOfParameterType(ast, env))
+	if (isReturnType(ast, env)) return remembered(ast, env, null, () => ({ ...LEAF, editor: typeEditor(ast, env, name => new SymAST(name)) }))
 	switch (ast.kind) {
 		case 'lit':
 			return { ...LEAF, editor: editorOfValue(ast.value, wanted) }
@@ -693,7 +862,9 @@ export function viewOf(
 		case 'meta':
 			return remembered(ast, env, expected, () => viewOfMeta(ast, env, expected))
 		case 'fn':
-			return remembered(ast, env, null, () => viewOfFn(ast, env))
+			return remembered(ast, env, null, () =>
+				withAbout(viewOfFn(ast, env), ast, null, env, said => (said === null ? ast : new MetaAST(said, ast)))
+			)
 		default:
 			return LEAF
 	}
@@ -714,6 +885,8 @@ function viewOfFn(ast: FnAST, env: Env): NodeView {
 		expected: null,
 		replace: child => new FnAST(ast.generics, ast.params, ast.returnType, child),
 	}
+	// What its types are read in, which is how a type there is known to be a parameter's.
+	const signature: Env = { ast, parent: env, bindings: new Map() }
 	// What it is given, each by its name: what is written there is its type.
 	const params = ast.params.flatMap((param, i): Slot[] =>
 		param.name === ''
@@ -724,7 +897,7 @@ function viewOfFn(ast: FnAST, env: Env): NodeView {
 						label: param.name,
 						parameter: param.name,
 						ast: param.type,
-						env,
+						env: signature,
 						expected: null,
 						labelled: true,
 						replace: child =>
@@ -737,7 +910,320 @@ function viewOfFn(ast: FnAST, env: Env): NodeView {
 					},
 				]
 	)
-	return { ...LEAF, slots: params, within: [slot] }
+	// One more is a number, called what no other is. A host that knows the whole program gives each call one too.
+	const taken = new Set(ast.params.map(({ name }) => name))
+	let name = 'value'
+	for (let n = 2; taken.has(name); n++) name = `value${n}`
+	const variadic = ast.params.findIndex(param => param.variadic)
+	const grown = (at: number): AST =>
+		new FnAST(
+			ast.generics,
+			[...ast.params.slice(0, at), { name, type: new SymAST('number') }, ...ast.params.slice(at)],
+			ast.returnType,
+			ast.body
+		)
+	const last = variadic < 0 ? ast.params.length : variadic
+	// What it gives: as it is written, or else what its body is found to come to, until that is written.
+	const written = ast.returnType !== UNWRITTEN_RETURN
+	const returning = (type: AST): AST => new FnAST(ast.generics, ast.params, type, ast.body)
+	const returns: Slot = {
+		key: RETURNS,
+		label: 'Type',
+		labelled: true,
+		ast: written ? ast.returnType : inferredReturn(ast, env),
+		env: signature,
+		expected: null,
+		replace: returning,
+		...(written ? { remove: () => returning(UNWRITTEN_RETURN) } : { absent: true }),
+	}
+	return {
+		...LEAF,
+		slots: [...params, returns],
+		within: [slot],
+		append: {
+			key: `${PARAMETER}${last}`,
+			label: 'Parameter',
+			add: () => grown(last),
+			insert: at => grown(Math.min(at, last)),
+		},
+	}
+}
+
+/** The key of the row for what a function gives. */
+export const RETURNS = 'returns'
+
+const inferredReturns = new WeakMap<FnAST, AST>()
+
+/** What `fn` is found to give, as a type is written, for a function that does not say. The same node each time. */
+function inferredReturn(fn: FnAST, env: Env): AST {
+	let type = inferredReturns.get(fn)
+	if (type === undefined) {
+		const shape = infer(fn, env)?.shape
+		// As the type reads, where that can be read back as one is written.
+		let found: AST | null = null
+		try {
+			found = shape?.kind === 'function' ? parse(shape.returnType.typeName) : null
+		} catch {
+			found = null
+		}
+		inferredReturns.set(fn, (type = found ?? new SymAST('_')))
+	}
+	return type
+}
+
+/** Whether `ast` is what a function gives, written or found, in the frame its types are read in. */
+const isReturnType = (ast: AST, env: Env): boolean =>
+	env !== null &&
+	env.ast.kind === 'fn' &&
+	ast.kind === 'sym' &&
+	(ast === inferredReturns.get(env.ast) || (ast === env.ast.returnType && ast !== UNWRITTEN_RETURN))
+
+interface TypeChoices {
+	readonly names: readonly string[]
+	readonly labels: readonly string[]
+	readonly icons: readonly string[]
+}
+
+const typeChoices = new WeakMap<object, TypeChoices>()
+
+/** A type as it would be written to make one: `(: T ...)` or `(| A B)`, which is not worked out to see. */
+const makesType = (ast: AST): boolean => {
+	const inner = ast.kind === 'meta' ? ast.expr : ast
+	return inner.kind === 'call' && inner.head.kind === 'sym' && (inner.head.name === ':' || inner.head.name === '|')
+}
+
+/**
+ * The types there are to pick from in `env`, nearest first, each by its name: those a host gave,
+ * and those a program makes of others. One that takes types, as `IO` does, is not one by itself.
+ */
+function typesIn(env: Env): TypeChoices {
+	if (env === null) return { names: [], labels: [], icons: [] }
+	const known = typeChoices.get(env)
+	if (known !== undefined) return known
+	const names: string[] = []
+	const labels: string[] = []
+	const icons: string[] = []
+	const seen = new Set<string>()
+	for (let frame: Env = env; frame !== null; frame = frame.parent) {
+		for (const [name, { ast, env: bound }] of frame.bindings ?? []) {
+			if (seen.has(name)) continue
+			seen.add(name)
+			const inner = ast.kind === 'meta' ? ast.expr : ast
+			if (inner.kind !== 'host' && !makesType(ast)) continue
+			const { value } = evaluate(inner, bound)
+			if (!isTypeValue(value) || value.apply !== undefined || value.shape.kind === 'function') continue
+			const about = ast.kind === 'meta' ? ast.metadata : null
+			names.push(name)
+			labels.push(textOf(about?.get('label')) ?? capitalCase(name))
+			icons.push(textOf(value.meta?.get('icon')) ?? textOf(about?.get('icon')) ?? '')
+		}
+	}
+	const found = { names, labels, icons }
+	typeChoices.set(env, found)
+	return found
+}
+
+/** How a type written as a name is picked: from those there are, with what is written if it is not one of them. */
+function typeEditor(type: AST, env: Env, rewrite: (name: string) => AST): Editor | null {
+	if (type.kind !== 'sym') return null
+	const { names, labels, icons } = typesIn(env)
+	const known = names.includes(type.name)
+	return {
+		kind: 'type',
+		value: type.name,
+		options: known ? names : [type.name, ...names],
+		labels: known ? labels : [type.name, ...labels],
+		icons: known ? icons : ['', ...icons],
+		rewrite,
+	}
+}
+
+/** What can be said of a function for people to read, in `^{...}` on it, and what each is called. */
+const ABOUT_FUNCTION = [
+	['label', 'Label'],
+	['doc', 'Doc'],
+	['icon', 'Icon'],
+] as const
+
+/** What each thing that can be said is shown by, where it is offered. */
+const OPTION_ICONS = {
+	label: 'mdi:label-outline',
+	doc: 'mdi:text',
+	icon: 'mdi:image-outline',
+	default: 'mdi:backup-restore',
+	min: 'mdi:arrow-collapse-left',
+	max: 'mdi:arrow-collapse-right',
+	step: 'mdi:stairs',
+} as const
+
+/** What the key of a row that says something of a function starts with. */
+export const ABOUT = 'about:'
+
+const typeNamed = (name: string, env: Env): TypeValue | null => resolveTypeSlot(new SymAST(name), env)
+
+const iconTypes = new WeakMap<TypeValue, TypeValue>()
+
+/** Text that is the name of an icon, as `(: string input: "icon")` is, which is found by searching. */
+function iconType(env: Env): TypeValue | null {
+	const text = typeNamed('string', env)
+	if (text === null) return null
+	let type = iconTypes.get(text)
+	if (type === undefined) iconTypes.set(text, (type = withTypeMeta(text, new RecordAST([['input', lit('icon')]]))))
+	return type
+}
+
+/**
+ * `view`, of the function `fn`, with a row for each thing its metadata `said` says of it for people
+ * to read, and each one it does not say there to be added. `rebuild` is the node with other metadata.
+ */
+function withAbout(
+	view: NodeView,
+	fn: FnAST,
+	said: RecordAST | null,
+	env: Env,
+	rebuild: (said: RecordAST | null) => AST
+): NodeView {
+	if (fn.body === null) return view
+	const fields = said?.fields ?? []
+	const isOf = (field: (typeof fields)[number], key: string): boolean => !('kind' in field) && field[0] === key
+	const having = (key: string, value: AST): AST =>
+		rebuild(
+			new RecordAST(
+				fields.some(field => isOf(field, key))
+					? fields.map(field => (isOf(field, key) ? ([key, value] as const) : field))
+					: [...fields, [key, value] as const],
+				said?.optional
+			)
+		)
+	const lacking = (key: string): AST => {
+		const rest = fields.filter(field => !isOf(field, key))
+		return rebuild(rest.length === 0 ? null : new RecordAST(rest, said?.optional))
+	}
+	const slots: Slot[] = []
+	const missing: MissingArgument[] = []
+	for (const [key, label] of ABOUT_FUNCTION) {
+		const value = said?.get(key)
+		const text = key === 'icon' ? iconType(env) : typeNamed('string', env)
+		if (value === undefined) {
+			missing.push({
+				name: label,
+				parameter: key,
+				option: true,
+				icon: OPTION_ICONS[key],
+				expected: text,
+				// A label is what is read in place of a name, so it starts as something to read.
+				add: () => having(key, lit(key === 'label' ? 'Function' : '')),
+				give: child => having(key, child),
+			})
+		} else {
+			slots.push({
+				key: `${ABOUT}${key}`,
+				label,
+				labelled: true,
+				ast: value,
+				env,
+				expected: text,
+				replace: child => having(key, child),
+				remove: () => lacking(key),
+			})
+		}
+	}
+	const given = view.slots.filter(({ key }) => key !== RETURNS)
+	return {
+		...view,
+		slots: [...slots, ...view.slots],
+		missing: [...view.missing, ...missing],
+		sections: [
+			{ title: 'About', keys: slots.map(({ key }) => key), options: true },
+			{ title: 'Parameters', keys: given.map(({ key }) => key), append: true },
+			{ title: 'Returns', keys: [RETURNS] },
+		],
+	}
+}
+
+/** Whether `ast` is written as the type of a parameter, in the frame a function's types are read in. */
+const isParameterType = (ast: AST, env: Env): boolean =>
+	env !== null && env.ast.kind === 'fn' && env.ast.params.some(param => param.type === ast)
+
+/** What a parameter's type can say of it, as `(: T label: "Radius" min: 0)` does, and what each is called. */
+const ANNOTATIONS = [
+	['label', 'Label', 'text'],
+	['doc', 'Doc', 'text'],
+	['icon', 'Icon', 'text'],
+	['default', 'Default', 'value'],
+	['min', 'Min', 'number'],
+	['max', 'Max', 'number'],
+	['step', 'Step', 'number'],
+] as const
+
+/**
+ * A parameter's type: what it is of, and what it says of the parameter for whoever calls the
+ * function, each of which is a row, with those not said there to be added. Saying the first makes
+ * `T` into `(: T ...)`, and taking away the last makes it `T` again.
+ */
+function viewOfParameterType(ast: AST, env: Env): NodeView {
+	const derived = ast.kind === 'call' && ast.head.kind === 'sym' && ast.head.name === ':' && ast.args.length > 0 ? ast : null
+	const base = derived === null ? ast : derived.args[0]!
+	const written: ReadonlyMap<string, AST> = derived?.kwargs ?? new Map()
+	const plain: NodeView =
+		derived !== null
+			? viewOfCall(derived, env)
+			: ast.kind === 'call'
+				? viewOfCall(ast, env)
+				: ast.kind === 'vec'
+					? viewOfVec(ast, env, null)
+					: ast.kind === 'record'
+						? viewOfRecord(ast, env, null)
+						: LEAF
+	const type = resolveTypeSlot(base, env)
+	const isNumber = type !== null && typeof unwrapLazy(type).default === 'number'
+	const wantedOf = (kind: 'text' | 'number' | 'value', key: string): TypeValue | null =>
+		kind === 'value' ? type : key === 'icon' ? iconType(env) : typeNamed(kind === 'text' ? 'string' : 'number', env)
+	const saying = (said: ReadonlyMap<string, AST>): AST => {
+		const args = derived?.args ?? [base]
+		return said.size === 0 && args.length === 1 ? base : new CallAST(new SymAST(':'), args, said.size === 0 ? undefined : said)
+	}
+	const having = (key: string, value: AST): AST => saying(new Map([...written, [key, value]]))
+	const lacking = (key: string): AST => saying(new Map([...written].filter(([other]) => other !== key)))
+	// A label starts as what the parameter would be called without one, to be written over.
+	const name = env?.ast.kind === 'fn' ? env.ast.params.find(param => param.type === ast)?.name : undefined
+	const startOf = (key: string, kind: 'text' | 'number' | 'value'): AST =>
+		kind === 'text'
+			? lit(key === 'label' && name !== undefined ? capitalCase(name) : '')
+			: kind === 'value'
+				? defaultFor(type, env)
+				: lit(key === 'max' ? 100 : key === 'step' ? 1 : 0)
+	const slots =
+		derived === null
+			? plain.slots
+			: plain.slots.map((slot): Slot => {
+					// What it is of stays, whatever else is said or not.
+					if (slot.key === 'arg0') {
+						const { remove: _, ...kept } = slot
+						return { ...kept, label: 'Type', labelled: true }
+					}
+					const found = ANNOTATIONS.find(([key]) => slot.key === `kw:${key}`)
+					if (found === undefined) return slot
+					const [key, label, kind] = found
+					return { ...slot, label, labelled: true, expected: wantedOf(kind, key), remove: () => lacking(key) }
+				})
+	const missing = ANNOTATIONS.filter(([key, , kind]) => !written.has(key) && (kind !== 'number' || isNumber)).map(
+		([key, label, kind]): MissingArgument => ({
+			name: label,
+			parameter: key,
+			option: true,
+			icon: OPTION_ICONS[key],
+			expected: wantedOf(kind, key),
+			add: () => having(key, startOf(key, kind)),
+			give: child => having(key, child),
+		})
+	)
+	// What it is of is picked by name, whatever else is said of it.
+	const editor =
+		typeEditor(base, env, name =>
+			derived === null ? new SymAST(name) : new CallAST(derived.head, [new SymAST(name), ...derived.args.slice(1)], derived.kwargs)
+		) ?? plain.editor
+	return { ...plain, editor, title: derived === null ? plain.title : saidOf(base, env), slots, missing: [...plain.missing, ...missing] }
 }
 
 /** What the key of a parameter of a function starts with, before where it is among them. */
@@ -993,6 +1479,128 @@ export function sourceOf(ast: AST): string {
 	return print(ast)
 }
 
+/** A color that goes by a name: what it is called, and the color it comes to. */
+export interface NamedColor {
+	readonly name: string
+	readonly color: string
+}
+
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
+
+/**
+ * The colors that can be referred to by name from `env`, the nearest first: each name that means a
+ * color from there, whatever it is worked out from, and not one that a nearer name hides. `except`
+ * is what is asking, which does not refer to itself.
+ */
+export function colorsInScope(env: Env, except: AST | null = null): NamedColor[] {
+	const found: NamedColor[] = []
+	const seen = new Set<string>()
+	const own = except === null ? null : readByName(except)
+	for (let frame = env; frame !== null; frame = frame.parent) {
+		for (const [name, target] of frame.bindings ?? []) {
+			if (seen.has(name)) continue
+			seen.add(name)
+			if (target.ast === own || target.ast === except) continue
+			let bare = target.ast
+			while (bare.kind === 'meta') bare = bare.expr
+			// Only what is written as a color, or is said to be one by its type, is worked out at all.
+			const written = bare.kind === 'lit' && typeof bare.value === 'string' && HEX_COLOR.test(bare.value)
+			if (!written && textOf(infer(target.ast, target.env)?.meta?.get('input')) !== 'color') continue
+			const { value } = evaluate(target.ast, target.env)
+			if (typeof value === 'string' && value !== 'none') found.push({ name, color: value })
+		}
+	}
+	return found
+}
+
+/**
+ * What `ast` refers to, if that is all it does, by its name as it is written: a name is what
+ * something is called, and not words to be made to look like a label. A path is the names on its
+ * way, and not how far up it starts.
+ */
+export function referredOf(ast: AST): string | null {
+	const bare = ast.kind === 'meta' ? ast.expr : ast
+	if (bare.kind === 'sym') return bare.name === '%' ? 'Input' : bare.name
+	if (bare.kind !== 'path') return null
+	const way = bare.segments
+		.filter(segment => segment !== '..' && segment !== '/')
+		.map(segment => (typeof segment === 'number' ? `${segment + 1}` : segment.endsWith(':') ? segment.slice(0, -1) : segment))
+	return way.length === 0 ? 'This' : way.join(' › ')
+}
+
+/**
+ * How `ast` refers to what it does, for whoever asks of a reference: what it is to, and whether
+ * that is found by its name or by where it is, from here or from the top. Null if it refers to nothing.
+ */
+export function referenceAbout(ast: AST): { readonly title: string; readonly description: string } | null {
+	const bare = ast.kind === 'meta' ? ast.expr : ast
+	const to = referredOf(bare)
+	if (to === null) return null
+	const title = `Reference to ${to}`
+	if (bare.kind !== 'path') {
+		return { title, description: bare.kind === 'sym' && bare.name === '%' ? 'What comes into this step' : 'By its name: the nearest thing called that, from here outward' }
+	}
+	const fromTop = bare.segments[0] === '/'
+	const ups = bare.segments.filter(segment => segment === '..').length
+	const way = [
+		...(ups === 0 ? [] : [ups === 1 ? 'up one level' : `up ${ups} levels`]),
+		...bare.segments
+			.filter(segment => segment !== '..' && segment !== '/')
+			.map(segment => (typeof segment === 'number' ? `item ${segment + 1}` : segment.endsWith(':') ? segment.slice(0, -1) : segment)),
+	]
+	const from = fromTop ? 'from the top of the program' : 'from here'
+	return { title, description: way.length === 0 ? `By where it is: this, ${from}` : `By where it is, ${from}: ${way.join(', then ')}` }
+}
+
+/**
+ * What an expression is, said to someone reading rather than writing it: what a name is called,
+ * what a call is a call of, how many a vector holds. How it is written is for when it is gone
+ * into, and nowhere else.
+ */
+export function saidOf(ast: AST, env: Env): string {
+	const several = (count: number, one: string): string => `${count} ${one}${count === 1 ? '' : 's'}`
+	switch (ast.kind) {
+		case 'meta':
+			return saidOf(ast.expr, env)
+		case 'lit':
+			return ast.value === UNIT || ast.value === null || ast.value === undefined ? 'Nothing' : String(ast.value)
+		case 'sym': {
+			// What comes into a step, or into a function written short.
+			if (ast.name === '%') return 'Input'
+			const label = textOf(metadataOf(ast.name, env)?.get('label'))
+			if (label !== null) return label
+			// A type goes by what it is called, as it does wherever else it is seen.
+			const type = lookupBareName(ast.name, env) === null ? null : resolveTypeSlot(ast, env)
+			return type === null ? ast.name : (aboutType(type, env)?.label ?? capitalCase(ast.name))
+		}
+		case 'path':
+			return referredOf(ast)!
+		case 'call': {
+			// What is written with a mark rather than a name is said by what it does, or what it does it to.
+			const mark = ast.head.kind === 'sym' ? ast.head.name : null
+			if (mark === '|>' && ast.args.length > 0) return saidOf(ast.args.at(-1)!, env)
+			if (mark === COERCE && ast.args.length > 0) return saidOf(ast.args[0]!, env)
+			if (mark === '?') return 'Choice'
+			return viewOf(ast, env).title ?? saidOf(ast.head, env)
+		}
+		case 'access':
+			return `${saidOf(ast.target, env)} › ${typeof ast.key === 'number' ? ast.key + 1 : ast.key}`
+		case 'vec':
+			return several(ast.elements.length, 'item')
+		case 'record':
+			return several(ast.fields.length, 'field')
+		case 'fn': {
+			// One that only calls another is that, to whoever reads it: `#(+ % 1)` adds.
+			const body = ast.body?.kind === 'meta' ? ast.body.expr : ast.body
+			return body?.kind === 'call' ? saidOf(body, bodyFrame(ast, env)) : 'Function'
+		}
+		case 'let':
+			return ast.body === null ? several(ast.bindings.length, 'name') : saidOf(ast.body, pushLetFrame(ast, env))
+		default:
+			return 'Expression'
+	}
+}
+
 /** The node that `source` means, or null if it is not valid. */
 export function parseSource(source: string): AST | null {
 	try {
@@ -1039,6 +1647,38 @@ export function typeHintOf(expected: TypeValue | null): string | null {
 	return kind === 'tuple' || kind === 'vector' ? 'vector' : expected.typeName
 }
 
+/**
+ * A value that is colors along a way, as a gradient of a host's is, whatever else it is: it
+ * has its `stops`, and says what it would be with others.
+ */
+export interface Ramp {
+	readonly stops: ReadonlyArray<{ readonly t: number; readonly v: string; readonly ease?: (u: number) => number }>
+	withStops(stops: Ramp['stops']): unknown
+}
+
+export const rampOf = (value: unknown): Ramp | null =>
+	value !== null &&
+	typeof value === 'object' &&
+	Array.isArray((value as Partial<Ramp>).stops) &&
+	typeof (value as Partial<Ramp>).withStops === 'function'
+		? (value as Ramp)
+		: null
+
+/** The keys of a curve, if that is what `value` is: records that each say a `t` and a `v`. */
+export const curveKeysIn = (value: unknown): ReadonlyArray<Readonly<Record<string, unknown>>> | null =>
+	Array.isArray(value) &&
+	value.length > 0 &&
+	value.every(
+		key =>
+			key !== null &&
+			typeof key === 'object' &&
+			!Array.isArray(key) &&
+			Number.isFinite((key as { t?: unknown }).t) &&
+			Number.isFinite((key as { v?: unknown }).v)
+	)
+		? value
+		: null
+
 /** The widget for a value of what is `expected`, whether it is written so or comes to it. */
 export function editorOfValue(value: unknown, given: TypeValue | null): Editor | null {
 	// What may be left out and is there, is edited as what it is: one of a few is still picked from them.
@@ -1055,6 +1695,10 @@ export function editorOfValue(value: unknown, given: TypeValue | null): Editor |
 	if (from !== null && offered !== undefined && offered.length > 0) {
 		return { kind: 'enum', value, options: offered.includes(value as string) ? offered : [value, ...offered], from }
 	}
+	const ramp = rampOf(value)
+	if (ramp !== null) return { kind: 'ramp', value: ramp }
+	const keys = textOf(expected?.meta?.get('input')) === 'curve' ? curveKeysIn(value) : null
+	if (keys !== null) return { kind: 'curve', value: keys }
 	if (typeof value === 'number') {
 		return { kind: 'number', value, ...(expected?.typeName === 'seed' ? { seed: true as const } : {}) }
 	}
@@ -1074,6 +1718,8 @@ export function editorOfValue(value: unknown, given: TypeValue | null): Editor |
 			...(language ? { language } : {}),
 		}
 	}
+	if (typeof value === 'string' && textOf(expected?.meta?.get('input')) === 'icon') return { kind: 'icon', value }
+	if (typeof value === 'string' && textOf(expected?.meta?.get('input')) === 'bind') return { kind: 'bind', value }
 	if (typeof value === 'string') return { kind: 'string', value }
 	if (typeof value === 'boolean') return { kind: 'boolean', value }
 	return value === UNIT ? { kind: 'unit' } : null
@@ -1085,7 +1731,9 @@ export function editorOfValue(value: unknown, given: TypeValue | null): Editor |
  */
 function parameterInfo(
 	head: AST,
-	env: Env
+	env: Env,
+	/** What a host says of the parameters of a function that nothing can be written on, by name. */
+	ofHost: Readonly<Record<string, string>> | null = null
 ): {
 	label(name: string): string
 	doc(name: string): string | null
@@ -1118,7 +1766,7 @@ function parameterInfo(
 			const said = fromParams(name)
 			const fromDefinition =
 				said?.kind === 'record' ? textOf(said.get('label')) : textOf(said)
-			return textOf(metadataOfType(name)?.get('label')) ?? fromDefinition ?? name
+			return textOf(metadataOfType(name)?.get('label')) ?? fromDefinition ?? ofHost?.[name] ?? name
 		},
 		doc(name) {
 			const said = fromParams(name)
@@ -1263,10 +1911,10 @@ function viewOfForm(ast: CallAST, env: Env, name: string): NodeView {
 			...LEAF,
 			slots: ast.args.map((_, i) =>
 				i === 0
-					? part(0, 'Input', { role: 'subject' })
+					? part(0, 'Input', { role: 'subject', apart: true })
 					: part(i, `Step ${i}`, {
 							role: 'step',
-							display: print(ast.args[i]!),
+							display: saidOf(ast.args[i]!, env),
 							upTo: withArgs(ast.args.slice(0, i + 1)),
 							remove: () => withArgs(ast.args.filter((_, j) => j !== i)),
 							sort: {
@@ -1277,6 +1925,15 @@ function viewOfForm(ast: CallAST, env: Env, name: string): NodeView {
 							},
 						})
 			),
+			// One more step is a function of what has come so far, which is chosen, there being none
+			// that it is at first: nothing, until it is.
+			append: {
+				key: `arg${ast.args.length}`,
+				label: 'Step',
+				choose: true,
+				add: () => withArgs([...ast.args, new LitAST(UNIT)]),
+				insert: at => withArgs([...ast.args.slice(0, at + 1), new LitAST(UNIT), ...ast.args.slice(at + 1)]),
+			},
 		}
 	}
 
@@ -1332,7 +1989,9 @@ function viewOfCall(ast: CallAST, env: Env): NodeView {
 	}
 
 	const positional = parameters?.names ?? []
-	const info = parameterInfo(ast.head, inside)
+	// What is called by more than a name, as a member of a type is, has what a host said of it with it.
+	const held = ast.head.kind === 'sym' ? null : evaluate(ast.head, inside).value
+	const info = parameterInfo(ast.head, inside, isTypedHostFn(held) ? ((held as { params?: Readonly<Record<string, string>> }).params ?? null) : null)
 	const labelOf = info.label
 	const docOf = (name: string): { doc?: string } => {
 		const doc = info.doc(name)
@@ -1350,7 +2009,7 @@ function viewOfCall(ast: CallAST, env: Env): NodeView {
 	const title =
 		textOf(definition?.get('label')) ??
 		(isTypedHostFn(headValue) ? (headValue as { label?: string }).label : undefined) ??
-		(ast.head.kind === 'sym' ? ast.head.name : print(ast.head))
+		(ast.head.kind === 'sym' ? ast.head.name : saidOf(ast.head, inside))
 	const slots: Slot[] = []
 	const missing: MissingArgument[] = []
 
@@ -1770,7 +2429,7 @@ function viewOfLet(ast: LetAST, env: Env): NodeView {
 			const bare = name === null ? element : unnamed(element)
 			slots.push({
 				key: name === null ? `element:${i}` : `${BINDING}${name}`,
-				label: name ?? (bare.kind === 'call' ? print(bare.head) : bare.kind === 'sym' ? bare.name : `${i}`),
+				label: name ?? (bare.kind === 'call' || bare.kind === 'sym' ? saidOf(bare, there) : `${i}`),
 				ast: bare,
 				env: there,
 				expected: null,
@@ -1846,10 +2505,13 @@ function viewOfMeta(
 	env: Env,
 	expected: TypeValue | null
 ): NodeView {
-	const inner = viewOf(ast.expr, env, expected)
+	const fn = ast.expr.kind === 'fn' ? ast.expr : null
+	// A function's own rows only, as what is said of it is this node's to say.
+	// Without what is shown of metadata: that is said of this node, which has the metadata.
+	const inner = fn === null ? viewOfItself(ast.expr, env, expected) : viewOfFn(fn, env)
 	const wrap = (child: AST): AST => new MetaAST(ast.metadata, child)
 	const label = textOf(ast.metadata.get('label'))
-	return {
+	const view: NodeView = {
 		...inner,
 		label,
 		numberOptions: numberOptionsOf(ast.metadata),
@@ -1894,6 +2556,7 @@ function viewOfMeta(
 						insert: at => wrap(inner.append!.insert(at)),
 					},
 	}
+	return fn === null ? view : withAbout(view, fn, ast.metadata, env, said => (said === null ? fn : new MetaAST(said, fn)))
 }
 
 /**
@@ -2211,6 +2874,8 @@ function levelsTo(
 		else if (key.startsWith('field:')) levels.push(keySegment(key.slice('field:'.length)))
 		else if (key.startsWith('kw:')) levels.push(keySegment(key.slice('kw:'.length)))
 		else if (/^\d+$/.test(key)) levels.push(Number(key))
+		// What is said in metadata is no place a path goes to: it is still there to refer from.
+		else if (key.startsWith(META)) levels.push(UNREACHABLE)
 		else if (key.startsWith('arg') && bare.kind === 'call') {
 			const index = Number(key.slice('arg'.length))
 			const parameters = callParameters(bare, slot.env)
@@ -2286,11 +2951,13 @@ export function referenceAt(
 			}
 			return null
 		}
-		const [first, ...others] = [
-			climbed(),
-			new PathAST(segments),
-			new PathAST(['/', ...targetAt.levels]),
-		].filter((path): path is PathAST => path !== null && lands(path))
+		const landing = (paths: readonly (PathAST | null)[]): PathAST[] =>
+			paths.filter((path): path is PathAST => path !== null && lands(path))
+		// What is in the same row goes by where it is from here, so that a copy of the row refers to
+		// its own, and not back to what it was copied from, as a path from the root would.
+		const [near, ...nearer] = common === 0 ? [] : landing([climbed(), new PathAST(segments)])
+		if (near !== undefined) return shortestPath(near, ...nearer)
+		const [first, ...others] = landing([climbed(), new PathAST(segments), new PathAST(['/', ...targetAt.levels])])
 		return first === undefined ? null : shortestPath(first, ...others)
 	}
 	const next = reference()
@@ -2380,6 +3047,10 @@ export function referenceTargetOf(
 		if (block.kind === 'let' && block.bindings.some(([name]) => name === bare.name)) {
 			return [...at, `${BINDING}${bare.name}`].join('/')
 		}
+		// What a vector holds by name is named for all else it holds, as what a block binds is.
+		if ((block.kind === 'let' || block.kind === 'vec') && layersOf(block).includes(bare.name)) {
+			return [...at, `${BINDING}${bare.name}`].join('/')
+		}
 	}
 	return null
 }
@@ -2421,9 +3092,11 @@ export function canSolve(slot: Slot, value: unknown): boolean {
 			isFiniteNumber(value) ||
 			// Any other way of coming to a string is as good as code, and not undone by typing.
 			(typeof value === 'string' && isReference(slot.ast)) ||
+			// A gradient, or the like, is edited as a whole, and sent back to what makes it.
+			rampOf(value) !== null ||
 			(Array.isArray(value) &&
 				value.length > 0 &&
-				value.every(isFiniteNumber) &&
+				(value.every(isFiniteNumber) || curveKeysIn(value) !== null) &&
 				(slot.ast.kind === 'meta' ? slot.ast.expr : slot.ast).kind !== 'vec')) &&
 		isExpression(slot.ast) &&
 		!isPinned(slot.ast) &&
@@ -2446,16 +3119,26 @@ export function fitsInline(count: number, width: number, gap = 2): boolean {
 	return width === 0 || count * MIN_INPUT_WIDTH + (count - 1) * gap <= width
 }
 
-/** The least a number needs with no icon, for numbers to stay numbers as long as they can. */
-const BARE_INPUT_WIDTH = 44
+/**
+ * The least a number needs beside its icon to be read, and not be cut off after a digit or two:
+ * a place on a canvas is four digits and more.
+ */
+const READ_INPUT_WIDTH = 84
+
+/** The least a number needs with no icon, to be read all the same. */
+const BARE_INPUT_WIDTH = 60
 
 /** How `count` numbers go in a row: as they are, without their icons, or one above another. */
 export type NumbersFit = 'side' | 'bare' | 'stacked'
 
-/** What is left of a row for `count` numbers side by side says how they go. */
+/**
+ * What is left of a row for `count` numbers side by side says how they go: with less than each can
+ * be read in, they are one above another, where each has the whole of it.
+ */
 export function numbersFit(count: number, width: number, gap = 2): NumbersFit {
-	if (fitsInline(count, width, gap)) return 'side'
-	return count * BARE_INPUT_WIDTH + (count - 1) * gap <= width ? 'bare' : 'stacked'
+	if (count > 0 && width === 0) return 'side'
+	const needs = (each: number): number => count * each + (count - 1) * gap
+	return needs(READ_INPUT_WIDTH) <= width ? 'side' : needs(BARE_INPUT_WIDTH) <= width ? 'bare' : 'stacked'
 }
 
 /** The most numbers to put one above another, past which a row is more than it is worth. */
@@ -2486,6 +3169,9 @@ export function countOf(value: unknown, expected: TypeValue | null): string | nu
 	return `${length} ${item}${length === 1 ? '' : 's'}`
 }
 
+/** What a pipe goes by: the triangle of `|>`, as it is written. */
+export const PIPE_ICON = 'mdi:play'
+
 /** An icon for what kind of expression a node is, or null if it is not one. */
 export function kindIconOf(ast: AST): string | null {
 	if (!isExpression(ast)) return null
@@ -2496,21 +3182,49 @@ export function kindIconOf(ast: AST): string | null {
 			if (ast.head.kind === 'sym') {
 				if (ast.head.name === COERCE) return 'mdi:tag-outline'
 				if (ast.head.name === '?') return 'mdi:call-split'
-				if (ast.head.name === '|>') return 'mdi:pipe'
+				if (ast.head.name === '|>') return PIPE_ICON
 			}
-			return 'mdi:function-variant'
+			return 'mdi:function'
 		case 'let':
 			return 'mdi:graph-outline'
 		case 'fn':
 			return 'mdi:lambda'
+		// A reference is a value like any other where it is shown: its mark is a dot, in the color of
+		// its type. What it refers to is said by its tooltip, and its link by where it is pulled from.
 		case 'sym':
 		case 'path':
 		case 'access':
-			return 'mdi:arrow-top-right'
+			return null
 		case 'vec':
 			return 'mdi:code-brackets'
 		case 'record':
 			return 'mdi:code-braces'
+		default:
+			return null
+	}
+}
+
+/** What kind of expression a node is, in words, for where its mark is asked about. Null if it is not one. */
+export function kindLabelOf(ast: AST): string | null {
+	if (!isExpression(ast)) return null
+	switch (ast.kind) {
+		case 'meta':
+			return kindLabelOf(ast.expr)
+		case 'call':
+			if (ast.head.kind === 'sym') {
+				if (ast.head.name === COERCE) return 'Taken as a type'
+				if (ast.head.name === '?') return 'One of several, by a condition'
+				if (ast.head.name === '|>') return 'Pipe: steps, each taking what the last gave'
+			}
+			return 'Function call'
+		case 'let':
+			return 'Block of named values'
+		case 'fn':
+			return 'Function'
+		case 'sym':
+		case 'path':
+		case 'access':
+			return 'Reference'
 		default:
 			return null
 	}
@@ -2814,7 +3528,7 @@ function findRewrites(ast: AST, env: Env): Rewrite[] {
 		seen.add(print(next))
 		found.push({
 			ast: ast.kind === 'meta' ? new MetaAST(ast.metadata, next) : next,
-			label: viewOf(next, env).title ?? print(next.head),
+			label: saidOf(next, env),
 			head: print(next.head),
 			way,
 		})

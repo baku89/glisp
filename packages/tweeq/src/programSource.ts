@@ -5,7 +5,7 @@
 
 import { type AST, type Env, lex, LetAST, nameOf, parse, print, unnamed, writtenName } from '@glisp/lang'
 
-import { layersVectorOf, slotCalled, viewOf, type Slot } from './structure'
+import { layersVectorOf, type Program, slotCalled, viewOf, type Slot } from './structure'
 
 /** How far in the line that `ast` starts on is, where it was written. */
 function indentWritten({ source }: AST): number | null {
@@ -40,13 +40,17 @@ function printedAt(ast: AST, indent: number): string {
 }
 
 /** What is only bound, a binding to a line, and then what the program's vector holds, one to a line. */
-export function sourceOfProgram(root: LetAST): string {
+export function sourceOfProgram(root: Program): string {
 	const layered = layersVectorOf(root)
-	const lines = root.bindings
-		.filter(([name]) => layered === null || layered.name !== name)
-		.map(([name, value]) => `${writtenName(name)} = ${printedAt(value, 0)}`)
+	const lines =
+		root.kind === 'vec'
+			? []
+			: root.bindings
+					.filter(([name]) => layered === null || layered.name !== name)
+					.map(([name, value]) => `${writtenName(name)} = ${printedAt(value, 0)}`)
 	if (layered === null) {
-		return root.body === null ? lines.join('\n') : [...lines, printedAt(root.body, 0)].join('\n')
+		const body = root.kind === 'vec' ? null : root.body
+		return body === null ? lines.join('\n') : [...lines, printedAt(body, 0)].join('\n')
 	}
 	const elements = layered.vector.elements.map(element => {
 		const name = nameOf(element)
@@ -57,7 +61,7 @@ export function sourceOfProgram(root: LetAST): string {
 }
 
 export type ProgramReading =
-	| { readonly ast: LetAST }
+	| { readonly ast: Program }
 	| { readonly message: string; readonly offset: number }
 
 const OPENING = '{\n'
@@ -78,6 +82,8 @@ export function readProgram(written: string): ProgramReading {
 	if (ast.kind !== 'let' || (ast.body !== null && ast.body.kind !== 'vec')) {
 		return { message: 'This can only have bindings, and a vector of what to draw.', offset: 0 }
 	}
+	// A vector on its own is the program, with nothing around it: the block is only how it was read.
+	if (ast.bindings.length === 0 && ast.body?.kind === 'vec') return { ast: ast.body }
 	return { ast: new LetAST(ast.bindings, ast.body) }
 }
 
@@ -107,7 +113,7 @@ function writtenOf({ key, ast }: Slot): Written | null {
  * Where the row at `row` is written, in a program read by `readProgram`, or as near as there is
  * to it: a part that is not written is in what holds it. Null if it is not there at all.
  */
-export function writtenAt(program: LetAST, env: Env, row: string): Written | null {
+export function writtenAt(program: Program, env: Env, row: string): Written | null {
 	let node: AST = program
 	let at = env
 	let written: Written | null = null
@@ -122,7 +128,7 @@ export function writtenAt(program: LetAST, env: Env, row: string): Written | nul
 }
 
 /** The rows of the program that a selection goes over, being in none of them on its own. */
-export function rowsAcross(program: LetAST, env: Env, from: number, to: number): readonly string[] {
+export function rowsAcross(program: Program, env: Env, from: number, to: number): readonly string[] {
 	return viewOf(program, env).slots.flatMap(slot => {
 		const written = writtenOf(slot)
 		return written !== null && written.from < to && from < written.to ? [slot.key] : []
@@ -130,7 +136,7 @@ export function rowsAcross(program: LetAST, env: Env, from: number, to: number):
 }
 
 /** The row of the least that has all of what is from `from` to `to` in it, or null if nothing does. */
-export function rowWritten(program: LetAST, env: Env, from: number, to: number): string | null {
+export function rowWritten(program: Program, env: Env, from: number, to: number): string | null {
 	const keys: string[] = []
 	let node: AST = program
 	let at = env

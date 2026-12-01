@@ -69,7 +69,7 @@ describe('a point cast as one, that refers to something by a path', () => {
 
 describe('an edge lined up with a point that is worked out', () => {
 	it('refers to it when let go of where it already was, with its own corner a reference too', () => {
-		const root = parse('{main = [rect1 = (style (path.rect ../../reflect1/point: [99.4 89.1]) {fill: "#ffffff"}) reflect1 = (vec2.reflect [-49.7 23.1] (line.vertical ../../axes1/origin:)) axes1 = (axes @[0 0])]}')
+		const root = parse('[rect1 = (style (path.rect ../../reflect1/point: [99.4 89.1]) {fill: "#ffffff"}) reflect1 = (vec2.reflect [-49.7 23.1] (line.vertical ../../axes1/origin:)) axes1 = (axes @[0 0])]')
 		const right = gripAt(root, env, 'binding:rect1')!.handles.find(h => h.name === 'right')!
 		const points = snapPointsOf(root, env, snappableIn(root, env), new Set(['binding:rect1']))
 		const snap = nearestSnap([...points, ...alignmentsNear(points, right.at!, 3)], right.at!, 3)!
@@ -82,7 +82,7 @@ describe('an edge lined up with a point that is worked out', () => {
 
 	it('refers to its number as its first, as there is nothing written to go in to', () => {
 		for (const q of ['^point [700 100]', '(vec2.reflect ../r/origin: (line.vertical [400 0]))']) {
-			const root = parse(`{main = [r = (path.rect [100 100] [200 100]) q = ${q}]}`)
+			const root = parse(`[r = (path.rect [100 100] [200 100]) q = ${q}]`)
 			const right = gripAt(root, env, 'binding:r')!.handles.find(h => h.name === 'right')!
 			const points = snapPointsOf(root, env, snappableIn(root, env), new Set(['binding:r']))
 			const snap = nearestSnap([...points, ...alignmentsNear(points, [701, 150], 3)], [701, 150], 3)!
@@ -98,7 +98,7 @@ describe('an edge lined up with a point that is worked out', () => {
 
 describe('a box drawn between a point and its image, either way', () => {
 	it('goes from what is up and left, and as far as the other, whichever it starts on', () => {
-		const root = parse('{main = [reflect1 = (vec2.reflect [-50 20] (line.vertical ../../axes1/origin:)) axes1 = (axes @[0 0])]}') as LetAST
+		const root = parse('[reflect1 = (vec2.reflect [-50 20] (line.vertical /axes1/origin:)) axes1 = (axes @[0 0])]') as LetAST
 		const points = snapPointsOf(root, env, snappableIn(root, env))
 		const near = (at: Vec) => nearestSnap([...points, ...alignmentsNear(points, at, 3)], at, 3)!
 		for (const [from, to] of [[[50, 20], [-50, 120]], [[50, 120], [-50, 20]], [[-50, 20], [50, 120]]] as [Vec, Vec][]) {
@@ -116,7 +116,7 @@ describe('a box drawn between a point and its image, either way', () => {
 
 describe('points in a box squashed flat', () => {
 	const ROWS = ['binding:a', 'binding:b', 'binding:c']
-	const POINTS = '{main = [a = ^point [10 0] b = ^point [40 (+ 1 49)] c = ^point [25 80]]}'
+	const POINTS = '[a = ^point [10 0] b = ^point [40 (+ 1 49)] c = ^point [25 80]]'
 	/** The box of all three, its side at `side` pulled to `to`. */
 	const squashed = (side: Vec, to: Vec, symmetric = false) => {
 		const root = parse(POINTS)
@@ -127,21 +127,21 @@ describe('points in a box squashed flat', () => {
 	}
 
 	it('lines them up, as far as the side that stays, however far past it the other is pulled', () => {
-		expect(print(squashed([40, 40], [10, 40]).next)).toBe('{main = [a = ^point [10 0] b = ^point [10 (+ 1 49)] c = ^point [10 80]]}')
-		expect(print(squashed([40, 40], [-20, 40]).next)).toBe('{main = [a = ^point [10 0] b = ^point [10 (+ 1 49)] c = ^point [10 80]]}')
+		expect(print(squashed([40, 40], [10, 40]).next)).toBe('[a = ^point [10 0] b = ^point [10 (+ 1 49)] c = ^point [10 80]]')
+		expect(print(squashed([40, 40], [-20, 40]).next)).toBe('[a = ^point [10 0] b = ^point [10 (+ 1 49)] c = ^point [10 80]]')
 	})
 
 	it('has each of them refer to the one that stayed, that way only', () => {
 		const { root, next } = squashed([40, 40], [10, 40])
 		expect(print(alignedByReference(next, root, env, ROWS)!)).toBe(
-			'{main = [a = ^point [10 0] b = ^point [(first a) (+ 1 49)] c = ^point [(first a) 80]]}'
+			'[a = ^point [10 0] b = ^point [(first a) (+ 1 49)] c = ^point [(first a) 80]]'
 		)
 	})
 
 	it('does so going down too', () => {
 		const { root, next } = squashed([25, 0], [25, 80])
 		expect(print(alignedByReference(next, root, env, ROWS)!)).toBe(
-			'{main = [a = ^point [10 (last c)] b = ^point [40 (last c)] c = ^point [25 80]]}'
+			'[a = ^point [10 (last c)] b = ^point [40 (last c)] c = ^point [25 80]]'
 		)
 	})
 
@@ -165,25 +165,25 @@ describe('points chosen with the tool that goes by them, in a box squashed flat'
 		const handle = grip.handles[at]!
 		return { root, next: changed(root, env, rowOf[at]!, handle.to([left - 5, (top + bottom) / 2], handle.at!)).ast! }
 	}
-	const LINE_AND_CIRCLE = '{main = [a = (path.line [10 0] [40 50]) b = (path.circle [25 80] 5)]}'
+	const LINE_AND_CIRCLE = '[a = (path.line [10 0] [40 50]) b = (path.circle [25 80] 5)]'
 	const ENDS_AND_CENTER = [
 		{ row: 'binding:a', parts: ['arg0', 'arg1'] },
 		{ row: 'binding:b', parts: ['arg0'] },
 	]
 
 	it('lines them up as far as the side that stays', () => {
-		expect(print(squashed(LINE_AND_CIRCLE, ENDS_AND_CENTER).next)).toBe('{main = [a = (path.line [10 0] [10 50]) b = (path.circle [10 80] 5)]}')
+		expect(print(squashed(LINE_AND_CIRCLE, ENDS_AND_CENTER).next)).toBe('[a = (path.line [10 0] [10 50]) b = (path.circle [10 80] 5)]')
 	})
 
 	it('has each refer to the one that stayed, wherever it is, that way only', () => {
 		const { root, next } = squashed(LINE_AND_CIRCLE, ENDS_AND_CENTER)
 		expect(print(alignedPartsByReference(next, root, env, ENDS_AND_CENTER)!)).toBe(
-			'{main = [a = (path.line [10 0] [../start:/0 50]) b = (path.circle [../../a/start:/0 80] 5)]}'
+			'[a = (path.line [10 0] [../start:/0 50]) b = (path.circle [/a/start:/0 80] 5)]'
 		)
 	})
 
 	it('keeps what says the other way with more than a number', () => {
-		const source = '{main = [a = (path.line [10 0] [40 (+ 1 49)]) r = (path.rect [25 80] [10 10])]}'
+		const source = '[a = (path.line [10 0] [40 (+ 1 49)]) r = (path.rect [25 80] [10 10])]'
 		const chosen = [
 			{ row: 'binding:a', parts: ['arg0', 'arg1'] },
 			{ row: 'binding:r', parts: ['arg0'] },
@@ -191,14 +191,14 @@ describe('points chosen with the tool that goes by them, in a box squashed flat'
 		const { root, next } = squashed(source, chosen)
 		expect(print(alignedPartsByReference(next, root, env, chosen)!)).toBe(
 			// A rect's origin moved by itself keeps its other corner where it was, as it does when pulled.
-			'{main = [a = (path.line [10 0] [../start:/0 (+ 1 49)]) r = (path.rect [../../a/start:/0 80] [25 10])]}'
+			'[a = (path.line [10 0] [../start:/0 (+ 1 49)]) r = (path.rect [/a/start:/0 80] [25 10])]'
 		)
 	})
 
 	it('lines up the points of a path written as data, which has nothing in it to refer by', () => {
 		const chosen = [{ row: 'binding:d', parts: ['0:0', '0:1', '0:2'] }]
-		const { root, next } = squashed('{main = [d = (path.d "M10 0 L40 50 L25 80")]}', chosen)
-		expect(print(next)).toBe('{main = [d = (path.d "M 10,0 L 10,50 L 10,80")]}')
+		const { root, next } = squashed('[d = (path.d "M10 0 L40 50 L25 80")]', chosen)
+		expect(print(next)).toBe('[d = (path.d "M 10,0 L 10,50 L 10,80")]')
 		expect(alignedPartsByReference(next, root, env, chosen)).toBeNull()
 	})
 })
@@ -261,7 +261,7 @@ describe('an arc through places that it refers to', () => {
 	})
 
 	it('has no next rung, rather than throwing, where a place comes to nothing', () => {
-		const broken = parse('{main = [arc1 = (path.arcThrough ../nothing/start: [0 -50] [40 0])]}')
+		const broken = parse('[arc1 = (path.arcThrough ../nothing/start: [0 -50] [40 0])]')
 		const at = reach(broken, env, 'binding:arc1')!.chain.at(-1)!
 		expect(() => expand(at.ast, at.env)).not.toThrow()
 	})

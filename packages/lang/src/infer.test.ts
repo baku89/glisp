@@ -513,3 +513,33 @@ describe('the types in a function called more than once', () => {
 		expect(value('{f = (=> [x: _ y: number] [x y]) [(f 1 2) (f "a" 2) (f [1] 3)]}')).toEqual([[1, 2], ['a', 2], [[1], 3]])
 	})
 })
+
+describe('infer — arithmetic is of numbers, or of vectors', () => {
+	it('is of numbers unless it is given vectors', () => {
+		expect(typeOf('+')).toBe('(overload (=> [...xs: number]: number) (=> [...xs: [...number]]: [...number]))')
+		expect(typeOf('(+ 1 2)')).toBe('number')
+		expect(typeOf('(+)')).toBe('number')
+		expect(typeOf('(abs -1)')).toBe('number')
+	})
+
+	it('gives a vector as long as the ones it is given', () => {
+		expect(typeOf('(+ [1 2] [3 4])')).toBe('[number number]')
+		expect(typeOf('(- [1 2 3])')).toBe('[number number number]')
+		expect(typeOf('(abs [1 2])')).toBe('[number number]')
+		expect(typeOf('(mod [1 2] [3 4])')).toBe('[number number]')
+		expect(typeOf('{f = (=> [xs: [...number]] (* xs xs)) f}')).toBe('(=> [xs: [...number]]: [...number])')
+		expect(problems('(+ [1 2] [3 4])')).toEqual([])
+	})
+
+	it('gives what a narrower type is of, not the type', () => {
+		expect(typeOf('{P = (: [number number] title: "P") p = ^P [1 2] (- p p)}')).toBe('[number number]')
+		expect(typeOf('{N = (: number min: 0) n = ^N 1 (- n n)}')).toBe('number')
+	})
+
+	it('says once what does not go together', () => {
+		expect(problems('(+ 1 [2 2])')).toEqual(['a number and a vector do not go together'])
+		expect(problems('(+ [1 2] [1 2 3])')).toEqual(['vectors of different lengths do not go together: 2 and 3'])
+		expect(problems('(+ 1 "a")')).toEqual(['type mismatch: expected number, got string'])
+		expect(problems('(+ [1 2] "a")')).toEqual(['type mismatch: expected [number number], got string'])
+	})
+})

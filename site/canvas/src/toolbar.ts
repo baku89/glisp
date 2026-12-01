@@ -31,7 +31,7 @@ export interface Arrangement {
 	readonly stowed: readonly string[]
 }
 
-/** What there is to start from: the places on the first bar as they are, with their folders. */
+/** What there is to start from: the places on the first bar as they are, with their folders and the lines between them. */
 export interface FirstTools {
 	readonly shown: readonly Slot[]
 	readonly stowed: readonly string[]
@@ -44,6 +44,61 @@ export const MAIN_BAR = 'main'
 export const barPanel = (id: string): string => `glisp.canvas.toolbar.${id}`
 
 const MAIN_PLACE = { x: 0.5, y: 1, wall: 'bottom', columns: null } as const
+
+/** What a line between tools is known by among them, each with a number of its own, as it is put where a tool is. */
+const DIVIDER = 'divider:'
+export const isDivider = (slot: Slot): boolean => typeof slot === 'string' && slot.startsWith(DIVIDER)
+
+/** With one more line between tools, last on the bar `barId`, to be put where it is wanted. */
+export function withDivider(arrangement: Arrangement, barId: string): Arrangement {
+	const used = new Set(arrangement.bars.flatMap(({ slots }) => slots.filter(isDivider)))
+	let n = 1
+	while (used.has(`${DIVIDER}${n}`)) n++
+	return { ...arrangement, bars: arrangement.bars.map(bar => (bar.id === barId ? { ...bar, slots: [...bar.slots, `${DIVIDER}${n}`] } : bar)) }
+}
+
+/** Without what is in `slot` anywhere, which is how a line between tools goes away. */
+export const without = (arrangement: Arrangement, slot: Slot): Arrangement => taken(arrangement, toolsOf(slot))
+
+/**
+ * How many of the places, each as long as `sizes` says, show in `room`: all of them, or else as
+ * many as leave room for the dots that the rest are behind, which are `dots` long.
+ */
+export function shownWithin(sizes: readonly number[], room: number, dots: number): number {
+	const total = sizes.reduce((sum, size) => sum + size, 0)
+	if (total <= room) return sizes.length
+	let [count, used] = [0, dots]
+	for (const size of sizes) {
+		if (used + size > room) break
+		used += size
+		count++
+	}
+	return count
+}
+
+/**
+ * How many of the places show in `rows` lines of `room` each, going on to the next line where one
+ * is full: all of them, or else as many as leave room at the end of the last line for the dots.
+ */
+export function shownInRows(sizes: readonly number[], room: number, rows: number, dots: number): number {
+	const fill = (last: number): number => {
+		let [count, row, used] = [0, 0, 0]
+		for (const size of sizes) {
+			// The next line, where this one has no more room: its own, however long, if it is alone on it.
+			if (used > 0 && used + size > (row === rows - 1 ? last : room)) {
+				row++
+				used = 0
+				if (row >= rows) break
+			}
+			if (used + size > (row === rows - 1 ? last : room) && used === 0 && size > room) break
+			used += size
+			count++
+		}
+		return count
+	}
+	const all = fill(room)
+	return all >= sizes.length ? all : fill(room - dots)
+}
 
 export const toolsOf = (slot: Slot): readonly string[] => (typeof slot === 'string' ? [slot] : slot.tools)
 
@@ -61,11 +116,12 @@ export function shownOf(slot: Slot, inUse: string): string {
  * it would first be, so that a new one does not push itself onto someone's bar.
  */
 export function arranged(kept: unknown, first: FirstTools): Arrangement {
-	const firstTools = first.shown.flatMap(toolsOf)
+	const firstTools = first.shown.flatMap(toolsOf).filter(name => !isDivider(name))
 	const known = new Set([...firstTools, ...first.stowed])
 	const seen = new Set<string>()
 	const take = (name: unknown): name is string => {
-		if (typeof name !== 'string' || !known.has(name) || seen.has(name)) return false
+		// A line between tools is no tool, and is kept wherever it was put: on a bar, not in a folder.
+		if (typeof name !== 'string' || !(known.has(name) || isDivider(name)) || seen.has(name)) return false
 		seen.add(name)
 		return true
 	}
@@ -80,7 +136,7 @@ export function arranged(kept: unknown, first: FirstTools): Arrangement {
 		(Array.isArray(slots) ? (slots as unknown[]) : []).flatMap((slot): Slot[] => {
 			if (typeof slot === 'string') return take(slot) ? [slot] : []
 			const { tools, active } = (typeof slot === 'object' && slot !== null ? slot : {}) as Record<string, unknown>
-			return folderOr(only(tools), active)
+			return folderOr(only(tools).filter(name => !isDivider(name)), active)
 		})
 
 	const bars: Bar[] = (Array.isArray(record.bars) ? (record.bars as unknown[]) : []).flatMap(value => {
@@ -167,7 +223,8 @@ export function placed(arrangement: Arrangement, slot: Slot, barId: string, inde
 /** With what is in `slot` in a folder with the tool `on`, which it makes if there is not one. */
 export function foldered(arrangement: Arrangement, slot: Slot, on: string): Arrangement {
 	const names = toolsOf(slot)
-	if (names.includes(on)) return arrangement
+	// A line between tools is in no folder, and nothing is in a folder with one.
+	if (names.includes(on) || isDivider(slot) || isDivider(on)) return arrangement
 	const rest = taken(arrangement, names)
 	const shows = typeof slot === 'string' ? slot : slot.active
 	return {
@@ -257,6 +314,40 @@ export function shownInFolder(arrangement: Arrangement, name: string): Arrangeme
 		})),
 	}
 }
+
+/** With the tool `name` at `index` among those of the folder it is in. */
+export function movedInFolder(arrangement: Arrangement, name: string, index: number): Arrangement {
+	return {
+		...arrangement,
+		bars: arrangement.bars.map(bar => ({
+			...bar,
+			slots: bar.slots.map(slot => {
+				if (typeof slot === 'string' || !slot.tools.includes(name)) return slot
+				const rest = slot.tools.filter(other => other !== name)
+				const at = Math.max(0, Math.min(rest.length, index))
+				return { ...slot, tools: [...rest.slice(0, at), name, ...rest.slice(at)] }
+			}),
+		})),
+	}
+}
+
+/**
+ * With nothing behind the dots: what was put there is last on the main bar, as what is behind
+ * them now is whatever there is no room for, and nothing that is put there.
+ */
+export function unstowed(arrangement: Arrangement): Arrangement {
+	if (arrangement.stowed.length === 0) return arrangement
+	return {
+		stowed: [],
+		bars: arrangement.bars.map(bar => (bar.id === MAIN_BAR ? { ...bar, slots: [...bar.slots, ...arrangement.stowed] } : bar)),
+	}
+}
+
+/**
+ * How many of `total` places show where there is room for `room` of them: all of them, or else
+ * one fewer than there is room for, as the dots that the rest are behind take a place too.
+ */
+export const shownCount = (total: number, room: number): number => (total <= room ? total : Math.max(0, room - 1))
 
 export function withColumns(arrangement: Arrangement, id: string, columns: number): Arrangement {
 	return {

@@ -9,7 +9,7 @@ import { isText, type TextValue, withGraphics } from './graphics'
 import { reach } from '@glisp/tweeq/rowsClipboard'
 import { iconOf } from '@glisp/tweeq/icons'
 import { memberChoicesOf, memberOf, rowsWithAbsent, summaryOf, viewOf } from '@glisp/tweeq/structure'
-import { changed, gripAt, kerningAfterTyping, markOfShape, nameFromText, sceneOf, typedAs, typedBetween, withTextExpanded, withTextTyped } from './scene'
+import { changed, gripAt, kerningAfterTyping, kerningCopied, kerningPasted, markOfShape, nameFromText, sceneOf, typedAs, typedBetween, typedInto, withTextExpanded, withTextTyped } from './scene'
 
 const env = withGraphics(buildPrelude())
 const NOTO = readFileSync(
@@ -138,11 +138,62 @@ describe('typing into text', () => {
 	})
 
 	it('is added as a layer, filled, where it was begun', () => {
-		const { ast, name } = typedAs(parse('{main = []}') as LetAST, [10, 20], 'あ "い"', '#ff0000')
+		const { ast, name } = typedAs(parse('[]') as LetAST, [10, 20], 'あ "い"', '#ff0000')
 		expect(name).toBe('text1')
-		expect(print(ast)).toContain('text1 = (style (path.text [10 20] "あ \\"い\\"" {size: 48}) {fill: "#ff0000"})')
+		expect(print(ast)).toContain('text1 = (style (path.text [10 20] "あ \\"い\\"") {fill: "#ff0000"})')
 		const { text } = gripAt(ast, env, 'binding:text1')!
 		expect(text?.value).toBe('あ "い"')
+	})
+})
+
+describe('kerning that is copied with its characters', () => {
+	it('is what is between them, by where each is among them', () => {
+		// Of "abcdef" kerned before b, c and e, copying "cde" takes what is before d and e: not what is before c.
+		const kerning = new Map([[1, 10], [2, 20], [4, -30]])
+		expect(kerningCopied(kerning, 2, 5)).toEqual([[2, -30]])
+		expect(kerningCopied(kerning, 0, 6)).toEqual([[1, 10], [2, 20], [4, -30]])
+	})
+
+	it('goes where they are pasted, among what was there', () => {
+		// "xy", kerned before y, with "cde" put in between: what was after x still is, and e is kerned as it was.
+		const moved = kerningAfterTyping(new Map([[1, 5]]), 1, 0, 3)
+		expect([...kerningPasted(moved, 1, [[2, -30]])].sort(([a], [b]) => a - b)).toEqual([[1, 5], [3, -30]])
+	})
+})
+
+describe('typing onto a path', () => {
+	beforeEach(() => provideFont(DEFAULT_FONT, NOTO))
+
+	it('has the path be the outline of a box of text, as it was written, and no longer painted', () => {
+		const root = parse('[a = (style (path.rect [0 0] [200 100]) {fill: "#ffffff" stroke: "#000000"})]')
+		const next = typedInto(root, env, 'binding:a', 'あ', '#ff0000', '{size: 30 align: "center"}')!
+		expect(print(next)).toBe(
+			'[a = (style (path.textBox (path.rect [0 0] [200 100]) "あ" {size: 30 align: "center"}) {fill: "#ff0000"})]'
+		)
+		const { text } = gripAt(next, env, 'binding:a')!
+		expect(text?.value).toBe('あ')
+		expect(print(changed(next, env, 'binding:a', text!.set('あい')).ast!)).toContain('"あい"')
+	})
+
+	it('takes a path that is not painted, and one that is only referred to', () => {
+		const root = parse('[a = (path.circle [0 0] 50) b = a]')
+		expect(print(typedInto(root, env, 'binding:a', 'A', '#000', '{}')!)).toContain(
+			'a = (style (path.textBox (path.circle [0 0] 50) "A") {fill: "#000"})'
+		)
+		expect(print(typedInto(root, env, 'binding:b', 'A', '#000')!)).toContain(
+			'b = (style (path.textBox a "A") {fill: "#000"})'
+		)
+	})
+
+	it('is not for a line that does not close, or for text', () => {
+		const root = parse('[a = (path.line [0 0] [10 0]) t = (path.text [0 0] "A")]')
+		expect(typedInto(root, env, 'binding:a', 'A', '#000')).toBeNull()
+		expect(typedInto(root, env, 'binding:t', 'A', '#000')).toBeNull()
+	})
+
+	it('sets text begun anywhere else as the tool says', () => {
+		const { ast } = typedAs(parse('[]') as LetAST, [10, 20], 'A', '#000', '{size: 30 font: "Noto Sans JP"}')
+		expect(print(ast)).toContain('(path.text [10 20] "A" {size: 30 font: "Noto Sans JP"})')
 	})
 })
 
@@ -208,7 +259,7 @@ describe('path.textBox', () => {
 describe('what marks text as selected', () => {
 	beforeEach(() => provideFont(DEFAULT_FONT, NOTO))
 
-	const shapeOf = (source: string) => sceneOf(parse(`{main = [c = ${source}]}`), env)[0]!
+	const shapeOf = (source: string) => sceneOf(parse(`[c = ${source}]`), env)[0]!
 
 	it('is the baseline of each of its lines, and not the outline of every letter', () => {
 		const shape = shapeOf('(style (path.text [100 200] "文字\\n組版文字" {size: 50}) {fill: "#000000"})')
@@ -233,7 +284,7 @@ describe('text expanded to its outlines', () => {
 	beforeEach(() => provideFont(DEFAULT_FONT, NOTO))
 
 	it('is the same shape as a path, and text no more, with its style kept', () => {
-		const root = parse('{main = [c = (style (path.text [100 200] "文" {size: 50}) {fill: "#ff0000"}) d = (path.rect [0 0] [1 1])]}')
+		const root = parse('[c = (style (path.text [100 200] "文" {size: 50}) {fill: "#ff0000"}) d = (path.rect [0 0] [1 1])]')
 		const before = sceneOf(root, env).find(shape => shape.row === 'binding:c')!
 		const next = withTextExpanded(root, env, ['binding:c', 'binding:d'])!
 		expect(print(next)).toMatch(/c = \(style \(path\.d "M[^"]+"\) \{fill: "#ff0000"\}\) d = \(path\.rect \[0 0\] \[1 1\]\)/)
@@ -244,11 +295,11 @@ describe('text expanded to its outlines', () => {
 	})
 
 	it('is nothing to do where no text is selected', () => {
-		expect(withTextExpanded(parse('{main = [d = (path.rect [0 0] [1 1])]}'), env, ['binding:d'])).toBeNull()
+		expect(withTextExpanded(parse('[d = (path.rect [0 0] [1 1])]'), env, ['binding:d'])).toBeNull()
 	})
 
 	it('expands a box of text too', () => {
-		const next = withTextExpanded(parse('{main = [c = (path.textBox (path.rect [0 0] [100 200]) "文字" {size: 24})]}'), env, ['binding:c'])!
+		const next = withTextExpanded(parse('[c = (path.textBox (path.rect [0 0] [100 200]) "文字" {size: 24})]'), env, ['binding:c'])!
 		expect(print(next)).toMatch(/c = \(path\.d "M/)
 	})
 })
@@ -264,7 +315,7 @@ describe('kerning', () => {
 	})
 
 	it('is written as a canvas says it is to be, however long or short it gets, with the text if that changes too', () => {
-		const root = parse('{main = [c = (style (path.text [0 0] "文字" {size: 50}) {fill: "#000000"})]}')
+		const root = parse('[c = (style (path.text [0 0] "文字" {size: 50}) {fill: "#000000"})]')
 		expect([...gripAt(root, env, 'binding:c')!.text!.kerning]).toEqual([])
 		const one = withTextTyped(root, env, 'binding:c', '文字', new Map([[1, -40]])).ast!
 		expect(print(one)).toContain('(path.text [0 0] "文字" {size: 50} kerning: [[1 -40]])')
@@ -276,7 +327,7 @@ describe('kerning', () => {
 	})
 
 	it('is written in its place where the arguments before it are written out', () => {
-		const root = parse(`{main = [c = (path.text [0 0] "文字" {size: 50 font: "${DEFAULT_FONT}" letterSpacing: 0} [[1 5]])]}`)
+		const root = parse(`[c = (path.text [0 0] "文字" {size: 50 font: "${DEFAULT_FONT}" letterSpacing: 0} [[1 5]])]`)
 		expect(print(withTextTyped(root, env, 'binding:c', '文字', new Map([[1, 8], [2, 3]])).ast!)).toContain(
 			`(path.text [0 0] "文字" {size: 50 font: "${DEFAULT_FONT}" letterSpacing: 0} [[1 8] [2 3]])`
 		)
@@ -307,7 +358,7 @@ describe('kerning', () => {
 	})
 
 	it('is in a box of text too', () => {
-		const root = parse('{main = [c = (path.textBox (path.rect [0 0] [300 200]) "文字" {size: 50} kerning: [[1 100]])]}')
+		const root = parse('[c = (path.textBox (path.rect [0 0] [300 200]) "文字" {size: 50} kerning: [[1 100]])]')
 		const { text } = gripAt(root, env, 'binding:c')!
 		expect([...text!.kerning]).toEqual([[1, 100]])
 		expect(text!.glyphs!.glyphs.map(g => g.position[0])).toEqual([0, 55])
@@ -395,7 +446,7 @@ describe('how text is aligned', () => {
 	})
 
 	it('is taken by its first line, where that is', () => {
-		const root = parse('{main = [t = (path.text [100 100] "abc" {size: 50 align: "right" verticalAlign: "top"})]}') as LetAST
+		const root = parse('[t = (path.text [100 100] "abc" {size: 50 align: "right" verticalAlign: "top"})]') as LetAST
 		const grip = gripAt(root, env, 'binding:t')!
 		const [guide] = grip.guides!
 		const [[left, top], [right]] = bounds(guide as never)
@@ -477,7 +528,7 @@ describe('how a style of text is shown, part by part', () => {
 })
 
 describe('nameFromText', () => {
-	const root = parse('{main = [Hello = (path.circle [0 0] 1)]}') as LetAST
+	const root = parse('[Hello = (path.circle [0 0] 1)]') as LetAST
 
 	it('is what the text says, as far as a name can say it', () => {
 		expect(nameFromText(root, 'Good morning, all!')).toBe('Good_morning_all')

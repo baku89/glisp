@@ -32,6 +32,11 @@ import {
 	withoutParameter,
 	withParameter,
 	withParameterRenamed,
+	named,
+	VecAST,
+	isCoerce,
+	isTypeValue,
+	type TypeValue,
 } from '@glisp/lang'
 
 import { iconOf, iconOfType } from './icons'
@@ -56,6 +61,8 @@ import {
 	textOf,
 	titleOf,
 	viewOf,
+	isProgram,
+	saidOf,
 } from './structure'
 
 /** Where a value is: a slot, or a number in the vector that the slot comes to. */
@@ -95,7 +102,20 @@ export interface MultiArgument {
 	readonly summary: string | null
 	/** What all of the rows have written for it, if they all have the same, and it can be pulled out. */
 	readonly shared: AST | null
+	/** What each of the rows has for it, if it is the same kind of thing in all of them and is no number: one field for them all. */
+	readonly alike?: MultiAlike
 }
+
+/**
+ * What several rows each have written out that is one kind of thing: a color, a text, a truth,
+ * or one of some choices. A field for them all shows the one they have, or that they differ,
+ * and what is chosen in it is what they all have.
+ */
+export type MultiAlike =
+	| { readonly kind: 'color'; readonly values: readonly string[] }
+	| { readonly kind: 'string'; readonly values: readonly string[] }
+	| { readonly kind: 'boolean'; readonly values: readonly boolean[] }
+	| { readonly kind: 'enum'; readonly values: readonly unknown[]; readonly options: readonly unknown[]; readonly icons?: readonly string[] }
 
 /** A function that some of the rows are calls of, as it is shown. */
 export interface MultiHead {
@@ -178,12 +198,73 @@ const optionsAcross = (options: readonly NumberOptions[]): NumberOptions =>
 	options.reduceRight((all, each) => ({ ...all, ...each }), {} as NumberOptions)
 
 /**
+ * What all of the rows say alike of what a number can be. Rows that are not the same argument of
+ * the same function can each be a number of another kind, as one is a percentage and another is
+ * not: the range or the look of one is nothing to the rest, and a field that kept to it would
+ * change them by only showing them.
+ */
+function optionsShared(options: readonly NumberOptions[]): NumberOptions {
+	const [first, ...rest] = options
+	if (first === undefined) return {}
+	return Object.fromEntries(
+		Object.entries(first).filter(([key, value]) => rest.every(each => each[key as keyof NumberOptions] === value))
+	) as NumberOptions
+}
+
+/**
  * The numbers that `slots`, one to each of the rows at `paths`, have as one argument: a number
  * each, or vectors of as many numbers each. Nothing, if they are neither. What is said of it,
  * its limits, icons and what its numbers are called, comes from whichever of the rows says it,
  * the first of them first: a circle's center says it is a point, which a function of its own
  * taking any vector need not.
  */
+/** A color as it is written out, which is what a field for several of them can show and set. */
+const HEX_COLOR = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
+
+/** What each kind of thing that rows can be alike as is called, one of them and several. */
+const ALIKE_LABELS: Readonly<Record<MultiAlike['kind'], readonly [string, string]>> = {
+	color: ['Color', 'Colors'],
+	string: ['Text', 'Texts'],
+	boolean: ['Value', 'Booleans'],
+	enum: ['Value', 'Choices'],
+}
+
+/** Whether `ast` is written out, under whatever it is taken as: `"#f00"` of `^color "#f00"`. */
+const isWrittenUnderCast = (ast: AST): boolean => {
+	const inner = bare(ast)
+	return isCoerce(inner) ? isWrittenUnderCast(inner.args[0]!) : inner.kind === 'lit'
+}
+
+/** What it is written as, under whatever it is taken as, and what that is wanted as there. */
+function underCast(slot: Slot): { readonly ast: AST; readonly expected: TypeValue | null } {
+	const inner = bare(slot.ast)
+	if (!isCoerce(inner)) return { ast: inner, expected: slot.expected }
+	const type = evaluate(inner.args[1]!, slot.env).value
+	return underCast({ ...slot, ast: inner.args[0]!, expected: isTypeValue(type) ? type : slot.expected })
+}
+
+/**
+ * What `values` are alike as, if each is written out and they are one kind of thing that is no
+ * number: the first of the rows that says what it can be says so for all of them, as what one of
+ * some choices can be is said where it is asked for.
+ */
+function alikeOf(values: readonly unknown[], slots: readonly Slot[]): MultiAlike | null {
+	if (values.length === 0 || !slots.every(slot => isWrittenUnderCast(slot.ast))) return null
+	if (values.every(value => typeof value === 'boolean')) return { kind: 'boolean', values: values as boolean[] }
+	if (!values.every(value => typeof value === 'string')) return null
+	const texts = values as string[]
+	const editors = slots.map(slot => {
+		const { ast, expected } = underCast(slot)
+		return viewOf(ast, slot.env, expected).editor
+	})
+	const choice = editors.find(editor => editor?.kind === 'enum')
+	if (choice?.kind === 'enum' && texts.every(text => choice.options.includes(text))) {
+		return { kind: 'enum', values: texts, options: choice.options, ...(choice.icons ? { icons: choice.icons } : {}) }
+	}
+	const isColor = editors.some(editor => editor?.kind === 'color') || texts.every(text => HEX_COLOR.test(text))
+	return { kind: isColor ? 'color' : 'string', values: texts }
+}
+
 function argumentOf(paths: readonly string[], slots: readonly Slot[], isExtractableIn: (slot: Slot) => boolean): MultiArgument | null {
 	const [slot] = slots
 	if (slot === undefined) return null
@@ -220,9 +301,9 @@ function argumentOf(paths: readonly string[], slots: readonly Slot[], isExtracta
 	const length = isNumbers(results[0]) ? results[0].length : 0
 	if (length === 0 || !results.every(r => isNumbers(r) && r.length === length)) {
 		// What has no numbers to show is a row of its own still, to be selected and pulled out as a whole.
-		const heads = written.map(each => (each.kind === 'call' ? (viewOf(each, slots[0]!.env).head?.label ?? print(each.head)) : null))
-		const summary = !isShared ? 'Mixed' : (heads[0] ?? print(written[0]!))
-		return { ...whole, summary, label: titleOf(slot), icon, fields: [] }
+		const summary = !isShared ? 'Mixed' : saidOf(written[0]!, slots[0]!.env)
+		const alike = alikeOf(results, slots)
+		return { ...whole, summary, label: titleOf(slot), icon, fields: [], ...(alike === null ? {} : { alike }) }
 	}
 	const areWritten = slots.every(s => bare(s.ast).kind === 'vec')
 	return {
@@ -300,13 +381,18 @@ function inspectValues(root: AST, env: Env, paths: readonly string[]): MultiInsp
 			label: null,
 			icon: iconOf(all[0]!.ast, all[0]!.env, all[0]!.expected),
 			name: 'value',
-			options: numberOptionsAt(all[0]!),
+			options: optionsShared(all.map(numberOptionsAt)),
 			values: values as number[],
 			canExtract: written,
 			workedOut: howWorkedOut(all, null),
 		}
 		const { label, arg } = named('Numbers')
 		return { fn: '', label, icon: null, doc: one?.doc ?? null, heads: [], args: [{ label: arg, icon: iconOf(all[0]!.ast, all[0]!.env, all[0]!.expected), fields: [field], places: placesOf(null), summary: null, shared: null }] }
+	}
+	const alike = alikeOf(values, all)
+	if (alike !== null) {
+		const { label, arg } = named(ALIKE_LABELS[alike.kind][1])
+		return { fn: '', label, icon: null, doc: one?.doc ?? null, heads: [], args: [{ label: arg === 'Value' ? ALIKE_LABELS[alike.kind][0] : arg, icon: iconOf(all[0]!.ast, all[0]!.env, all[0]!.expected), fields: [], places: placesOf(null), summary: null, shared: null, alike }] }
 	}
 	const length = isNumbers(values[0]) ? values[0].length : 0
 	if (length === 0 || !values.every(value => isNumbers(value) && value.length === length)) return null
@@ -316,7 +402,7 @@ function inspectValues(root: AST, env: Env, paths: readonly string[]): MultiInsp
 		label: null,
 		icon: (() => { const expected = elementExpected(all[0]!, element); return expected === null ? null : iconOfType(expected, all[0]!.env) })(),
 		name: `value${element}`,
-		options: elementOptionsOf(all[0]!.expected, element),
+		options: optionsShared(all.map(slot => elementOptionsOf(slot.expected, element))),
 		values: (values as number[][]).map(value => value[element]!),
 		canExtract: areWritten,
 		workedOut: howWorkedOut(all, element),
@@ -483,7 +569,7 @@ function overlap(places: readonly Place[]): boolean {
 
 /** Whether each of the places is written where a name can be put in its place. */
 export function canExtractAt(root: AST, env: Env, places: readonly Place[]): boolean {
-	if (root.kind !== 'let' || places.length === 0 || overlap(places)) return false
+	if (!isProgram(root) || places.length === 0 || overlap(places)) return false
 	return places.every(place => {
 		const slot = slotAt(root, env, place)
 		if (slot === undefined) return false
@@ -530,13 +616,15 @@ export function extractedAt(
 	value: number | string | boolean | AST,
 	name: string
 ): { ast: AST; name: string } | null {
-	if (root.kind !== 'let' || !canExtractAt(root, env, places)) return null
+	if (!isProgram(root) || !canExtractAt(root, env, places)) return null
 	// What is drawn has what it refers to bound ahead of all it draws, where it can see it.
 	const layered = layersVectorOf(root)
-	const drawnAt = layered === null ? -1 : layered.name === null ? root.bindings.length : root.bindings.findIndex(([bound]) => bound === layered.name)
+	// In a vector there is no before or after to what is named: it goes ahead of all of it.
+	const bindings = root.kind === 'let' ? root.bindings : []
+	const drawnAt = layered === null ? -1 : layered.name === null ? bindings.length : bindings.findIndex(([bound]) => bound === layered.name)
 	const at = places.map(({ path }) => {
 		const [key] = path.split('/')
-		const bound = root.bindings.findIndex(([name]) => `binding:${name}` === key && name !== layered?.name)
+		const bound = bindings.findIndex(([name]) => `binding:${name}` === key && name !== layered?.name)
 		return bound >= 0 ? bound : layersOf(root).some(name => `binding:${name}` === key) ? drawnAt : -1
 	})
 	if (at.some(i => i < 0)) return null
@@ -567,14 +655,15 @@ export function extractedAt(
 		if (!reached || !last) return null
 		next = withParent(reached.chain, last.replace(new SymAST(free)))
 	}
+	if (next.kind === 'vec') return { ast: new VecAST([named(free, typed), ...next.elements]), name: free }
 	if (next.kind !== 'let') return null
 	const first = Math.min(...at)
-	const bindings = [
+	const placed = [
 		...next.bindings.slice(0, first),
 		[free, typed] as const,
 		...next.bindings.slice(first),
 	]
-	return { ast: new LetAST(bindings, next.body), name: free }
+	return { ast: new LetAST(placed, next.body), name: free }
 }
 
 /**

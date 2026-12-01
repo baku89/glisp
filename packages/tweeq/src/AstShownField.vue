@@ -11,8 +11,8 @@ import { ref, toRef, useTemplateRef } from 'vue'
 import type { Place } from './multiRows'
 
 const props = defineProps<{
-	/** How it is written. */
-	source: string
+	/** What it is said to be, which is all that its input has in it: how it is written is not shown here. */
+	shown: string
 	place: Place
 	/** Being pressed is to go into what is written, rather than only to select it. */
 	pressEdits?: boolean
@@ -108,7 +108,7 @@ function onButtonClick(event: MouseEvent): void {
 		v-else
 		ref="$input"
 		v-model:focused="focused"
-		:modelValue="source"
+		:modelValue="shown"
 		:active="multi.subfocus"
 		:font="font"
 		:leftIcon="leftIcon"

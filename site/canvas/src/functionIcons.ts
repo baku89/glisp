@@ -1,4 +1,4 @@
-import { ARTBOARD_ICON, AXES_ICON, MATRIX_ICON, POINT_CLOUD_ICON, POINT_ICON, RAY_ICON, STRAIGHT_LINE_ICON } from './graphics'
+import { ARTBOARD_ICON, AXES_ICON, FIELD_ICON, MATRIX_ICON, POINT_CLOUD_ICON, POINT_ICON, RAY_ICON, STRAIGHT_LINE_ICON } from './graphics'
 
 /** A straight line going across, and one going up and down, as the diagonal one is any other way. */
 const HORIZONTAL_LINE_ICON = 'stroke:M1 12H23'
@@ -15,7 +15,7 @@ export const SHAPE_ICONS = {
 	roundRect: 'stroke:M7 6h10a4 4 0 0 1 4 4v4a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4v-4a4 4 0 0 1 4-4z',
 	grid: 'ph:grid-nine',
 	superellipse: 'stroke:M12 4C18.5 4 20 5.5 20 12S18.5 20 12 20 4 18.5 4 12 5.5 4 12 4z',
-	capsule: 'ph:pill',
+	capsule: 'stroke:M7 8h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8z',
 	fan: 'stroke:M2.36 8.51A15 15 0 0 1 21.64 8.51L15.86 15.4A6 6 0 0 0 8.14 15.4Z',
 	spiral: 'ph:spiral',
 	clothoid: 'stroke:M3 20C10 20 17 19 20 13 22 8 18 4 14 6 10 8 11 13 15 13',
@@ -27,11 +27,20 @@ const FUNCTION_ICONS: Readonly<Record<string, string>> = {
 	'path.fuse': 'mdi:vector-polyline-plus',
 	'path.roundCorners': 'tabler:border-radius',
 	'path.balloon': 'tabler:balloon',
+	'path.cornerCubic': 'tabler:border-corner-rounded',
+	'path.cornerShape': 'tabler:border-corner-squircle',
 	'path.mirror': 'mdi:reflect-horizontal',
 	'path.repeatAlong': 'ph:dots-three-circle',
 	'path.shadow': 'mdi:box-shadow',
 	'path.scatter': POINT_CLOUD_ICON,
+	'path.intersections': POINT_CLOUD_ICON,
 	'path.voronoi': 'tabler:hexagons',
+	distort: FIELD_ICON,
+	'path.copyTo': 'tabler:copy',
+	'Field.curlNoise': FIELD_ICON,
+	'Field.wave': 'ph:wave-sine',
+	'Field.twirl': 'tabler:spiral',
+	'Field.bulge': 'tabler:circle-dot',
 	'path.delaunay': 'tabler:triangles',
 	'path.shadowFrom': 'ph:lamp',
 	'path.ray': 'ph:arrow-up-right',
@@ -105,6 +114,12 @@ const FUNCTION_ICONS: Readonly<Record<string, string>> = {
 	'color.mix': 'ph:intersect',
 	'color.lerp': 'ph:intersect',
 	'color.ramp': 'ph:gradient',
+	'gradient.linear': 'mdi:gradient-horizontal',
+	'gradient.radial': 'mdi:blur-radial',
+	'curve.at': 'ph:chart-line-up',
+	'ease.bias': 'ph:chart-line',
+	'ease.bezier': 'ph:bezier-curve',
+	'ease.steps': 'ph:stairs',
 	'color.from': 'ph:sliders-horizontal',
 	'color.oklch': 'ph:palette',
 	'color.complement': 'ph:yin-yang',

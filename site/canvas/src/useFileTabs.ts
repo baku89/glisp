@@ -4,13 +4,14 @@
  * think of. Whatever is being edited goes to this browser as it changes, so a reload loses nothing.
  */
 
+import { type Program } from '@glisp/tweeq/structure'
 import type { LetAST } from '@glisp/lang'
 import type { DocumentState, GlispDocument } from '@glisp/tweeq'
 import { computed, shallowRef, watch } from 'vue'
 
 import { askToStay, loadTabs, readKept, removeKept, saveTabs, writeKept } from './fileStore'
 import { openFile, type OpenedFile, saveFile } from './files'
-import { type FileTab, freeTabName, lossOnClosing, movedTab, nameOfFile, savedTo, sketchName, tabAfterClosing, withSource } from './fileTabs'
+import { extensionOf, type FileTab, freeTabName, lossOnClosing, movedTab, nameOfFile, savedTo, sketchName, tabAfterClosing, withSource } from './fileTabs'
 
 const KEEP_AFTER_MS = 300
 /** Which tab the source that App keeps in localStorage is of, being written the moment it changes. */
@@ -18,17 +19,17 @@ const SOURCE_OF_KEY = 'glisp.canvas.sourceOf'
 
 interface Options<View> {
 	readonly document: GlispDocument
-	readFile(text: string): { readonly root: LetAST; readonly whole: boolean } | null
-	writeFile(root: LetAST): string
-	sourceOf(root: LetAST): string
-	blank(): LetAST
+	readFile(text: string): { readonly root: Program; readonly whole: boolean } | null
+	writeFile(root: Program): string
+	sourceOf(root: Program): string
+	blank(): Program
 	readonly view: { get(): View | undefined; set(view: View): void }
 	onSwitched(firstTime: boolean): void
 }
 
 const newId = (): string => crypto.randomUUID()
 
-const fresh = (root: LetAST): DocumentState => ({ root, past: [], future: [] })
+const fresh = (root: Program): DocumentState => ({ root, past: [], future: [] })
 
 function rememberSourceOf(id: string): void {
 	try {
@@ -53,8 +54,8 @@ export function useFileTabs<View>({ document, readFile, writeFile, sourceOf, bla
 	const waiting = new Map<string, DocumentState>()
 	const views = new Map<string, View>()
 	/** What a tab started as, when that was nothing anyone made, to close it without asking. */
-	const blanks = new Map<string, LetAST>()
-	const kept = new Map<string, LetAST>()
+	const blanks = new Map<string, Program>()
+	const kept = new Map<string, Program>()
 
 	const activeTab = computed(() => tabs.value.find(({ id }) => id === active.value) ?? null)
 
@@ -72,7 +73,7 @@ export function useFileTabs<View>({ document, readFile, writeFile, sourceOf, bla
 		}
 	}
 
-	const keep = (id: string, root: LetAST): void => {
+	const keep = (id: string, root: Program): void => {
 		if (kept.get(id) === root) return
 		kept.set(id, root)
 		void writeKept(id, writeFile(root))
@@ -145,7 +146,7 @@ export function useFileTabs<View>({ document, readFile, writeFile, sourceOf, bla
 		await goTo(id)
 	})()
 
-	async function addTab(tab: Omit<FileTab, 'id' | 'dirty'>, root: LetAST): Promise<string> {
+	async function addTab(tab: Omit<FileTab, 'id' | 'dirty'>, root: Program): Promise<string> {
 		const id = newId()
 		tabs.value = [...tabs.value, { ...tab, id, dirty: false }]
 		waiting.set(id, fresh(root))
@@ -155,7 +156,7 @@ export function useFileTabs<View>({ document, readFile, writeFile, sourceOf, bla
 	}
 
 	/** A new tab in this browser, of a program or of nothing yet, as if `leaving` were not there. */
-	async function add(root?: LetAST, leaving?: string): Promise<void> {
+	async function add(root?: Program, leaving?: string): Promise<void> {
 		await ready
 		const program = root ?? blank()
 		const others = tabs.value.filter(({ id }) => id !== leaving)
@@ -203,10 +204,30 @@ export function useFileTabs<View>({ document, readFile, writeFile, sourceOf, bla
 		if (handle) update(tab.id, it => savedTo(it, handle, sourceOf(root)))
 	}
 
-	function rename(id: string, name: string): void {
+	/**
+	 * The tab called `name`: what is only in this browser, at once, and a file of the person's own
+	 * by renaming the file where it is, where the browser can, which it then is called after.
+	 */
+	async function rename(id: string, name: string): Promise<void> {
 		const trimmed = name.trim()
-		if (trimmed === '') return
-		update(id, tab => (tab.handle === null ? { ...tab, name: trimmed } : tab))
+		const tab = tabs.value.find(other => other.id === id)
+		if (trimmed === '' || tab === undefined || trimmed === tab.name) return
+		if (tab.handle === null) return update(id, other => ({ ...other, name: trimmed }))
+		const handle = tab.handle as FileSystemFileHandle & { move?: (name: string) => Promise<void> }
+		if (handle.move === undefined) return
+		try {
+			await handle.move(`${trimmed}${extensionOf(handle.name)}`)
+		} catch (error) {
+			console.warn('Could not rename the file:', error)
+			return
+		}
+		update(id, other => ({ ...other, name: nameOfFile(handle.name) }))
+	}
+
+	/** Whether the tab `id` can be called something else from here. */
+	const canRename = (id: string): boolean => {
+		const tab = tabs.value.find(other => other.id === id)
+		return tab !== undefined && (tab.handle === null || 'move' in tab.handle)
 	}
 
 	function move(id: string, to: number): void {
@@ -243,5 +264,5 @@ export function useFileTabs<View>({ document, readFile, writeFile, sourceOf, bla
 		await goTo(id)
 	}
 
-	return { tabs, active, activeTab, ready, add, open, openFrom, save, close, rename, move, switchTo }
+	return { tabs, active, activeTab, ready, add, open, openFrom, save, close, rename, canRename, move, switchTo }
 }

@@ -17,6 +17,32 @@ const DISC = `{
   main = [a = (disc [10 20] 30) b = (disc o 30)]
 }`
 
+describe('handles of a function that can be called with less than it takes', () => {
+	const PEG = `{
+  peg = ^{handles: (=> [c: vec2 w?: (: Length default: 40) h?: (: Length default: 10)] [
+    {kind: "translate" at: c}
+    {kind: "arrow" at: [(+ c.0 (/ w 2)) c.1] set: (=> [p: vec2] {w: (* 2 (- p.0 c.0))})}
+    {kind: "arrow" at: [c.0 (+ c.1 h)] set: (=> [p: vec2] {h: (- p.1 c.1)})}
+  ])} (=> [c: vec2 w?: (: Length default: 40) h?: (: Length default: 10)] (path.rect c [(+ c.0 w) (+ c.1 h)]))
+  main = [a = (peg [0 0]) b = (peg [0 0] 60)]
+}`
+	const root = parse(PEG) as LetAST
+	const said = (ast: unknown, name: string) => print(bound(ast as LetAST).find(([n]) => n === name)![1])
+	const places = (ast: unknown, row: string) => gripAt(ast as LetAST, env, row)!.handles.map(({ at }) => at)
+
+	it('are where what is left out falls back to, and where what is given says', () => {
+		expect(places(root, 'binding:a')).toEqual([[0, 0], [20, 0], [0, 10]])
+		expect(places(root, 'binding:b')).toEqual([[0, 0], [30, 0], [0, 10]])
+	})
+
+	it('say what was left out, by name past another that still is', () => {
+		const grip = gripAt(root, env, 'binding:a')!
+		const next = changed(root, env, 'binding:a', grip.handles[2]!.to([0, 25], [0, 10])).ast
+		expect(said(next, 'a')).toBe('(peg [0 0] h: 25)')
+		expect(places(next, 'binding:a')).toEqual([[0, 0], [20, 0], [0, 25]])
+	})
+})
+
 describe('handles a program says of its own function', () => {
 	const root = parse(DISC) as LetAST
 	const row = 'binding:a'

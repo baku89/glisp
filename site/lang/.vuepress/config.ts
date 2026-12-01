@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
 import { viteBundler } from '@vuepress/bundler-vite'
@@ -90,6 +91,17 @@ export default defineUserConfig({
 							new URL('../../../dev_modules/tweeq/src$1', import.meta.url)
 						),
 					},
+					// From source where it is checked out, and as it is published where it is not.
+					...(existsSync(fileURLToPath(new URL('../../../dev_modules/curve/src', import.meta.url)))
+						? [
+								{
+									find: /^@qnu\/curve(\/.*)?$/,
+									replacement: fileURLToPath(
+										new URL('../../../dev_modules/curve/src$1', import.meta.url)
+									),
+								},
+							]
+						: []),
 				],
 			},
 		},

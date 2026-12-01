@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import { InputCheckbox } from 'tweeq/InputCheckbox'
+import { InputColor } from 'tweeq/InputColor'
+import { InputEnum } from 'tweeq/InputEnum'
+import { InputString } from 'tweeq/InputString'
+import { isProgram } from './structure'
 import { type MenuItem } from 'tweeq/Menu'
 import { ParameterTree, ParameterTreeItem } from 'tweeq/ParameterGrid'
 import { ScrollArea } from 'tweeq/ScrollArea'
@@ -19,6 +24,7 @@ import {
 	type Merge,
 	merged,
 	MERGES,
+	type MultiAlike,
 	type MultiArgument,
 	type MultiField,
 	nameFor,
@@ -86,7 +92,38 @@ function setValues(field: MultiField, values: readonly number[]): void {
 		values
 	)
 	problem.value = why
-	if (ast?.kind === 'let') props.document.setRoot(ast)
+	if (isProgram(ast)) props.document.setRoot(ast)
+}
+
+/** Each of the rows has its own of `values` for the argument, in their order, as one thing to undo. */
+function setEach(arg: MultiArgument, values: readonly unknown[]): void {
+	const { ast, problem: why } = withValuesAt(props.document.root.value, props.document.env.value, arg.places, values)
+	problem.value = why
+	if (isProgram(ast)) props.document.setRoot(ast)
+}
+
+/**
+ * A press on what stands for truths that differ has each be the other way, as it does to several
+ * selected together: they go on differing. Where they are the same, they all become `value`.
+ */
+function toggleEach(arg: MultiArgument, value: boolean): void {
+	if (arg.alike?.kind !== 'boolean') return
+	setEach(arg, isMixedAlike(arg.alike) ? arg.alike.values.map(each => !each) : arg.alike.values.map(() => value))
+}
+
+const isMixedAlike = ({ values }: MultiAlike): boolean => new Set(values).size > 1
+
+/** All of the rows have `value` for the argument, as one thing to undo. */
+function setAlike(arg: MultiArgument, value: unknown): void {
+	if (value === undefined) return
+	const { ast, problem: why } = withValuesAt(
+		props.document.root.value,
+		props.document.env.value,
+		arg.places,
+		arg.places.map(() => value)
+	)
+	problem.value = why
+	if (isProgram(ast)) props.document.setRoot(ast)
 }
 
 function extract(field: MultiField, how: Merge): void {
@@ -100,7 +137,7 @@ function extract(field: MultiField, how: Merge): void {
 			)
 		: null
 	problem.value = result === null ? 'that cannot be pulled out from here' : null
-	if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+	if (isProgram(result?.ast)) props.document.setRoot(result.ast)
 }
 
 /** The whole of an argument, by one name, where all of the rows have the same written for it. */
@@ -109,7 +146,7 @@ function extractWhole(arg: MultiArgument): void {
 	const env = props.document.env.value
 	const result = arg.shared === null ? null : extractedAt(root, env, arg.places, arg.shared, nameFor(root, env, arg.places))
 	problem.value = result === null ? 'that cannot be pulled out from here' : null
-	if (result?.ast.kind === 'let') props.document.setRoot(result.ast)
+	if (isProgram(result?.ast)) props.document.setRoot(result.ast)
 }
 
 /**
@@ -165,7 +202,43 @@ const extractItems = (field: MultiField): MenuItem[] =>
 				@update:open="opened[arg.label] = $event"
 			>
 				<!-- What has no numbers says what it is, and is selected and pulled out by its row. -->
-				<span v-if="arg.fields.length === 0" class="summary" :class="{ mixed: arg.shared === null }">{{ arg.summary }}</span>
+				<!-- Colors are one field, which shows them side by side where they differ, and sets them all. -->
+				<InputColor
+					v-if="arg.alike?.kind === 'color'"
+					alpha
+					:modelValue="arg.alike.values[0]!"
+					:mixed="arg.alike.values"
+					mixedRelative
+					:multiSelectData="arg.places"
+					@update:modelValue="setAlike(arg, $event)"
+					@update:mixed="setEach(arg, $event)"
+				/>
+				<!-- A text that differs is no text to show: what is typed is what they all are. -->
+				<InputString
+					v-else-if="arg.alike?.kind === 'string'"
+					:modelValue="isMixedAlike(arg.alike) ? '' : arg.alike.values[0]!"
+					:placeholder="isMixedAlike(arg.alike) ? 'Mixed' : undefined"
+					:multiSelectData="arg.places"
+					@update:modelValue="setAlike(arg, $event)"
+				/>
+				<div v-else-if="arg.alike?.kind === 'boolean'" class="alike-boolean">
+					<InputCheckbox
+						:modelValue="arg.alike.values.every(value => value)"
+						:multiSelectData="arg.places"
+						@update:modelValue="toggleEach(arg, $event)"
+					/>
+					<span v-if="isMixedAlike(arg.alike)" class="summary mixed">Mixed</span>
+				</div>
+				<!-- None of the choices is the one they have, where they differ. -->
+				<InputEnum
+					v-else-if="arg.alike?.kind === 'enum'"
+					:modelValue="isMixedAlike(arg.alike) ? undefined : arg.alike.values[0]"
+					:options="[...arg.alike.options]"
+					:icons="arg.alike.icons ? [...arg.alike.icons] : undefined"
+					:labelizer="(value: unknown) => (typeof value === 'string' ? value : String(value))"
+					@update:modelValue="setAlike(arg, $event)"
+				/>
+				<span v-else-if="arg.fields.length === 0" class="summary" :class="{ mixed: arg.shared === null }">{{ arg.summary }}</span>
 				<div v-else class="fields">
 					<MixedNumber
 						v-for="field in arg.fields"
@@ -207,6 +280,11 @@ const extractItems = (field: MultiField): MenuItem[] =>
 </template>
 
 <style scoped>
+.alike-boolean {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
 .AstMultiInspector {
 	display: flex;
 	flex-direction: column;

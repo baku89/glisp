@@ -32,13 +32,13 @@ describe('paintReferringTo', () => {
 
 	it('replaces what it says', () => {
 		const next = refer('binding:b', 'fill', 'binding:a/arg1/field:fill')!
-		expect(print(next)).toContain('{fill: ../../a/paint:/fill:}')
+		expect(print(next)).toContain('{fill: /a/paint:/fill:}')
 		expect(paintAt(next, env, 'binding:b')?.fill).toBe('#ff0000')
 	})
 
 	it('says what it did not, and keeps the rest', () => {
 		const next = refer('binding:b', 'width', 'binding:a/arg1/field:width')!
-		expect(print(next)).toContain('{fill: "#00ff00" width: ../../a/paint:/width:}')
+		expect(print(next)).toContain('{fill: "#00ff00" width: /a/paint:/width:}')
 		expect(paintAt(next, env, 'binding:b')?.width).toBe(3)
 	})
 
@@ -79,7 +79,7 @@ describe('withPaintThrough', () => {
 	it('has what it refers to come to it, and goes on referring', () => {
 		const next = print(withPaintThrough(parse(referring), env, 'binding:b', { fill: '#0000ff', width: 9 }))
 		expect(next).toContain('a = (style (path.rect [0 0] [1 1]) {fill: "#0000ff" width: 9})')
-		expect(next).toContain('fill: /main/a/paint:/fill: width: /main/a/paint:/width:')
+		expect(next).toContain('fill: /a/paint:/fill: width: /a/paint:/width:')
 	})
 
 	it('writes what is only a value, or not said at all', () => {
@@ -182,7 +182,7 @@ describe('a style taken from another, as an eyedropper does', () => {
 
 	it('refers to where it is said, to go on being drawn alike', () => {
 		const next = withPaintReferred(parse(program), env, 'binding:c', 'binding:a')!
-		expect(print(next)).toContain(`c = (style ${shape} ../a/paint:)`)
+		expect(print(next)).toContain(`c = (style ${shape} /a/paint:)`)
 		expect(paintAt(next, env, 'binding:c')).toEqual(paintOf('binding:a'))
 		const changed = withPaintThrough(next, env, 'binding:c', { width: 7 })
 		expect(paintAt(changed, env, 'binding:a')?.width).toBe(7)
@@ -207,7 +207,7 @@ describe('paintExtracted', () => {
 	it('gives what one says a name ahead of it, which it then refers to', () => {
 		const next = extract(`{a = (style ${shape} {fill: "#ff0000" width: 3})}`, ['binding:a'], 'width')!
 		// As the width of a line, which it is no longer in a style to be taken for.
-		expect(next).toContain('{width = ^StrokeWidth 3 ')
+		expect(next).toContain('[width = ^StrokeWidth 3 ')
 		expect(next).toContain('{fill: "#ff0000" width: width}')
 	})
 
@@ -246,7 +246,7 @@ describe('paintWholeExtracted', () => {
 	it('gives all a style says a name ahead of it, which it then refers to', () => {
 		const result = paintWholeExtracted(parse(`{a = (style ${shape} {fill: "#ff0000" width: 3})}`), env, ['binding:a'])!
 		const next = print(result.ast)
-		expect(next).toContain(`{${result.name} = ^Paint {fill: "#ff0000" width: 3} `)
+		expect(next).toContain(`[${result.name} = ^Paint {fill: "#ff0000" width: 3} `)
 		expect(next).toContain(`(style ${shape} ${result.name})`)
 		expect(paintAt(result.ast, env, 'binding:a')).toMatchObject({ fill: '#ff0000', width: 3 })
 	})
@@ -269,7 +269,7 @@ describe('paintWholeExtracted', () => {
 })
 
 describe('what a style says, locked, hidden or worked out', () => {
-	const root = parse('{w = 4 main = [c = (style (path.circle [0 0] 10) {fill: "#ff0000" width: (* w 2)})]}')
+	const root = parse('[w = 4 c = (style (path.circle [0 0] 10) {fill: "#ff0000" width: (* w 2)})]')
 
 	it('is told of each, as the end of its row shows', () => {
 		expect(paintSaid(root, env, 'binding:c', 'fill')).toEqual({ pinned: false, hidden: false, kind: null })

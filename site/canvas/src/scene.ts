@@ -4,8 +4,11 @@
  * from there with `solve`.
  */
 
+import { isProgram } from '@glisp/tweeq/structure'
+import { boundOnlyOf, type Program } from '@glisp/tweeq/structure'
 import { Ray } from 'geome'
 import {
+	AS_SOURCE,
 	type AST,
 	CallAST,
 	isPinned,
@@ -16,6 +19,7 @@ import {
 	type Env,
 	evaluate,
 	infer,
+	hide,
 	isHidden,
 	isTypedHostFn,
 	LetAST,
@@ -44,9 +48,13 @@ import {
 	bodyEnv,
 	type FnAST,
 	isGlispClosure,
+	type GlispClosure,
+	resolveTypeSlot,
 	withoutCall,
 	withPathsInto,
 	withPathsMoved,
+	host,
+	LAMBDA,
 } from '@glisp/lang'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
 
@@ -84,9 +92,9 @@ import { rectangle } from 'pave/path/primitives'
 import { contains, intersections } from 'pave/path/queries'
 import { transform } from 'pave/path/modifiers'
 
-import type { GraphPaperValue } from './graphics'
+import type { Frame, GraphPaperValue } from './graphics'
 import { between, less, partsIn, partsOf, type Place, placeOf, pointAt, simplified, solvedFor, substituted, valuesOfParts, whereIs, writtenAt } from './place'
-import { type ArgumentPlace, isArgumentPlace, isGuideOfPoints } from './graphics'
+import { type ArgumentPlace, isArgumentPlace, isGuideOfPoints, LENGTH_ICON, SIGNED_LENGTH_ICON } from './graphics'
 import type { GraphPaperKind } from './graphPaper'
 
 import {
@@ -135,6 +143,8 @@ export interface Shape {
 	readonly value: unknown
 	/** How it is drawn, if it says. */
 	readonly paint?: Paint
+	/** The box it had before it was turned, and by what, which what fills it is placed in. */
+	readonly frame?: Frame
 	/** What it is cut off by, on the canvas, as what is on an artboard is by its edge. */
 	readonly clip?: Path
 	/** What shows that it is selected or pointed at, where its whole outline would be too much, as that of text is. */
@@ -171,6 +181,10 @@ export const lineOfShape = ({ draw, value }: Pick<Shape, 'draw' | 'value'>): Pat
 	return lineGuide(through, direction)
 }
 
+/**
+ * The rows of what a box from `a` to `b` takes of `scene`: what it touches, and an artboard only
+ * if all of it is inside, so that a box over what is on one takes that and leaves the artboard.
+ */
 export function rowsWithin(scene: readonly Shape[], a: Vec, b: Vec): string[] {
 	const [left, right] = a[0] < b[0] ? [a[0], b[0]] : [b[0], a[0]]
 	const [top, bottom] = a[1] < b[1] ? [a[1], b[1]] : [b[1], a[1]]
@@ -195,6 +209,8 @@ export function rowsWithin(scene: readonly Shape[], a: Vec, b: Vec): string[] {
 			isOutlined(draw) ? bounds(value as Path) : [value as Vec, value as Vec]
 		if (!(l <= right && r >= left && t <= bottom && d >= top)) return []
 		if (!isOutlined(draw)) return [row]
+		// An artboard is what other things are on, and is only in a box that goes around all of it.
+		if (draw === 'artboard') return l >= left && r <= right && t >= top && d <= bottom ? [row] : []
 		// What is around the box without touching it is not in it, unless it is filled, where the box is.
 		const path = value as Path
 		const touches =
@@ -203,7 +219,9 @@ export function rowsWithin(scene: readonly Shape[], a: Vec, b: Vec): string[] {
 			(hasInside(shape) && contains(path, [left, top]))
 		return touches ? [row] : []
 	})
-	return [...new Set(rows)]
+	// What is on an artboard that is in the box goes with it, and is not one more thing in it.
+	const boards = scene.filter(({ row, draw }) => draw === 'artboard' && rows.includes(row)).map(({ row }) => row)
+	return [...new Set(rows)].filter(row => !boards.some(board => row.startsWith(`${board}/`)))
 }
 
 export type ShapeTool =
@@ -270,8 +288,28 @@ export const SHAPE_ATTRIBUTES = {
 	artboardPreset: 'desktop',
 	/** Whether that is the wider way around. */
 	artboardLandscape: true,
+	/**
+	 * What the tools that select take hold of, each kind by itself: shapes, as paths, text and
+	 * groups are; guides, as points, lines and matrices are; the cards of values put on the canvas;
+	 * and artboards. One that is left out is there to be seen and worked around, and not taken.
+	 */
+	selectShapes: true,
+	selectGuides: true,
+	selectCards: true,
+	selectArtboards: true,
 }
 export type ShapeAttributes = typeof SHAPE_ATTRIBUTES
+
+/** The kinds of thing on a canvas that selecting can take or leave, each by its attribute. */
+export type SelectKind = 'selectShapes' | 'selectGuides' | 'selectCards' | 'selectArtboards'
+
+/** Which kind what is drawn as `draw` is, of those that selecting can take or leave. */
+export const selectKindOf = (draw: string): Exclude<SelectKind, 'selectCards'> =>
+	draw === 'artboard' ? 'selectArtboards' : isOutlined(draw) ? 'selectShapes' : 'selectGuides'
+
+/** Whether what is drawn as `draw` is taken by selecting, as the tools' attributes have it. */
+export const selects = (attributes: Pick<ShapeAttributes, SelectKind> | undefined, draw: string): boolean =>
+	attributes === undefined || attributes[selectKindOf(draw)]
 
 /**
  * As finely as a pointer can say anything, at this zoom and on this screen: a power of
@@ -340,7 +378,7 @@ function paintOver(given: AST, old: Paint, part: Partial<Paint>): RecordAST {
  * front has it, or else the next one behind that says anything of it. What is only as it would
  * be anyway says nothing, so a fill in front goes with a line behind it.
  */
-export function withPaintOfRows(root: LetAST, env: Env, rows: readonly string[], path: AST): AST {
+export function withPaintOfRows(root: Program, env: Env, rows: readonly string[], path: AST): AST {
 	const styles = layersOf(root)
 		.filter(name => rows.includes(`binding:${name}`))
 		.map(name => rowAt(root, env, `binding:${name}`)?.node)
@@ -1102,7 +1140,7 @@ function keepingFreeAxes(root: AST, env: Env, source: string, snap: SnapPoint): 
  * size is never less than nothing, so one drawn up or left of there is as far from that as it is big.
  */
 export function drawnFrom(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	name: string,
 	tool: ShapeTool,
@@ -1112,7 +1150,7 @@ export function drawnFrom(
 	step = FINEST,
 	fromCenter = false,
 	shape: ShapeAttributes = SHAPE_ATTRIBUTES
-): LetAST {
+): Program {
 	const [dx, dy] = [to[0] - snap.at[0], to[1] - snap.at[1]]
 	const fromCorner = tool === 'rect' || tool === 'roundRect' || tool === 'grid'
 	// What is drawn out both ways does not start at what it snapped to, if it has an end.
@@ -1136,10 +1174,10 @@ export function drawnFrom(
 			...(fromCenter ? { half: true } : {}),
 		}))
 		const offset = code && referred(next, env, source, { ...snap, target: null, code })
-		return offset?.kind === 'let' ? offset : next
+		return isProgram(offset) ? offset : next
 	}
 	const result = referred(next, env, source, snap)
-	return result?.kind === 'let' ? result : drawn(root, name, tool, snap.at, to, even, step, false, fromCenter, shape)
+	return isProgram(result) ? result : drawn(root, name, tool, snap.at, to, even, step, false, fromCenter, shape)
 }
 
 /** How much of the program cannot be worked out, row by row. */
@@ -1590,12 +1628,12 @@ export interface PlaceDrawn {
  * referred to refers to it, so that the circle goes on going through it.
  */
 export function drawnThrough(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	name: string,
 	places: readonly PlaceDrawn[],
 	step = FINEST
-): LetAST {
+): Program {
 	const written = ([x, y]: Vec): string => `[${roundedTo(x, step)} ${roundedTo(y, step)}]`
 	const fn = places.length === 2 ? 'path.circleFromDiameter' : 'path.circleThrough'
 	let next: AST = withLayerAdded(root, name, parse(`(${fn} ${places.map(({ at }) => written(at)).join(' ')})`))
@@ -1603,11 +1641,11 @@ export function drawnThrough(
 		if (!snap || !canRefer(snap)) continue
 		next = linked(next, env, `binding:${name}`, i, snap) ?? next
 	}
-	return next as LetAST
+	return next as Program
 }
 
 /** The name a shape drawn with `tool` gets for what it is, that `root` does not have yet. */
-export function nameFor(root: LetAST, tool: ShapeTool, even: boolean): string {
+export function nameFor(root: Program, tool: ShapeTool, even: boolean): string {
 	return nameOfKind(root, !even ? tool : tool === 'ellipse' ? 'circle' : tool === 'rect' ? 'square' : tool)
 }
 
@@ -1616,7 +1654,7 @@ export function nameFor(root: LetAST, tool: ShapeTool, even: boolean): string {
  * be, it is what that is called: a square is a rect, and an even ellipse a circle.
  */
 export function drawn(
-	root: LetAST,
+	root: Program,
 	name: string,
 	tool: ShapeTool,
 	from: Vec,
@@ -1627,7 +1665,7 @@ export function drawn(
 	/** It goes out both ways from `from`, which is then its middle. */
 	fromCenter = false,
 	shape: ShapeAttributes = SHAPE_ATTRIBUTES
-): LetAST {
+): Program {
 	const rounded = (n: number) => roundedTo(n, step)
 	const written = ([x, y]: Vec): string => `[${rounded(x)} ${rounded(y)}]`
 	const [dx, dy] = [to[0] - from[0], to[1] - from[1]]
@@ -1683,6 +1721,26 @@ export function drawn(
 				? `(path.circle ${written(center)} ${rounded(size[0] / 2)})`
 				: `(path.ellipse ${written(center)} ${written([size[0] / 2, size[1] / 2])})`
 	return withLayerAdded(root, name, parse(source))
+}
+
+/**
+ * `root` with the capsule at `row` as wide as reaches `at`: its radius is how far `at` is from the
+ * line between its ends, so that its outline goes through there. Null for what is not a capsule.
+ */
+export function capsuleReaching(root: AST, env: Env, row: string, at: Vec, step = FINEST): AST | null {
+	const grip = gripAt(root, env, row)
+	const widens = grip?.handles.find(handle => handle.kind === 'offset')
+	const [a, b] = grip?.handles.flatMap(handle => (handle.kind === 'point' && handle.at !== undefined ? [handle.at] : [])) ?? []
+	if (widens === undefined || a === undefined || b === undefined) return null
+	const along: Vec = [b[0] - a[0], b[1] - a[1]]
+	const length = Math.hypot(along[0], along[1])
+	// As far along the line as is nearest, and no further than either end.
+	const t = length === 0 ? 0 : Math.min(Math.max(((at[0] - a[0]) * along[0] + (at[1] - a[1]) * along[1]) / (length * length), 0), 1)
+	const radius = Math.hypot(at[0] - a[0] - along[0] * t, at[1] - a[1] - along[1] * t)
+	// Out to the side by that much, which is what its handle is pulled to.
+	const side: Vec = length === 0 ? [0, -1] : [along[1] / length, -along[0] / length]
+	const to: Vec = [a[0] + side[0] * radius, a[1] + side[1] * radius]
+	return changed(root, env, row, roundedChanges(widens.to(to, widens.at ?? to), step)).ast
 }
 
 /** A place a pen has been, and where it was pulled to, if it was. */
@@ -1871,8 +1929,8 @@ export function penKind(anchors: readonly Anchor[], closed: boolean): PenKind {
 }
 
 /** `kind` with the first number that `root` has not got yet. */
-export function nameOfKind(root: LetAST, kind: string): string {
-	const taken = new Set([...root.bindings.map(([name]) => name), ...layersOf(root)])
+export function nameOfKind(root: Program, kind: string): string {
+	const taken = new Set([...boundOnlyOf(root).map(([name]) => name), ...layersOf(root)])
 	let n = 1
 	while (taken.has(`${kind}${n}`)) n++
 	return `${kind}${n}`
@@ -1930,11 +1988,11 @@ const PENCIL_CLOSES_OVER = 4
  * from them, closed if it ends within `closesWithin` of where it began. Null if it went nowhere.
  */
 export function pencilled(
-	root: LetAST,
+	root: Program,
 	points: readonly Vec[],
 	tolerance: number,
 	closesWithin: number
-): { ast: LetAST; name: string } | null {
+): { ast: Program; name: string } | null {
 	const [first] = points
 	if (first === undefined || points.at(-1) === undefined || lengthOf(points) === 0) return null
 	const closed = pencilCloses(points, closesWithin)
@@ -2050,14 +2108,74 @@ export function kerningAfterTyping(
 	return next
 }
 
+/** What is added before characters of text that was copied, by where each is among those copied. */
+export type KerningCopied = ReadonlyArray<readonly [at: number, amount: number]>
+
+/**
+ * The kerning that goes with the characters from `first` to `last` when they are copied: what is
+ * added before each but the first, which is between it and one that is not taken along.
+ */
+export function kerningCopied(kerning: ReadonlyMap<number, number>, first: number, last: number): KerningCopied {
+	return [...kerning]
+		.filter(([index, amount]) => index > first && index < last && amount !== 0)
+		.map(([index, amount]) => [index - first, amount] as const)
+		.sort(([a], [b]) => a - b)
+}
+
+/** `kerning`, with what was copied along with characters that are now put in at `at`. */
+export function kerningPasted(kerning: ReadonlyMap<number, number>, at: number, copied: KerningCopied): Map<number, number> {
+	return new Map([...kerning, ...copied.map(([index, amount]) => [at + index, amount] as const)])
+}
+
 /** How large text is until it is said otherwise. */
 export const TEXT_SIZE = 48
 
-/** `root`, with `text` typed from `at` on its baseline, filled with `fill`. */
-export function typedAs(root: LetAST, at: Vec, text: string, fill: string): { ast: LetAST; name: string } {
+/**
+ * How text is set where nothing is said of it, as it is written: nothing, for the text to be as
+ * large as it is by itself, which is smaller in a box than from a point.
+ */
+export const TEXT_STYLE_SOURCE = '{}'
+
+/** What comes after where text goes: what it says, and how it is set, if that says anything. */
+const settingWritten = (text: string, style: string): AST[] => {
+	const record = parse(style)
+	const says = record.kind === 'record' && record.fields.length > 0
+	return [toAst(text, null), ...(says ? [record] : [])]
+}
+
+const filledWith = (path: AST, fill: string): AST =>
+	new CallAST(parse(STYLE), [path, parse(`{fill: ${print(toAst(fill, null))}}`)])
+
+/** `root`, with `text` typed from `at` on its baseline, filled with `fill` and set as `style` says, which is a record as it is written. */
+export function typedAs(root: Program, at: Vec, text: string, fill: string, style = TEXT_STYLE_SOURCE): { ast: Program; name: string } {
 	const name = nameOfKind(root, 'text')
-	const call = `(path.text ${asPoint(at)} ${print(toAst(text, null))} {size: ${TEXT_SIZE}})`
-	return { ast: withLayerAdded(root, name, parse(`(style ${call} {fill: ${print(toAst(fill, null))}})`)), name }
+	const call = new CallAST(parse('path.text'), [parse(asPoint(at)), ...settingWritten(text, style)])
+	return { ast: withLayerAdded(root, name, filledWith(call, fill)), name }
+}
+
+/**
+ * Whether text can be set inside the row at `row`: it is a path that closes, and not text already.
+ */
+export function holdsText(root: AST, env: Env, row: string): boolean {
+	const value = valueOfRow(root, env, row)
+	if (isRect(value)) return true
+	return isPath(value) && !isText(value) && value.path.curves.some(curve => curve.closed)
+}
+
+/**
+ * `root`, with the path at `row` being the outline of a box of text that says `text`, filled with
+ * `fill` and set as `style` says. The path is what it was, as it is written, and is no longer
+ * drawn itself: how it was painted goes, as the text is all there is to see. Null where the row
+ * is not a path that text can be set inside of.
+ */
+export function typedInto(root: AST, env: Env, row: string, text: string, fill: string, style = TEXT_STYLE_SOURCE): AST | null {
+	if (!holdsText(root, env, row)) return null
+	const found = rowAt(root, env, row)
+	if (found === null) return null
+	const node = bare(found.node)
+	const outline = isStyle(node) ? node.args[0]! : node
+	const box = new CallAST(parse('path.textBox'), [outline, ...settingWritten(text, style)])
+	return withReplaced(root, new Map<AST, AST>([[node, filledWith(box, fill)]]))
 }
 
 /** As much of what text says as a name is good for. */
@@ -2068,14 +2186,14 @@ const MOST_NAME_FROM_TEXT = 24
  * more of it than is read at a glance. With a number after it if something is called that already,
  * and null where it says nothing a name could be made of.
  */
-export function nameFromText(root: LetAST, text: string): string | null {
+export function nameFromText(root: Program, text: string): string | null {
 	const [line = ''] = text.trim().split('\n')
 	const stem = [...line.replace(/[^\p{L}\p{N}_]+/gu, '_').replace(/^[^\p{L}]+/u, '')]
 		.slice(0, MOST_NAME_FROM_TEXT)
 		.join('')
 		.replace(/_+$/, '')
 	if (stem === '') return null
-	const taken = new Set([...root.bindings.map(([name]) => name), ...layersOf(root)])
+	const taken = new Set([...boundOnlyOf(root).map(([name]) => name), ...layersOf(root)])
 	if (!taken.has(stem)) return stem
 	let n = 2
 	while (taken.has(`${stem}${n}`)) n++
@@ -2083,18 +2201,18 @@ export function nameFromText(root: LetAST, text: string): string | null {
 }
 
 /** `root`, with a stroke of a pencil that has come to be the curve `path`. */
-export function pencilledAs(root: LetAST, path: Path): { ast: LetAST; name: string } {
+export function pencilledAs(root: Program, path: Path): { ast: Program; name: string } {
 	const d = toD(path).replace(/-?\d+\.\d+(?:e-?\d+)?/g, n => String(roundedTo(Number(n), FINEST)))
 	const name = nameOfKind(root, 'pencil')
 	return { ast: withLayerAdded(root, name, parse(`(path.d "${d}")`)), name }
 }
 
 export function penned(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	anchors: readonly Anchor[],
 	closed: boolean
-): { ast: LetAST; name: string } {
+): { ast: Program; name: string } {
 	const kind = penKind(anchors, closed)
 	const name = nameOfKind(root, kind)
 	let ast: AST = withLayerAdded(root, name, parse(penSource(anchors, closed, kind)))
@@ -2116,7 +2234,7 @@ export function penned(
 		const written = ([0, 1] as const).map(axis => (parts.has(`__lined${axis}`) ? new SymAST(`__lined${axis}`) : lit(at[axis])))
 		ast = writtenAt(ast, env, source, new VecAST(written), parts) ?? ast
 	})
-	return { ast: ast as LetAST, name }
+	return { ast: ast as Program, name }
 }
 
 const IDENTITY: Mat = [1, 0, 0, 1, 0, 0]
@@ -2140,7 +2258,7 @@ function shapesIn(type: TypeValue | null, value: unknown, row: string): Shape[] 
 		return [
 			isStyled(value)
 				? // What is styled can be an area, as what is around something is, which is drawn as its outline.
-					{ row, draw, value: isRect(value.path) ? outlineOf(value.path) : value.path.path, paint: value.paint, ...markOf(value.path) }
+					{ row, draw, value: isRect(value.path) ? outlineOf(value.path) : value.path.path, paint: value.paint, ...(isRect(value.path) || value.path.frame === undefined ? {} : { frame: value.path.frame }), ...markOf(value.path) }
 				: isPath(value)
 					? { row, draw, value: value.path, ...markOf(value) }
 					: isRect(value)
@@ -2529,6 +2647,44 @@ function workedOutDrawn(root: AST, env: Env, hidden: boolean): readonly Shape[] 
 	return kind === 'let' || kind === 'vec' ? visit(root, env, '', false) : []
 }
 
+/** A thing a program holds, among what it draws or what that goes by, and the coordinates it is in. */
+export interface ElementHeld {
+	readonly row: string
+	readonly ast: AST
+	readonly env: Env
+	/** From the coordinates it is in to the canvas's: an artboard's are from its corner. */
+	readonly within: Mat
+}
+
+/**
+ * All that a program holds, whether it is drawn or not, and what its groups and artboards hold,
+ * each with the coordinates it is in.
+ */
+export function elementsHeldIn(root: AST, env: Env): ElementHeld[] {
+	const visit = (block: AST, blockEnv: Env, parent: string, within: Mat): ElementHeld[] => {
+		const node = bare(block)
+		const elements =
+			node.kind === 'vec' ? node.elements : node.kind === 'let' ? (layersVectorOf(node)?.vector.elements ?? null) : null
+		if (elements === null) return []
+		const slots = new Map(viewOf(node, blockEnv).slots.map(slot => [slot.key, slot]))
+		return [...elements.entries()].flatMap(([i, element]) => {
+			const name = nameOf(element)
+			const slot = slots.get(name !== null ? `binding:${name}` : node.kind === 'vec' ? `${i}` : `element:${i}`)
+			if (slot === undefined) return []
+			const row = parent === '' ? slot.key : `${parent}/${slot.key}`
+			const own: ElementHeld = { row, ast: slot.ast, env: slot.env, within }
+			if (isGroup(slot.ast) || isVecOfDrawn(slot.ast, slot.env)) return [own, ...visit(slot.ast, slot.env, row, within)]
+			const board = artboardAt(slot.ast, slot.env)
+			const on = board && viewOf(board.call, slot.env).slots.find(({ key }) => key === `arg${ARTBOARD_LAYERS}`)
+			if (!board || !on) return [own]
+			const inside = mat2d.mul(within, artboardMatrixOf(board.value)) as unknown as Mat
+			return [own, ...visit(on.ast, on.env, `${row}/${on.key}`, inside)]
+		})
+	}
+	const kind = bare(root).kind
+	return kind === 'let' || kind === 'vec' ? visit(root, env, '', IDENTITY) : []
+}
+
 /** The call of an artboard that `ast` is, and what it comes to, if it is one. */
 function artboardAt(ast: AST, env: Env): { readonly call: CallAST; readonly value: ArtboardValue } | null {
 	const node = bare(ast)
@@ -2704,18 +2860,51 @@ export function withLayersFromOrder(root: AST, env: Env): AST {
 	}
 	const node = bare(root)
 	if (node.kind !== 'let' && node.kind !== 'vec') return root
+	if (node.kind === 'vec') return root
 	if (node.kind === 'let') {
 		const layered = layersVectorOf(node)
-		if (layered !== null && layered.name !== null) return root
+		if (layered !== null && layered.name !== null) return asVector(root, env)
 		if (node.body !== null && node.body.kind !== 'vec') return root
 	}
-	const { kept, held } = node.kind === 'vec' ? { kept: [], held: [...node.elements] } : holding(node, env)
-	const program = new LetAST([...kept, [MAIN, node.kind === 'vec' ? root : new VecAST(held)]], null)
+	const { kept, held } = holding(node, env)
+	const program = new LetAST([...kept, [MAIN, new VecAST(held)]], null)
 	// What a path from the root went to by its name is in what the program draws now.
-	return held.reduce<AST>((moved, element) => {
+	return asVector(
+		held.reduce<AST>((moved, element) => {
+			const name = nameOf(element)
+			return name === null ? moved : withPathsMoved(moved, env, [name], [MAIN, name])
+		}, program),
+		env
+	)
+}
+
+/**
+ * A program that was a block ending with `main = [...]`, as the vector it is now: what it only
+ * bound is named ahead of what it draws, and a path from the root that went by way of `main` goes
+ * there without it.
+ */
+function asVector(root: AST, env: Env): AST {
+	const node = bare(root)
+	if (node.kind !== 'let') return root
+	const layered = layersVectorOf(node)
+	if (layered === null || layered.name === null) return root
+	const { name: main, vector } = layered
+	const moved = vector.elements.reduce<AST>((program, element) => {
 		const name = nameOf(element)
-		return name === null ? moved : withPathsMoved(moved, env, [name], [MAIN, name])
-	}, program)
+		return name === null ? program : withPathsMoved(program, env, [main, name], [name])
+	}, node)
+	const block = bare(moved)
+	const now = block.kind === 'let' ? layersVectorOf(block) : null
+	if (block.kind !== 'let' || now === null) return root
+	const bound = block.bindings.filter(([name]) => name !== now.name)
+	const all = (hidden: ReadonlySet<string>): VecAST =>
+		new VecAST([...bound.map(([name, value]) => named(name, hidden.has(name) && !isHidden(value) ? hide(value) : value)), ...now.vector.elements])
+	// What was only bound was not drawn, whatever it was: a shape among them is there and out of sight,
+	// as it was, for the rest to go by.
+	const whole = all(new Set())
+	const drawn = new Set(drawnIn(whole, env).map(({ row }) => row.split('/')[0]!))
+	const shown = bound.map(([name]) => name).filter(name => drawn.has(`binding:${name}`))
+	return shown.length === 0 ? whole : all(new Set(shown))
 }
 
 /**
@@ -2820,6 +3009,14 @@ function follow(start: AST, startEnv: Env): { node: AST; env: Env } | null {
 	// A function that only calls itself has no end to come to.
 	let calls = 0
 	for (let reached = bare(node); ; reached = bare(node)) {
+		// A block is what it comes to, seen from inside it: what it ends with, or the last it names.
+		if (reached.kind === 'let') {
+			const end = reached.body ?? reached.bindings.at(-1)?.[1]
+			if (end === undefined) break
+			env = enterNode(reached, env)
+			node = end
+			continue
+		}
 		if (reached.kind !== 'sym' && reached.kind !== 'path') {
 			// A call to a function written in the program is what its body is, given what it is given.
 			// But one that says how it is taken hold of is taken as it says, and not by what is in it.
@@ -2851,12 +3048,20 @@ const argsOf = (call: CallAST, env: Env) => {
 	const head = evaluate(call.head, inside).value
 	const { paramTypes = [], variadicTail } = (isTypedHostFn(head) ? head : {}) as Partial<TypedHostFn>
 	const names = call.kwargs === undefined ? [] : (callParameters(call, inside)?.names ?? [])
+	// What a function of the program's own can be called without is what its type falls back to, as
+	// it is in the call: so that what says how the call is held is given all of what it goes by.
+	const params = isGlispClosure(head) ? head.ast.params : []
+	const leftOut = (i: number): unknown => {
+		const param = params[i]
+		if (param === undefined || !param.optional || param.variadic) return undefined
+		return resolveTypeSlot(param.type, (head as GlispClosure).capturedEnv)?.default
+	}
 	return {
 		inside,
 		head,
-		args: Array.from({ length: Math.max(call.args.length, names.length) }, (_, i) => {
-			const arg = call.args[i] ?? call.kwargs?.get(names[i]!)
-			if (arg === undefined) return undefined
+		args: Array.from({ length: Math.max(call.args.length, names.length, params.length) }, (_, i) => {
+			const arg = call.args[i] ?? (names[i] === undefined ? undefined : call.kwargs?.get(names[i]!))
+			if (arg === undefined) return leftOut(i)
 			const { value } = evaluate(arg, inside)
 			const type = paramTypes[i] ?? variadicTail
 			return type === undefined ? value : coerceTo(type, value)
@@ -2892,6 +3097,7 @@ const NONE_OPEN: ReadonlySet<FnAST> = new Set()
 
 function gripOfNode(node: AST, env: Env, root: AST, rootEnv: Env, open: ReadonlySet<FnAST>): Grip | null {
 	const call = bare(node)
+	if (call.kind === 'call' && call.head.kind === 'sym' && call.head.name === '|>') return gripOfPipe(call, env, root, rootEnv, open)
 	if (call.kind === 'call') {
 		const { inside, head, args } = argsOf(call, env)
 		const grip = gripOf(
@@ -2942,6 +3148,97 @@ function gripOfNode(node: AST, env: Env, root: AST, rootEnv: Env, open: Readonly
 	return call.kind === 'call' ? NO_GRIP : null
 }
 
+/** Where what came through the steps before goes, among what a step is given, while it is held: no argument of any. */
+const CAME = -1
+
+/**
+ * `grip`, with only what it changes of what came to it through the steps before: what goes to the
+ * step's own arguments is written inside the function the step is, which nothing here reaches.
+ * Null for a change of something else, where `strict`, as moving it would then not move all of it.
+ */
+function cameThrough(changes: readonly Change[], strict: boolean): Change[] | null {
+	const came = changes.filter(({ route }) => route[0] === CAME)
+	if (strict && came.length !== changes.length) return null
+	return came.map(({ route, value, ...rest }) => ({ ...rest, route: route.slice(1), value }))
+}
+
+/**
+ * How a pipe is taken hold of: as what goes into it, through each of its steps in turn, as each
+ * of those is held where what comes to it is one of its arguments. So moving it moves what goes
+ * in, as long as each step moves along with that, and the box around it scales what goes in.
+ * A step that is no function written out, or one that would have to change of itself too, has the
+ * pipe go no further than that: it is then not moved, rather than moved by half.
+ */
+function gripOfPipe(call: CallAST, env: Env, root: AST, rootEnv: Env, open: ReadonlySet<FnAST>): Grip | null {
+	const inside = enterNode(call, env)
+	const [input, ...steps] = call.args
+	if (input === undefined) return null
+	const first = gripAtNode(input, inside, root, rootEnv, open)
+	if (first === null) return null
+	let grip: Grip | null = under(0, first)
+	let came = evaluate(input, inside).value
+	for (const written of steps) {
+		if (grip === null) break
+		const step = bare(written)
+		// A function by its name takes what comes as the first of what it takes, and `#(f … % …)` where `%` is.
+		const body = written.kind === 'meta' && written.metadata.get(LAMBDA) !== undefined ? bare(written.expr) : null
+		const at = body?.kind === 'call' ? body.args.findIndex(arg => arg.kind === 'sym' && arg.name === '%') : step.kind === 'sym' || step.kind === 'path' || step.kind === 'access' ? 0 : -1
+		if (at < 0) {
+			grip = null
+			break
+		}
+		const head = body?.kind === 'call' ? body.head : step
+		const given = body?.kind === 'call' ? body.args.map((arg, i) => (i === at ? host(came) : arg)) : [host(came)]
+		const held = gripOf(
+			argsOf(new CallAST(head, given), inside).head,
+			argsOf(new CallAST(head, given), inside).args,
+			i => (i === at ? under(CAME, grip!) : null),
+			() => false,
+			i => i === at
+		)
+		if (held === null) {
+			grip = null
+			break
+		}
+		grip = throughStep(held)
+		came = evaluate(new CallAST(head, given), inside).value
+	}
+	return grip ?? { handles: [], guides: [] }
+}
+
+/** What a step's grip comes to, as a grip of the pipe: only what goes back to what came through it. */
+function throughStep(held: Grip): Grip {
+	const { move, box } = held
+	const handles = held.handles.flatMap(handle => {
+		// What only changes the step itself is none of the pipe's to take hold of.
+		const at = handle.at
+		if (at !== undefined && handle.to(at, at).length > 0 && cameThrough(handle.to(at, at), false)!.length === 0) return []
+		return [{ ...handle, parts: undefined, means: undefined, to: (to: Vec, from: Vec, how?: HandleDrag) => cameThrough(handle.to(to, from, how), false)! }]
+	})
+	return {
+		guides: held.guides,
+		...(held.sources === undefined ? {} : { sources: held.sources }),
+		...(held.snaps === undefined ? {} : { snaps: held.snaps }),
+		...(held.marks === undefined ? {} : { marks: held.marks.filter(({ route }) => route[0] === CAME).map(mark => ({ ...mark, route: mark.route.slice(1) })) }),
+		handles,
+		// It moves only where all of what moves it is what came through: otherwise, not at all.
+		...(move === undefined ? {} : (() => {
+			const moved = (delta: Vec) => cameThrough(move(delta), true)
+			return moved([1, 1]) === null ? {} : { move: (delta: Vec) => moved(delta) ?? [] }
+		})()),
+		// And it is scaled by scaling that, which is as near as it comes to scaling what it comes to.
+		...(box === undefined
+			? {}
+			: {
+					box: {
+						...box,
+						scaled: (x: number, y: number, about: Vec) => cameThrough(box.scaled(x, y, about), false)!,
+						...(box.turned === undefined ? {} : { turned: (by: number, about: Vec) => cameThrough(box.turned!(by, about), false)! }),
+					},
+				}),
+	}
+}
+
 /** The node of a row, and where the program's coordinates are for it. */
 function rowAt(
 	root: AST,
@@ -2983,7 +3280,9 @@ export function pathOfRow(
 	const found = rowAt(root, env, row)
 	if (found === null) return null
 	const { value } = evaluate(readByName(found.node), found.env)
-	const path = isStyled(value) ? value.path.path : isPath(value) ? value.path : null
+	// An area is its edge, styled or not, as it is where it is drawn.
+	const of = isStyled(value) ? value.path : value
+	const path = isRect(of) ? outlineOf(of) : isPath(of) ? of.path : null
 	return path === null ? null : { path, transform: found.transform }
 }
 
@@ -3883,6 +4182,22 @@ export function rowsOfHandle(root: AST, env: Env, row: string, handle: Handle): 
 	return said.length === 1 ? rowOf({ route, index: said[0]! }) : []
 }
 
+/**
+ * All of the row at `row` that a handle is about, to choose among: what it is exactly, where it is
+ * one thing, or else each argument that it is said to be about, or that pulling it changes.
+ */
+export function parametersOfHandle(root: AST, env: Env, row: string, handle: Handle): string[] {
+	const exactly = rowsOfHandle(root, env, row, handle)
+	if (exactly.length > 0 || handle.across || handle.place === 'self') return exactly
+	const rowOf = ({ route, index }: { route: readonly number[]; index?: number }): string[] =>
+		route.length === 0 || readAt(root, env, row, route) === null
+			? []
+			: [`${row}${route.map(arg => `/arg${arg}`).join('')}${index === undefined ? '' : `/${index}`}`]
+	const { means, at } = handle
+	const said = means !== undefined && means.length > 0 ? means : at === undefined ? [] : handle.to([at[0] + 1.37, at[1] + 2.11], at).map(({ route }) => ({ route }))
+	return [...new Set(said.flatMap(rowOf))]
+}
+
 /** Whether `change` would leave the argument it is of as it is, in all it says of it. */
 function leavesAsIs(root: AST, env: Env, row: string, { route, value }: Change): boolean {
 	const read = readAt(root, env, row, route)
@@ -3914,7 +4229,9 @@ export function dimensionAt(
 		if (typeof value !== 'number') return null
 		// Out on its own, it has no row to show what it is by.
 		const icon = expected === null ? null : textOf(expected.meta?.get('icon'))
-		const shown = icon === null || options.leftIcon !== undefined ? options : { ...options, leftIcon: icon }
+		// That it is a length is what being out on the canvas says already: only what says more is shown.
+		const says = icon !== null && icon !== LENGTH_ICON && icon !== SIGNED_LENGTH_ICON
+		const shown = !says || options.leftIcon !== undefined ? options : { ...options, leftIcon: icon }
 		return { ...place, label, value, options: shown, length: 1 }
 	}
 	const element = isNumbers(value) ? value[index] : undefined
@@ -4098,6 +4415,7 @@ export const saysOutside = ({ kind, name }: Handle): boolean =>
 	kind === 'offset' ||
 	kind === 'arrow' ||
 	kind === 'chevron' ||
+	kind === 'slide' ||
 	kind === 'direction' ||
 	(kind === 'point' && name === 'vertex')
 
@@ -4323,7 +4641,9 @@ function withAddedArgument(
 	const reached = reach(root, env, row)
 	const last = reached?.chain.at(-1)
 	if (!reached || !last) return null
-	const next = withArgument(last.ast, route, toAst(value, null), env)
+	// Where the call is, which is where what it calls goes by its name: a function of the program's
+	// own is not known from outside of it, and one left out before this is said by name.
+	const next = withArgument(last.ast, route, toAst(value, null), last.env)
 	return next === null ? null : withParent(reached.chain, last.replace(next))
 }
 
@@ -4361,7 +4681,15 @@ function recordChanged(root: AST, env: Env, place: { node: AST; env: Env } | nul
 	})
 	const added = keys.filter(key => !said.has(key)).map(key => [key, toAst(value[key], null)] as const)
 	let next: AST | null = withReplaced(root, new Map<AST, AST>([[written, new RecordAST([...fields, ...added], written.optional)]]))
-	for (const [node, to] of worked) next = next && solve(next, env, node, to).ast
+	for (const [node, to] of worked) {
+		if (next === null) break
+		const solved: AST | null = solve(next, env, node, to).ast ?? null
+		// A value of a host's own that nothing written can be changed to make, as a gradient whose
+		// ends were not said is, is written as it says it is: where it is made, and not where it
+		// is referred to, which would be for something else to say.
+		const says = typeof (to as { [AS_SOURCE]?: unknown } | null)?.[AS_SOURCE] === 'function'
+		next = solved ?? (says && bare(node).kind === 'call' ? withReplaced(next, new Map<AST, AST>([[node, toAst(to, null)]])) : null)
+	}
 	return next
 }
 

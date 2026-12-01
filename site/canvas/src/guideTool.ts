@@ -4,6 +4,8 @@
  * line through where it began, which stays so however that moves.
  */
 
+import { isProgram } from '@glisp/tweeq/structure'
+import { type Program } from '@glisp/tweeq/structure'
 import { type Env, type LetAST, parse } from '@glisp/lang'
 import { withLayerAdded } from '@glisp/tweeq/structure'
 
@@ -53,7 +55,7 @@ const STEMS: Readonly<Record<GuideKind, string>> = { point: 'point', horizontal:
  * they can, unless `valueOnly`. The row it is, is the last of what comes back.
  */
 export function guideDrawn(
-	root: LetAST,
+	root: Program,
 	env: Env,
 	from: GuideEnd,
 	to: GuideEnd | null,
@@ -69,7 +71,7 @@ export function guideDrawn(
 		/** It is this, whatever way it is dragged, as what is dragged out of a ruler is. */
 		axis?: 'horizontal' | 'vertical'
 	} = {}
-): { ast: LetAST; row: string; kind: GuideKind } {
+): { ast: Program; row: string; kind: GuideKind } {
 	const { kind, to: end } = axis !== undefined ? { kind: axis, to: null } : guideOf(from, to, even)
 	const written = ([x, y]: Vec): string => `[${roundedTo(x, step)} ${roundedTo(y, step)}]`
 	const code =
@@ -87,7 +89,7 @@ export function guideDrawn(
 		// A point is what it is cast as, and can only be referred through as a whole: to a row's place.
 		const next =
 			kind === 'point' ? (snap.target === null ? null : castReferring(ast, env, row, snap.target)) : linked(ast, env, row, place, snap)
-		if (next?.kind === 'let') ast = next as LetAST
+		if (isProgram(next)) ast = next as Program
 	}
 	return { ast, row, kind }
 }
@@ -99,7 +101,7 @@ export function guideDrawn(
  * places has both, and is at the one it was dragged to. What refers to what it snapped to has no
  * number of its own.
  */
-export function guideDimensions(root: LetAST, env: Env, row: string, kind: GuideKind): { dimensions: Dimension[]; first: number } {
+export function guideDimensions(root: Program, env: Env, row: string, kind: GuideKind): { dimensions: Dimension[]; first: number } {
 	const { dimensions, first } = dimensionsDrawn(root, env, row)
 	if (kind !== 'horizontal' && kind !== 'vertical') return { dimensions, first }
 	const across = kind === 'vertical' ? 0 : 1

@@ -17,6 +17,7 @@ import {
 } from '@glisp/lang'
 
 import { withIcons } from './icons'
+import { isProgram, type Program } from './structure'
 import { computed, type ComputedRef, type ShallowRef, shallowRef } from 'vue'
 
 /** Edits this close together undo as one, like a drag on a slider. */
@@ -24,13 +25,13 @@ const COALESCE_MS = 500
 
 /** All there is to a program being edited, undo included, to come back to. */
 export interface DocumentState {
-	readonly root: LetAST
-	readonly past: ReadonlyArray<LetAST>
-	readonly future: ReadonlyArray<LetAST>
+	readonly root: Program
+	readonly past: ReadonlyArray<Program>
+	readonly future: ReadonlyArray<Program>
 }
 
 export interface GlispDocument {
-	readonly root: ShallowRef<LetAST>
+	readonly root: ShallowRef<Program>
 	readonly diagnostics: ComputedRef<ReadonlyArray<Diagnostic>>
 	readonly canUndo: ComputedRef<boolean>
 	readonly canRedo: ComputedRef<boolean>
@@ -39,12 +40,12 @@ export interface GlispDocument {
 	/** The row a reference has been copied of, and what is on the clipboard for it. */
 	readonly copiedReference: ShallowRef<{ readonly path: string; readonly written: string } | null>
 	/** Replace the whole program. */
-	setRoot(next: LetAST): void
+	setRoot(next: Program): void
 	/**
 	 * Replace the whole program by what is no edit of it, as a row being opened is: not a step
 	 * of its own to undo, nor the end of the one before it.
 	 */
-	adjust(next: LetAST): void
+	adjust(next: Program): void
 	/** Have every `setRoot` that `write` makes undo as one. */
 	batch(write: () => void): void
 	/** Have every `setRoot` from now until `release` undo as one, as typing in a field does. */
@@ -57,7 +58,7 @@ export interface GlispDocument {
 	undo(): void
 	redo(): void
 	/** Go back to `to`, a program it has been, as if nothing since had happened. */
-	rewind(to: LetAST): void
+	rewind(to: Program): void
 	/** What is being edited as it is, for `resume` to come back to. */
 	state(): DocumentState
 	/** Go over to editing something else, as it was left, which is not an edit of what this was. */
@@ -74,17 +75,18 @@ export function useGlispDocument(
 	const initial = parse(source)
 	if (initial.kind === 'let') session.setAst(initial)
 
-	const root = shallowRef(session.ast())
-	const past = shallowRef<ReadonlyArray<LetAST>>([])
-	const future = shallowRef<ReadonlyArray<LetAST>>([])
+	// A program that is a vector is its own: the session is where a block's bindings are, for a REPL to add to.
+	const root = shallowRef<Program>(isProgram(initial) ? initial : session.ast())
+	const past = shallowRef<ReadonlyArray<Program>>([])
+	const future = shallowRef<ReadonlyArray<Program>>([])
 	let lastEditAt = -Infinity
 	let batching = false
 	let recorded = false
 	let held = false
 	const copiedReference: GlispDocument['copiedReference'] = shallowRef(null)
 
-	const install = (next: LetAST): void => {
-		session.setAst(next)
+	const install = (next: Program): void => {
+		if (next.kind === 'let') session.setAst(next)
 		root.value = next
 	}
 
@@ -143,7 +145,7 @@ export function useGlispDocument(
 		},
 		read: (ast, env) => session.evalAstIn(ast, env),
 		sync() {
-			if (session.ast() === root.value) return
+			if (root.value.kind !== 'let' || session.ast() === root.value) return
 			past.value = [...past.value, root.value]
 			future.value = []
 			lastEditAt = -Infinity

@@ -5,13 +5,15 @@
  * choosing a color is not an edit to the drawing, and what is drawn has a copy of the values.
  */
 
-import { type AST, type Env, evaluate, LetAST, lit, parse, print, readByName, VecAST } from '@glisp/lang'
+import { isProgram, type Program } from '@glisp/tweeq/structure'
+import { type AST, type Env, evaluate, LetAST, lit, parse, print, readByName, toAst, VecAST } from '@glisp/lang'
+import { reach } from '@glisp/tweeq/rowsClipboard'
 import { layerOf, withLayerAdded, withoutBinding } from '@glisp/tweeq/structure'
 
 import { ARTBOARD_PRESETS } from './artboards'
 import { NO_PAINT, type Paint, PathValue } from './graphics'
 import { withPaintRecords } from './styleBefore'
-import { paintAt, SHAPE_ATTRIBUTES, type ShapeAttributes, valueOfRow, withPaint } from './scene'
+import { paintAt, SHAPE_ATTRIBUTES, type ShapeAttributes, TEXT_STYLE_SOURCE, valueOfRow, withPaint } from './scene'
 
 /** The row of it that says how what is drawn is painted. */
 export const PAINT_ROW = 'binding:paint'
@@ -24,9 +26,22 @@ export const FIRST_PAINT: Paint = { ...NO_PAINT, fill: '#ffffff', stroke: '#0000
 
 const FIRST_PAINT_SOURCE = `(style (path.line [0 0] [1 0]) {fill: ${JSON.stringify(FIRST_PAINT.fill)} stroke: ${JSON.stringify(FIRST_PAINT.stroke)}})`
 
+/** What says how text is set, among what the tools make things from, and the row of it. */
+export const TEXT_STYLE = 'textStyle'
+export const TEXT_STYLE_ROW = `binding:${TEXT_STYLE}`
+
+/** How text is set at first, as a style of text, for it to be shown and edited as one. */
+const FIRST_TEXT_STYLE_SOURCE = `^TextStyle ${TEXT_STYLE_SOURCE}`
+
 export const FIRST_SOURCE = `{${Object.entries(SHAPE_ATTRIBUTES)
 	.map(([name, value]) => `${name} = ${JSON.stringify(value)}`)
-	.join(' ')} [paint = ${FIRST_PAINT_SOURCE}]}`
+	.join(' ')} ${TEXT_STYLE} = ${FIRST_TEXT_STYLE_SOURCE} [paint = ${FIRST_PAINT_SOURCE}]}`
+
+/** `ast`, saying how text is set, as it does at first, if it says nothing of it. */
+const withTextStyle = (ast: LetAST): LetAST =>
+	ast.bindings.some(([name]) => name === TEXT_STYLE)
+		? ast
+		: new LetAST([...ast.bindings, [TEXT_STYLE, parse(FIRST_TEXT_STYLE_SOURCE)]], ast.body)
 
 const isStyle = (ast: AST): boolean => {
 	const bare = ast.kind === 'meta' ? ast.expr : ast
@@ -58,8 +73,18 @@ export function sidesAfterKey(tool: string, shape: ShapeAttributes, key: string)
 	return Math.max(SIDES.min!, Math.round(shape.sides) + step)
 }
 
+/** What selecting takes hold of, kind by kind, which the tools that select share. */
+const SELECTS: readonly AttributeOfTool[] = [
+	{ name: 'selectShapes', label: 'Select Shapes' },
+	{ name: 'selectGuides', label: 'Select Guides' },
+	{ name: 'selectCards', label: 'Select Cards' },
+	{ name: 'selectArtboards', label: 'Select Artboards' },
+]
+
 /** What a tool has of its own, besides how what it draws is painted. */
 export const ATTRIBUTES_OF_TOOL: Readonly<Record<string, readonly AttributeOfTool[]>> = {
+	select: SELECTS,
+	points: SELECTS,
 	spray: [
 		{ name: 'sprayMinRadius', label: 'Smallest', min: 0, step: 0.5 },
 		{ name: 'sprayMaxRadius', label: 'Largest', min: 0, step: 0.5 },
@@ -121,19 +146,20 @@ export function loadedSource(before: string | null | undefined): string {
 		if (ast.kind !== 'let' || ast.body?.kind !== 'vec') return FIRST_SOURCE
 		const paint = layerOf(ast, 'paint')
 		if (paint === undefined) return FIRST_SOURCE
-		if (isStyle(paint)) return kept
+		if (isStyle(paint)) return print(withTextStyle(ast))
 		const at = ast.body.elements.findIndex(element => layerOf(new VecAST([element]), 'paint') !== undefined)
-		return print(withLayerAdded(withoutBinding(ast, 'paint'), 'paint', parse(FIRST_PAINT_SOURCE), at))
+		const painted = withLayerAdded(withoutBinding(ast, 'paint'), 'paint', parse(FIRST_PAINT_SOURCE), at)
+		return print(painted.kind === 'let' ? withTextStyle(painted) : painted)
 	} catch {
 		return FIRST_SOURCE
 	}
 }
 
-export const sourceOfAttributes = (root: LetAST): string => print(root)
+export const sourceOfAttributes = (root: Program): string => print(root)
 
 /** The tool's own numbers, each as it is said, or as it is at first where it does not fit. */
-export function shapeAttributesOf(root: LetAST, env: Env): ShapeAttributes {
-	const said = new Map(root.bindings)
+export function shapeAttributesOf(root: Program, env: Env): ShapeAttributes {
+	const said = new Map(root.kind === 'let' ? root.bindings : [])
 	return Object.fromEntries(
 		Object.entries(SHAPE_ATTRIBUTES).map(([name, first]) => {
 			const ast = said.get(name)
@@ -148,10 +174,24 @@ export function shapeAttributesOf(root: LetAST, env: Env): ShapeAttributes {
 	) as ShapeAttributes
 }
 
-export const paintOfAttributes = (root: LetAST, env: Env): Paint =>
+/**
+ * How text is set by the tool that types it, as a record written out: what it says, whatever it
+ * says it by, and nothing of what it leaves unsaid.
+ */
+export function textStyleOf(root: Program, env: Env): string {
+	// Read where it is, for what it says by the other names there.
+	const said = reach(root, env, TEXT_STYLE_ROW)?.chain.at(-1)
+	const value = said && evaluate(readByName(said.ast), said.env).value
+	const isRecord = value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
+	return isRecord ? print(toAst(value, null)) : TEXT_STYLE_SOURCE
+}
+
+export const paintOfAttributes = (root: Program, env: Env): Paint =>
 	paintAt(root, env, PAINT_ROW) ?? NO_PAINT
 
-export function withAttribute(root: LetAST, name: keyof ShapeAttributes, value: number | boolean | string): LetAST {
+export function withAttribute(root: Program, name: keyof ShapeAttributes, value: number | boolean | string): Program {
+	// What a tool is told is a block of its own, and never what is drawn.
+	if (root.kind !== 'let') return root
 	const has = root.bindings.some(([other]) => other === name)
 	return new LetAST(
 		has
@@ -166,22 +206,22 @@ export const paintOfLine = (paint: Paint, filled: boolean): Paint =>
 	filled ? paint : { ...paint, fill: NO_PAINT.fill }
 
 /** With what is drawn from here on painted as `paint`, all of it. */
-export function withPaintTaken(root: LetAST, env: Env, paint: Paint): LetAST {
+export function withPaintTaken(root: Program, env: Env, paint: Paint): Program {
 	const next = withPaint(root, env, PAINT_ROW, paint)
-	return next.kind === 'let' ? next : root
+	return isProgram(next) ? next : root
 }
 
 /** `root`, with the row that was just drawn as `name` having a copy of `paint`. */
-export function withPaintDrawn(root: LetAST, env: Env, name: string, paint: Paint): LetAST {
+export function withPaintDrawn(root: Program, env: Env, name: string, paint: Paint): Program {
 	const next = withPaint(root, env, `binding:${name}`, paint)
-	return next.kind === 'let' ? next : root
+	return isProgram(next) ? next : root
 }
 
 /**
  * `root`, with a shape just added as `row` painted as the tools paint what they draw: a line that
  * is not closed, with no fill, as the pen has it. What is not a shape stays as it is.
  */
-export function withPaintAdded(root: LetAST, env: Env, row: string, paint: Paint): LetAST {
+export function withPaintAdded(root: Program, env: Env, row: string, paint: Paint): Program {
 	const name = row.startsWith('binding:') && !row.includes('/') ? row.slice('binding:'.length) : null
 	const value = valueOfRow(root, env, row)
 	if (name === null || !(value instanceof PathValue) || value.path.curves.length === 0) return root

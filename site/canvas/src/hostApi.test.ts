@@ -2,7 +2,8 @@ import { buildPrelude, type LetAST, print } from '@glisp/lang'
 import { describe, expect, it } from 'vitest'
 
 import { withGraphics } from './graphics'
-import { appliedTo, editedAt, problemsOf, programOf, readProgram, referredAt, selectionOf, signatureOf, slotsAt, typeAt } from './hostApi'
+import { appliedTo, editedAt, functionsFound, handlesAt, problemsOf, programOf, readProgram, referredAt, selectionOf, signatureOf, slotsAt, typeAt, withMetaAt } from './hostApi'
+import { type CanvasForAgent, doCall } from './mcpBridge'
 import { MCP_TOOLS } from './mcpTools'
 import { parse } from './program.testing'
 
@@ -22,7 +23,7 @@ describe('what an agent can ask of a program', () => {
 	it('says what a slot wants, and what is there, without working it out', () => {
 		const at = typeAt(program, env, 'binding:c/arg1')
 		expect(at).toMatchObject({ code: '5', fits: true })
-		expect(at.expected).toBe('number')
+		expect(at.expected).toBe('Length')
 		expect(() => typeAt(program, env, 'binding:nothing')).toThrow(/Nothing is at/)
 	})
 
@@ -74,5 +75,49 @@ describe('what an agent can ask of a program', () => {
 			chosen: [{ path: 'binding:c/arg0', code: '[10 20]', expected: 'point', inferred: '[number number]' }],
 		})
 		expect(selectionOf(program, env, ['binding:nope'], []).selected).toEqual([])
+	})
+
+	it('finds functions by a word, and lists them all by what they are of', () => {
+		const all = functionsFound(env)
+		expect(all.groups!.path).toContain('path.circle')
+		expect(all.groups!.core).toContain('style')
+		const found = functionsFound(env, 'circle')
+		expect(found.functions![0]).toMatch(/^\(path\.circle center: point radius: Length\) → path ;; A circle/)
+		expect(functionsFound(env, 'no such thing at all').count).toBe(0)
+	})
+
+	it('says more of what is at a path, key by key, and gives a function handles that way', () => {
+		const drawn = programOf('[a = (disc [10 20] 30) disc = ^{label: "Disc"} (=> [c: point r: Length]: path (path.circle c r))]', env)
+		const said = withMetaAt(drawn, env, 'binding:disc', '{handles: (=> [c: point r: Length] [{kind: "translate" at: c} {kind: "arrow" at: [(+ c.0 r) c.1] set: (=> [p: vec2] {r: (- p.0 c.0)})}])}')
+		expect(print(said)).toContain('disc = ^{label: "Disc" handles: (=>')
+		expect(problemsOf(said, env)).toEqual([])
+		expect(handlesAt(said, env, 'binding:a').handles).toEqual([
+			{ kind: 'translate', at: [10, 20], argument: 0 },
+			{ kind: 'arrow', at: [40, 20] },
+		])
+		// What is said again goes over what was, and what is given nothing is no longer said.
+		expect(print(withMetaAt(said, env, 'binding:disc', '{label: "Dot"}'))).toContain('label: "Dot"')
+		const bare = withMetaAt(withMetaAt(said, env, 'binding:disc', '{handles: ()}'), env, 'binding:disc', '{label: ()}')
+		expect(print(bare)).toContain('disc = (=> [c: point r: Length]: path (path.circle c r))')
+		expect(print(withMetaAt(drawn, env, 'binding:a/arg1', '{min: 0 max: 100}'))).toContain('(disc [10 20] ^{min: 0 max: 100} 30)')
+		expect(() => withMetaAt(drawn, env, 'binding:a', '[1 2]')).toThrow(/record/)
+		expect(() => withMetaAt(drawn, env, 'binding:zz', '{label: "A"}')).toThrow(/Nothing is at/)
+		expect(() => handlesAt(drawn, env, 'binding:zz')).toThrow(/Nothing is at/)
+	})
+
+	it('does each of what it lists, but for the guide, which the server has', async () => {
+		const held = { root: { value: programOf('[a = (disc [10 20] 30) disc = (=> [c: point r: Length]: path (path.circle c r))]', env) }, env: { value: env } }
+		const canvas = {
+			document: held,
+			selected: () => [],
+			chosen: () => [],
+			edit: next => (held.root.value = next),
+			paint: () => ({}),
+		} as unknown as CanvasForAgent
+		const call = (tool: string, args: Record<string, unknown> = {}) => doCall(canvas, { tool, args })
+		expect(await call('functions', { query: 'circle' })).toMatchObject({ count: expect.any(Number) })
+		expect(await call('set_meta', { path: 'binding:disc', meta: '{handles: (=> [c: point r: Length] [{kind: "translate" at: c}])}' })).toEqual({ problems: [] })
+		expect(await call('handles_at', { path: 'binding:a' })).toMatchObject({ handles: [{ kind: 'translate', at: [10, 20] }], moves: true })
+		await expect(call('guide')).rejects.toThrow(/no tool/)
 	})
 })

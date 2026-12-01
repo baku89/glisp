@@ -14,7 +14,7 @@ import {
 import { ArtboardValue, type Path, withGraphics } from './graphics'
 import { parse } from './program.testing'
 import { svgOfArtboard, svgOfProgram } from './svg'
-import { artboardOfRow, changed, gripAt, isArtboardRow, rowTakenAt, sceneOf } from './scene'
+import { artboardOfRow, changed, gripAt, isArtboardRow, rowsWithin, rowTakenAt, sceneOf } from './scene'
 
 const env = withGraphics(buildPrelude())
 
@@ -122,7 +122,7 @@ describe('a layer onto an artboard and off of it', () => {
 	})
 
 	it('is drawn, and takes in what is wholly within it', () => {
-		const root = parse(`{main = [b = (path.rect [150 100] [5 5]) c = (path.rect [0 0] [500 500])]}`) as LetAST
+		const root = parse(`[b = (path.rect [150 100] [5 5]) c = (path.rect [0 0] [500 500])]`) as LetAST
 		const name = nameForArtboard(root)
 		expect(name).toBe('artboard1')
 		const drawn = artboardDrawn(root, name, [400, 250], [100, 50], 1)
@@ -170,6 +170,13 @@ describe('an artboard moved', () => {
 		expect(rowTakenAt(parse(BOARD), env, 'binding:desk/arg1/binding:a', [])).toBe('binding:desk/arg1/binding:a')
 	})
 
+	it('is left out of a box over what is on it, and is all that a box around it takes', () => {
+		const scene = sceneOf(parse(BOARD), env)
+		expect(rowsWithin(scene, [105, 55], [125, 75])).toEqual(['binding:desk/arg1/binding:a'])
+		expect(rowsWithin(scene, [-10, -10], [150, 100])).toEqual(['binding:b', 'binding:desk/arg1/binding:a'])
+		expect(rowsWithin(scene, [-10, -10], [500, 300])).toEqual(['binding:b', 'binding:desk'])
+	})
+
 	it('is not taken along by what is moved on it', () => {
 		expect(moved('binding:desk/arg1/binding:a')).toContain('(artboard (rect [100 50] [300 200]) [a = (path.rect [15 17] [20 20])]')
 	})
@@ -192,7 +199,7 @@ describe('an artboard whose area is locked', () => {
 
 describe('an artboard that holds more than what is drawn', () => {
 	const root = parse(
-		'{main = [b = (artboard (rect [0 0] [10 10]) [w = 3 double = (=> [x: number] (* x 2)) c = (style (path.circle [5 5] 2) {stroke: "#ff0000" width: (double w)})])]}'
+		'[b = (artboard (rect [0 0] [10 10]) [w = 3 double = (=> [x: number] (* x 2)) c = (style (path.circle [5 5] 2) {stroke: "#ff0000" width: (double w)})])]'
 	)
 
 	it('takes a number or a function among its layers, for the rest to go by, with nothing wrong', () => {

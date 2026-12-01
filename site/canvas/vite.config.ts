@@ -115,6 +115,10 @@ export default defineConfig({
 			...(existsSync(fileURLToPath(new URL('../../dev_modules/typography/src', import.meta.url)))
 				? [{ find: /^@qnu\/typography(\/.*)?$/, replacement: source('typography') }]
 				: []),
+			// From source where it is checked out, and as it is published where it is not.
+			...(existsSync(fileURLToPath(new URL('../../dev_modules/curve/src', import.meta.url)))
+				? [{ find: /^@qnu\/curve(\/.*)?$/, replacement: source('curve') }]
+				: []),
 		],
 	},
 })

@@ -4,6 +4,7 @@
  * is on the canvas, as only the numbers it is written in change.
  */
 
+import { type Program } from '@glisp/tweeq/structure'
 import { type AST, type Env, type LetAST, parse } from '@glisp/lang'
 import { moveBinding, withLayerAdded } from '@glisp/tweeq/structure'
 
@@ -139,7 +140,7 @@ export function boardOf(root: AST, env: Env, row: string): Board | null {
 export const layersRowOf = (board: string): string => `${board}/arg${ARTBOARD_LAYERS}`
 
 /** `root` with a new artboard named `name` in front, over the area between `from` and `to`. */
-export function artboardDrawn(root: LetAST, name: string, from: Vec, to: Vec, step: number): LetAST {
+export function artboardDrawn(root: Program, name: string, from: Vec, to: Vec, step: number): Program {
 	const rounded = (n: number) => roundedTo(n, step)
 	const corner: Vec = [Math.min(from[0], to[0]), Math.min(from[1], to[1])]
 	const size: Vec = [Math.abs(to[0] - from[0]), Math.abs(to[1] - from[1])]
@@ -147,11 +148,11 @@ export function artboardDrawn(root: LetAST, name: string, from: Vec, to: Vec, st
 }
 
 /** `root` with a new artboard named `name` in front, at `origin`, as large as `size`. */
-export const withArtboardAdded = (root: LetAST, name: string, origin: Vec, size: Vec): LetAST =>
+export const withArtboardAdded = (root: Program, name: string, origin: Vec, size: Vec): Program =>
 	withLayerAdded(root, name, parse(`(artboard (rect [${origin[0]} ${origin[1]}] [${size[0]} ${size[1]}]) [])`))
 
 /** The name for a new artboard, the first of `artboard1`, `artboard2`, … not taken. */
-export const nameForArtboard = (root: LetAST): string => nameOfKind(root, 'artboard')
+export const nameForArtboard = (root: Program): string => nameOfKind(root, 'artboard')
 
 /** Where what is at `board` is measured from, or the canvas's own corner, for none. */
 const originOf = (root: AST, env: Env, board: string | null): Vec =>

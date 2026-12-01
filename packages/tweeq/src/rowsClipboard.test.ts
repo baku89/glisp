@@ -1,7 +1,7 @@
 import { buildPrelude, type Env, parse, print } from '@glisp/lang'
 import { describe, expect, it } from 'vitest'
 
-import { copiedBySlotCommand, copiedRows, pastedArguments, slotCommandAt, slotCommandsAt, withSlotCommand, pastedRows, reach, withBlanks, withoutNearest, withoutRows } from './rowsClipboard'
+import { copiedBySlotCommand, copiedRows, outermostRow, pastedArguments, slotCommandAt, slotCommandsAt, withSlotCommand, pastedRows, reach, withBlanks, withoutNearest, withoutRows } from './rowsClipboard'
 
 const env: Env = buildPrelude()
 
@@ -163,6 +163,22 @@ describe('pastedRows', () => {
 			'{a = 1 b = 2 c = 3}',
 			['binding:b', 'binding:c'],
 		])
+	})
+
+	it('goes in front of what is selected or behind it, and of everything with nothing selected', () => {
+		const beside = (after: string | null, where: 'front' | 'back') =>
+			print(pastedRows(parse('[a = 1 b = 2 c = 3]'), env, after, 'x = 0', where)!.ast)
+		expect(beside('binding:b', 'front')).toBe('[a = 1 x = 0 b = 2 c = 3]')
+		expect(beside('binding:b', 'back')).toBe('[a = 1 b = 2 x = 0 c = 3]')
+		expect(beside(null, 'front')).toBe('[x = 0 a = 1 b = 2 c = 3]')
+		expect(beside(null, 'back')).toBe('[a = 1 b = 2 c = 3 x = 0]')
+	})
+
+	it('is beside the one of those selected that is in front of the others, or behind them', () => {
+		const root = parse('[a = 1 b = 2 c = 3]')
+		expect(outermostRow(root, env, ['binding:c', 'binding:a', 'binding:b'], 'front')).toBe('binding:a')
+		expect(outermostRow(root, env, ['binding:c', 'binding:a', 'binding:b'], 'back')).toBe('binding:c')
+		expect(outermostRow(root, env, [], 'front')).toBeNull()
 	})
 
 	it('goes into what holds the row selected', () => {

@@ -373,6 +373,13 @@ describe('evaluate — call: kwargs / variadic / optional', () => {
 		expect(r.diagnostics).toEqual([]) // silent
 	})
 
+	it('optional parameter takes what its type alone would, as a name for a number where a narrowed number is wanted', () => {
+		const src = '{Half = (: number #(>= % 0) nearest: #(max % 0) default: 7) f = (=> [a?: Half] a) n = 3 (f n)}'
+		const r = evaluate(parse(src), buildPrelude())
+		expect(r.value).toBe(3)
+		expect(r.diagnostics).toEqual([])
+	})
+
 	it('variadic parameter collects rest into a vector', () => {
 		// (f 1 2 3 4) where f = (=> [init: number ...rest: number]: number ?)
 		// We make the body return rest itself so we can inspect it.
@@ -487,6 +494,12 @@ describe('evaluate — special form |> (pipe)', () => {
 		// 5 → inc → 6 → dbl → 12
 		const r = evaluate(parse('(|> 5 inc dbl)'), env)
 		expect(r.value).toBe(12)
+	})
+
+	it('hands a closure step a value that is not written as a literal', () => {
+		const r = evaluate(parse('(|> [1 2 3] #(first %))'), buildPrelude())
+		expect(r.diagnostics).toEqual([])
+		expect(r.value).toBe(1)
 	})
 
 	it('chains a closure step', () => {

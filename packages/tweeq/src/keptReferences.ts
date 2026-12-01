@@ -18,7 +18,7 @@ import {
 	toAst,
 } from '@glisp/lang'
 
-import { reach, withParent } from './rowsClipboard'
+import { reach, withParent, withSlotCommand } from './rowsClipboard'
 import { viewOf } from './structure'
 
 /** Only what can be written as it is: numbers, strings, booleans, and vectors and records of them. */
@@ -124,3 +124,66 @@ export function keptReferences(before: AST, after: AST, env: Env): Kept {
 		}, after)
 	return { ast, rows: changes.map(({ path }) => path) }
 }
+
+/** Whether two plain values are the same, part for part. */
+function same(a: unknown, b: unknown): boolean {
+	if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((part, i) => same(part, b[i]))
+	if (a !== null && typeof a === 'object') {
+		if (b === null || typeof b !== 'object' || Array.isArray(b)) return false
+		const keys = Object.keys(a)
+		return keys.length === Object.keys(b).length && keys.every(key => same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
+	}
+	return a === b
+}
+
+/**
+ * `after`, which is `before` with something worked out a step, or all the way, with each reference
+ * that no longer comes to what it did written as what it came to in `before`. A step does not
+ * change what anything comes to, so a reference that does has had what it reaches into rewritten
+ * under it: a path into a square's size finds two numbers there once the square is a rectangle,
+ * or nothing at all. One that still comes to the same stays a reference, and what was itself
+ * stepped is left as the step has it.
+ */
+export function keptValues(before: AST, after: AST, env: Env): Kept {
+	if (before === after) return { ast: after, rows: [] }
+	const changes: { path: string; ast: AST }[] = []
+	const visit = (ast: AST, at: Env, path: string): void => {
+		for (const slot of viewOf(ast, at).slots) {
+			if (slot.absent) continue
+			const here = path === '' ? slot.key : `${path}/${slot.key}`
+			const bare = slot.ast.kind === 'meta' ? slot.ast.expr : slot.ast
+			if (bare.kind !== 'sym' && bare.kind !== 'path') {
+				visit(slot.ast, slot.env, here)
+				continue
+			}
+			// As it was, where it was: only what is written as it was then is the same reference.
+			const was = reach(before, env, here)?.chain.at(-1)
+			if (was === undefined || print(was.ast) !== print(slot.ast)) continue
+			const then = evaluate(readByName(was.ast), was.env)
+			if (then.diagnostics.some(({ level }) => level === 'error') || !isPlain(then.value)) continue
+			const now = evaluate(readByName(slot.ast), slot.env)
+			if (!now.diagnostics.some(({ level }) => level === 'error') && same(trimmed(then.value), trimmed(now.value))) continue
+			changes.push({ path: here, ast: frozen(slot.ast, then.value, slot.env) })
+		}
+	}
+	visit(after, env, '')
+	if (changes.length === 0) return { ast: after, rows: [] }
+	const ast = changes
+		.sort((a, b) => b.path.split('/').length - a.path.split('/').length)
+		.reduce((next, { path, ast }) => {
+			const reached = reach(next, env, path)
+			const last = reached?.chain.at(-1)
+			return reached && last ? withParent(reached.chain, last.replace(ast)) : next
+		}, after)
+	return { ast, rows: changes.map(({ path }) => path) }
+}
+
+/**
+ * `root` with `rows` worked out a step, or all the way, and what referred into them still coming
+ * to what it did: see `keptValues`. Null if nothing changed.
+ */
+export function withStepKept(root: AST, env: Env, rows: readonly string[], command: 'step' | 'all'): AST | null {
+	const next = withSlotCommand(root, env, rows, command)
+	return next === null ? null : keptValues(root, next, env).ast
+}
+

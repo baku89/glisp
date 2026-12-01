@@ -13,8 +13,8 @@ describe('vec2.midpoint', () => {
 	})
 
 	it('is lerp at a half, one rung down, with the points as they were written', () => {
-		const [, next] = expandLadder(parse('(vec2.midpoint [0 0] (vec2.add [5 5] [5 15]))'), env)
-		expect(print(next!)).toBe('(vec2.lerp [0 0] (vec2.add [5 5] [5 15]) 0.5)')
+		const [, next] = expandLadder(parse('(vec2.midpoint [0 0] (+ [5 5] [5 15]))'), env)
+		expect(print(next!)).toBe('(vec2.lerp [0 0] (+ [5 5] [5 15]) 0.5)')
 		expect(evaluate(next!, env).value).toEqual([5, 10])
 	})
 

@@ -3,6 +3,8 @@
  * say which places they are, and this is what is done to the program about it.
  */
 
+import { isRef } from 'vue'
+import { isProgram } from './structure'
 import { lit, UNIT } from '@glisp/lang'
 import type { MultiSelectCommand, MultiSelectHost } from 'tweeq/stores/multiSelect'
 
@@ -42,7 +44,7 @@ const isLiteral = (value: unknown): value is Literal =>
 	typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean'
 
 /** An input stands for a place, or for several as a field of several rows does. */
-const placesOf = (data: unknown): readonly Place[] =>
+export const placesOf = (data: unknown): readonly Place[] =>
 	Array.isArray(data) ? (data as Place[]) : data ? [data as Place] : []
 
 /**
@@ -58,7 +60,7 @@ const referTo =
 	(from: readonly Place[]): string | void => {
 		const { ast, problem } = withReferencesFrom(document.root.value, document.env.value, places, from)
 		if (problem !== null) return problem
-		if (ast?.kind === 'let') document.setRoot(ast)
+		if (isProgram(ast)) document.setRoot(ast)
 	}
 
 /**
@@ -140,7 +142,7 @@ export function commandsAt(
 		const value = how === 'first' || how === 'last' || numbers === null ? undefined : lit(merged(numbers, how))
 		const { ast, problem } = withBindingsMerged(document.root.value, document.env.value, bindings.block, bindings.names, keep, value)
 		if (problem !== null) return problem
-		if (ast?.kind === 'let') document.setRoot(ast)
+		if (isProgram(ast)) document.setRoot(ast)
 	}
 	const merging: MultiSelectCommand = {
 		label: 'Merge',
@@ -176,7 +178,7 @@ function commandsOfPlaces(
 							const now = document.root.value
 							const result = extractedAt(now, env, places, shared, nameFor(now, env, places))
 							if (result === null) return 'that cannot be pulled out from here'
-							if (result.ast.kind === 'let') document.setRoot(result.ast)
+							if (isProgram(result.ast)) document.setRoot(result.ast)
 						},
 					},
 				]
@@ -227,7 +229,7 @@ function commandsOfValues(
 		}
 		const { ast, problem } = withValuesAt(now, env, places, next)
 		if (problem !== null) return problem
-		if (ast?.kind === 'let') document.setRoot(ast)
+		if (isProgram(ast)) document.setRoot(ast)
 	}
 
 	// Row by row, as each row's places are what are the same thing to it.
@@ -257,7 +259,7 @@ function commandsOfValues(
 		if (misfit !== null) return misfit
 		const result = extractedAt(now, env, places, value, nameFor(now, env, places))
 		if (result === null) return 'that cannot be pulled out from here'
-		if (result.ast.kind === 'let') document.setRoot(result.ast)
+		if (isProgram(result.ast)) document.setRoot(result.ast)
 	}
 
 	const mixed = isMixed(literals)
@@ -300,4 +302,28 @@ export function multiSelectHostOf(document: GlispDocument): MultiSelectHost {
 		hosts.set(document, host)
 	}
 	return host
+}
+
+/**
+ * What is written at `path` along with all else that is selected with it: the
+ * paths of the fields selected together, if the one at `path` is among several of them, and
+ * otherwise only `path`. What is done from a menu on one of them is done to each.
+ */
+export function pathsTogether(path: string, selected: readonly { readonly data?: unknown }[]): string[] {
+	const paths = [
+		...new Set(
+			selected.flatMap(({ data }) =>
+				// One number of a vector is written at a path of its own, under the vector's.
+				placesOf(isRef(data) ? data.value : data).map(place => (place.element === null ? place.path : `${place.path}/${place.element}`))
+			)
+		),
+	]
+	if (paths.length < 2 || !paths.includes(path)) return [path]
+	// A vector and a number of it can both be selected, as a range of fields takes in what is
+	// between: what is done is done once to each, at the level of the one it was asked of. That
+	// is the numbers, if it is one that is inside another, and else the wholes.
+	const isIn = (inner: string, outer: string): boolean => inner.startsWith(`${outer}/`)
+	const leaves = paths.filter(each => !paths.some(other => isIn(other, each)))
+	const wholes = paths.filter(each => !paths.some(other => isIn(each, other)))
+	return paths.some(other => isIn(path, other)) || !wholes.includes(path) ? leaves : wholes
 }

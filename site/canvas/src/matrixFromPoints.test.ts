@@ -1,4 +1,4 @@
-import { buildPrelude, evaluate, print } from '@glisp/lang'
+import { buildPrelude, check, evaluate, infer, type LetAST, parse as read, print, solve } from '@glisp/lang'
 import { callOf, functionsIn } from '@glisp/tweeq/filters'
 import { describe, expect, it } from 'vitest'
 
@@ -71,7 +71,7 @@ describe('the matrix that takes places to others', () => {
 
 describe('what is moved by a matrix from places', () => {
 	const held = (matrix: string) => {
-		const root = parse(`{main = [p = ^point [300 300] t = (path.transform (path.circle [0 0] 10) ${matrix})]}`)
+		const root = parse(`[p = ^point [300 300] t = (path.transform (path.circle [0 0] 10) ${matrix})]`)
 		const grip = gripAt(root, env, 'binding:t')!
 		return { root, grip, after: (changes: Parameters<typeof changed>[3]) => print(changed(root, env, 'binding:t', changes).ast!) }
 	}
@@ -128,5 +128,36 @@ describe('what is moved by a matrix from places', () => {
 		const three = held('(mat2d.fromPoints [[0 0] [0 0]] [[100 0] [100 0]] [[0 100] [0 100]])')
 		expect(three.grip.box!.even).toBe(false)
 		expect(three.after(three.grip.box!.scaled(2, 3, [0, 0]))).toContain('(mat2d.fromPoints [[0 0] [0 0]] [[100 0] [200 0]] [[0 100] [0 300]])')
+	})
+})
+
+describe('matrices multiplied', () => {
+	const A = '(mat2d.translate [10 0])'
+	const B = '(mat2d.scale [2 2])'
+
+	it('are their product, the last applied first, and not component by component', () => {
+		expect(valueOf(`(* ${A} ${B})`)).toEqual([2, 0, 0, 2, 10, 0])
+		expect(valueOf(`(* ${B} ${A})`)).toEqual([2, 0, 0, 2, 20, 0])
+		expect(valueOf(`(* ${A} ${B})`)).toEqual(valueOf(`(mat2d.mul ${A} ${B})`))
+		expect(valueOf('(* [1 0 0 1 5 5])')).toEqual([1, 0, 0, 1, 5, 5])
+	})
+
+	it('are a matrix, to what checks the program', () => {
+		expect(infer(parse(`(* ${A} ${B})`), env)?.typeName).toBe(infer(parse(`(mat2d.mul ${A} ${B})`), env)?.typeName)
+		expect(infer(parse(`(* ${A} ${B})`), env)?.members?.mul).toBeDefined()
+		expect(check(parse(`(* ${A} ${B})`), env)).toEqual([])
+	})
+
+	it('leave numbers and other vectors as they were', () => {
+		expect(valueOf('(* 2 3)')).toBe(6)
+		expect(valueOf('(* [1 2] [3 4])')).toEqual([3, 8])
+		expect(infer(parse('(* [1 2] [3 4])'), env)?.typeName).toBe('[number number]')
+	})
+
+	it('work backward to the one that is asked to change', () => {
+		const root = read('{m = [1 0 0 1 10 0] r = (* m [2 0 0 2 0 0])}') as LetAST
+		const node = root.bindings.find(([name]) => name === 'r')![1]
+		const { ast } = solve(root, env, node, [2, 0, 0, 2, 30, 0])
+		expect(ast && print(ast)).toBe('{m = [1 0 0 1 10 0] r = (* m [2 0 0 2 20 0])}')
 	})
 })

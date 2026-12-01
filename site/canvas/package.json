@@ -10,8 +10,10 @@
     "typecheck": "node typecheck.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.12.0",
     "@glisp/lang": "*",
     "@glisp/tweeq": "*",
+    "@qnu/curve": "^0.1.1",
     "@qnu/typography": "^0.1.0",
     "colorjs.io": "^0.5.2",
     "linearly": "^0.33.0",

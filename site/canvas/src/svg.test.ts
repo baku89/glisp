@@ -262,6 +262,12 @@ describe('a color that can be seen through', () => {
 		expect(svg).toContain('fill="#ff0000" fill-opacity="0.5"')
 	})
 
+	it('says how much of the whole of it there is, and how it goes onto what is under', () => {
+		const svg = svgOf('{c = (style (path.line [0 0] [1 1]) {fill: "red" stroke: "blue" opacity: 0.5 blend: "multiply"})}')
+		expect(svg).toContain(' opacity="0.5"')
+		expect(svg).toContain(' style="mix-blend-mode: multiply"')
+	})
+
 	it('says nothing more of one that cannot', () => {
 		const svg = svgOf('{c = (style (path.line [0 0] [1 1]) {fill: "red" stroke: "none"})}')
 		expect(svg).toContain('fill="red" stroke="none"')
@@ -328,12 +334,21 @@ describe('how what comes from an SVG is drawn', () => {
 		expect(of('<circle r="1" fill="currentColor"/>')).toBe(`circle1 = (style ${C} {fill: "#000000"})`)
 	})
 
-	it('multiplies opacity all the way down, into the alpha of both', () => {
+	it('multiplies opacity all the way down, as that of the whole of it', () => {
 		expect(of('<g opacity="0.5"><circle r="1" fill="#ff0000" opacity="50%"/></g>')).toBe(
-			`circle1 = (style ${C} {fill: "#ff000040"})`
+			`circle1 = (style ${C} {fill: "#ff0000" opacity: 0.25})`
 		)
 		expect(of('<g opacity="0.5"><g><circle r="1" fill="#ff0000" stroke="#0000ff" stroke-opacity="0.5"/></g></g>')).toBe(
-			`circle1 = (style ${C} {fill: "#ff000080" stroke: "#0000ff40"})`
+			`circle1 = (style ${C} {fill: "#ff0000" stroke: "#0000ff80" opacity: 0.5})`
+		)
+	})
+
+	it('has how it goes onto what is under it, which what is inside of it does not', () => {
+		expect(of('<circle r="1" fill="#ff0000" style="mix-blend-mode: multiply"/>')).toBe(
+			`circle1 = (style ${C} {fill: "#ff0000" blend: "multiply"})`
+		)
+		expect(of('<g style="mix-blend-mode: multiply"><circle r="1" fill="#ff0000"/></g>')).toBe(
+			`circle1 = (style ${C} {fill: "#ff0000"})`
 		)
 	})
 

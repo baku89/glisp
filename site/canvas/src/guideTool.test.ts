@@ -11,7 +11,7 @@ const at = (x: number, y: number) => ({ at: [x, y] as [number, number], snap: nu
 const last = (ast: LetAST) => print(bound(ast).at(-1)![1])
 
 describe('the guide tool', () => {
-	const empty = parse('{main = []}') as LetAST
+	const empty = parse('[]') as LetAST
 
 	it('puts down a point for a click', () => {
 		const { ast, row, kind } = guideDrawn(empty, env, at(10, 20), null)
@@ -41,7 +41,7 @@ describe('the guide tool', () => {
 	})
 
 	it('refers to what its ends snapped to', () => {
-		const root = parse('{main = [o = (path.circle [50 50] 10) r = (path.rect [100 0] [20 20])]}') as LetAST
+		const root = parse('[o = (path.circle [50 50] 10) r = (path.rect [100 0] [20 20])]') as LetAST
 		const center = { at: [50, 50] as [number, number], target: 'binding:o/arg0', label: 'o center' }
 		const corner = { at: [100, 0] as [number, number], target: 'binding:r/arg0', label: 'r origin' }
 		const line = guideDrawn(root, env, { at: center.at, snap: center }, { at: corner.at, snap: corner })
@@ -53,7 +53,7 @@ describe('the guide tool', () => {
 	})
 
 	it('writes only numbers, if asked to', () => {
-		const root = parse('{main = [o = (path.circle [50 50] 10)]}') as LetAST
+		const root = parse('[o = (path.circle [50 50] 10)]') as LetAST
 		const center = { at: [50, 50] as [number, number], target: 'binding:o/arg0', label: 'o center' }
 		expect(last(guideDrawn(root, env, { at: center.at, snap: center }, null, { valueOnly: true }).ast)).toBe('^point [50 50]')
 	})
@@ -61,14 +61,14 @@ describe('the guide tool', () => {
 
 describe('a guide dragged out of a ruler', () => {
 	it('is level out of the top one and upright out of the side one, wherever it goes', () => {
-		const empty = parse('{main = []}') as LetAST
+		const empty = parse('[]') as LetAST
 		expect(last(guideDrawn(empty, env, at(5, 5), null, { axis: 'horizontal' }).ast)).toBe('(line.horizontal [5 5])')
 		expect(last(guideDrawn(empty, env, at(5, 5), at(100, 100), { axis: 'vertical' }).ast)).toBe('(line.vertical [5 5])')
 	})
 })
 
 describe('the numbers of a guide just put down', () => {
-	const empty = parse('{main = []}') as LetAST
+	const empty = parse('[]') as LetAST
 	const said = (from: ReturnType<typeof at>, to: ReturnType<typeof at> | null, how = {}) => {
 		const { ast, row, kind } = guideDrawn(empty, env, from, to, how)
 		const { dimensions, first } = guideDimensions(ast, env, row, kind)
@@ -93,7 +93,7 @@ describe('the numbers of a guide just put down', () => {
 	})
 
 	it('are none for what refers to what it snapped to', () => {
-		const root = parse('{main = [o = (path.circle [50 50] 10)]}') as LetAST
+		const root = parse('[o = (path.circle [50 50] 10)]') as LetAST
 		const center = { at: [50, 50] as [number, number], target: 'binding:o/arg0', label: 'o center' }
 		const { ast, row, kind } = guideDrawn(root, env, { at: center.at, snap: center }, at(90, 51))
 		expect(guideDimensions(ast, env, row, kind).dimensions).toEqual([])

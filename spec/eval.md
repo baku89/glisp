@@ -267,7 +267,23 @@ Evaluation changes nothing: not the AST, not any env. An effect is a value of ty
 
 The `IO` type itself is a brand on the deferred-effect value. `eval` treats `IO`-typed values like any other value (no implicit forcing); explicit `run` is the host's responsibility.
 
-`IO` is parametric: `(IO T)` describes an IO whose `run` produces a `T`, and the bare `IO` is sugar for `(IO _)`. The runtime cannot inspect the payload without running the action, so any `IO` value satisfies any `(IO T)` slot at runtime; structural compatibility between two annotated `(IO T)` slots flows through the type checker (covariant in the payload). The annotation is informational today — there is no host-level bind or richer effect tracking yet — but the parametric form is in place so future combinators can be typed precisely.
+`IO` is parametric: `(IO T)` describes an IO that comes to a `T` when it is run, and the bare `IO` is sugar for `(IO _)`. The runtime cannot inspect what it comes to without running it, so any `IO` value satisfies any `(IO T)` slot at runtime; structural compatibility between two annotated `(IO T)` slots flows through the type checker (covariant in the payload). An effect that is only said how to run comes to `()`.
+
+Effects are put together by what goes with the type. Each gives an `IO`, and does nothing until a host runs it: then its parts are done in order. A function given to one is called as the effect is run, with what the effect before it came to.
+
+| | |
+|---|---|
+| `IO.none` | does nothing, and comes to `()` |
+| `(IO.pure v)` | does nothing, and comes to `v` |
+| `(IO.seq a b ...)` | each in order, coming to what the last does |
+| `(IO.all [a b ...])` | each in order, coming to what each came to, as a vector |
+| `(IO.map io f)` | `io`, coming to `(f v)` for the `v` it came to |
+| `(IO.bind io f)` | `io`, then the effect `(f v)` gives, coming to what that does |
+| `(IO.when c io)` | `io` if `c` is true, and `IO.none` otherwise |
+
+```glisp
+(IO.seq save (IO.bind read #(IO.when (> % 0) notify)))
+```
 
 ## Multi-step evaluation / Abstraction ladder
 
@@ -384,6 +400,28 @@ One expression alone goes up to a function of no parameters, whose body is the e
 - A path in it that reaches something in it stays as it is. One that climbs out of it goes from the root there, as the body is somewhere else.
 - There is no function to go up to if a name in it means something else where the function is bound, or if a path from outside of it reaches into it, as none goes into a function.
 
+### Going up from a call, apart from some of what it is given
+
+A call goes up to a function of only some of what it is given: `partiallyApplied(root, env, node, holes, name) → AST` binds a function in `root` whose parameters are the arguments at `holes`, and whose body says the rest of what the call said. The call is a call to it, giving it those arguments.
+
+<!-- test -->
+```clojure
+{a = (+ 1 2 3)}
+;; with the first argument left to be given, goes up to
+{f = #(+ % 2 3)
+ a = (f 1)}
+a   ;; → 6
+```
+
+One parameter is written as `%`, where no `#` or `%` is written in the call already. Several are named, each for what the function called calls it and of the type wanted there, in the order they were given:
+
+<!-- test -->
+```clojure
+{f = (=> [x: number y: number] (+ x 2 y))
+ a = (f 1 3)}
+a   ;; → 6
+```
+
 ### Termination of `expand`
 
 A single call to `expand` always terminates. A `~` that recurses without end leaves the call unexpanded. A host iterating `expand` should stop when the result is the input (fixed point reached); `expandLadder` and `expandAll` do this, with a step limit as a guard against pathologically long ladders.
@@ -480,6 +518,8 @@ It stops at `@`, including a path that goes through something locked to what is 
 ### Only part of a value
 
 `UNSET` in what is wanted is a part that can come to whatever it does. `[x (* x 2)]` wanted to be `[5 UNSET]` makes `x` 5, and the second element follows along. This is what editing one element of a vector means, where wanting the whole of it would fail.
+
+A part that is wanted as it already is was not asked to change, and is such a part: it follows where what it refers to is changed. `{in: ./out: out: [1 2]}` wanted to be `{in: [5 7] out: [1 2]}` makes `out` `[5 7]`, as `in` is `out`, and so does wanting `{in: [1 2] out: [5 7]}`. A part asked to change still has to come to what was asked.
 
 ### Which argument changes
 

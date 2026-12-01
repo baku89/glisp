@@ -26,6 +26,7 @@ import {
 	tabbed,
 	takenOn,
 	withFull,
+	withInset,
 	without,
 } from './panelLayout'
 
@@ -294,6 +295,12 @@ describe('changing the layout', () => {
 		const next = withFull([stack(['a'], { along: 'end' })], 'a', true)
 		expect(next[0]).toMatchObject({ along: 0, full: true })
 	})
+
+	it('moves what is kept from its wall by itself nearer or further, and nothing joined beside another', () => {
+		const layout = [stack(['a'], { inset: 40 }), stack(['b'], { inset: 0, beside: 'a' })]
+		expect(withInset(layout, 'a', 60)[0]!.inset).toBe(60)
+		expect(withInset(layout, 'b', 60)).toEqual(layout)
+	})
 })
 
 describe('joinAt', () => {
@@ -492,10 +499,10 @@ describe('joined to the side of another', () => {
 		expect(takenOn(beside, measured({ a: 200, b: 100 }), 'right')).toBe(0)
 	})
 
-	it('is joined to the side of a stack, going along the edge as that does', () => {
+	it('is joined to the side of a stack, starting where that does, and only as long as what is in it', () => {
 		const next = besided([stack(['a'], { side: 'left', along: 40, full: true }), stack(['c'])], [alone('c')], 'a')
 		expect(names(next)).toEqual([['a'], ['c']])
-		expect(next[1]).toMatchObject({ side: 'left', along: 40, full: true, beside: 'a' })
+		expect(next[1]).toMatchObject({ side: 'left', along: 40, full: false, beside: 'a' })
 	})
 
 	it('goes by another of the stack when the panel it was beside leaves, or onto the wall with none left', () => {

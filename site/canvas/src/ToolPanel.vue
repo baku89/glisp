@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type GlispDocument, SELECTION } from '@glisp/tweeq'
+import { AstEditor, type GlispDocument, SELECTION } from '@glisp/tweeq'
 import { Icon } from 'tweeq/Icon'
 import { InputCheckbox } from 'tweeq/InputCheckbox'
 import { InputColor } from 'tweeq/InputColor'
@@ -13,7 +13,7 @@ import { computed, provide, shallowRef } from 'vue'
 import FloatPanel from './FloatPanel.vue'
 import type { Paint } from './graphics'
 import PaintControls from './PaintControls.vue'
-import { ATTRIBUTES_OF_TOOL, shapeAttributesOf, withAttribute, withPaintTaken } from './toolAttributes'
+import { ATTRIBUTES_OF_TOOL, shapeAttributesOf, TEXT_STYLE_ROW, withAttribute, withPaintTaken } from './toolAttributes'
 
 /**
  * What the tool in hand makes things from, over the tools. What is said here goes for what is
@@ -67,7 +67,11 @@ const take = (paint: Paint): void =>
 				<Icon icon="ph:eyedropper" />
 			</button>
 		</template>
-		<ScrollArea class="fields">
+		<!-- How text is set is a style of text, shown as one is wherever it is, with how it is painted under it. -->
+		<AstEditor v-if="tool === 'text'" :document="document" :inspect="TEXT_STYLE_ROW">
+			<PaintControls swatches :document="painted.document" :rows="painted.rows" />
+		</AstEditor>
+		<ScrollArea v-else class="fields">
 			<ParameterTree v-if="own.length > 0" name="glisp.canvas.tool" :labelWidth="140">
 				<ParameterTreeItem v-for="attribute in own" :key="attribute.name" :label="attribute.label">
 					<InputDropdown

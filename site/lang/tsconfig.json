@@ -17,6 +17,9 @@
       ],
       "tweeq/*": [
         "../../dev_modules/tweeq/src/*"
+      ],
+      "@qnu/curve": [
+        "../../dev_modules/curve/src"
       ]
     },
     "exactOptionalPropertyTypes": false

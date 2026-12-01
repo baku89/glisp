@@ -4,10 +4,11 @@ import { numberOptionsAt, rewritesOf, textOf, viewOf } from '@glisp/tweeq/struct
 import { reach } from '@glisp/tweeq/rowsClipboard'
 import { tangent as tangentOf } from 'pave/path/location'
 import { nearest as nearestOn } from 'pave/path/queries'
+import { bounds as boundsOf } from 'pave/path/metrics'
 import { describe, expect, it } from 'vitest'
 
 import { iconOfPath, onlyShapes, otherControl, type Vec, withGraphics } from './graphics'
-import { anchorsAlong, boxHandlesOf, cornerTurners, changed, dimensionAt, dOfAnchors, dimensionsMoved, dimensionsOf, drawn, drawnFrom, evenlyFrom, facesWhenDrawn, gripAt, linked, nameFor, placesTakenBy, rowsOfHandle, type ShapeTool, snapPointsOf, sceneOf } from './scene'
+import { anchorsAlong, boxHandlesOf, capsuleReaching, cornerTurners, changed, dimensionAt, dOfAnchors, dimensionsMoved, dimensionsOf, drawn, drawnFrom, evenlyFrom, facesWhenDrawn, gripAt, linked, nameFor, pathOfRow, placesTakenBy, rowsOfHandle, parametersOfHandle, type ShapeTool, snapPointsOf, sceneOf } from './scene'
 
 const env: Env = withGraphics(buildPrelude())
 const ROW = 'binding:c'
@@ -321,6 +322,124 @@ describe('what only says which way', () => {
 	})
 })
 
+describe('an area, as what there is to show of it', () => {
+	it.each([
+		['{c = (rect [10 20] [30 40])}', ROW],
+		['{c = (style (rect [10 20] [30 40]) {fill: "red"})}', ROW],
+		['{c = (artboard (rect [10 20] [30 40]) [])}', `${ROW}/arg0`],
+	])('is its edge: %s', (src, row) => {
+		const found = pathOfRow(parse(src), env, row)
+		expect(found).not.toBeNull()
+		expect(boundsOf(found!.path)).toEqual([[10, 20], [40, 60]])
+	})
+})
+
+describe('an anchor whose way in is its way out', () => {
+	const root = parse('{c = (path.anchors [{at: [0 0] out: [10 -20]} {at: [100 0] in: ./out: out: [120 30]} {at: [200 0] in: [190 40]}])}')
+	const grip = gripAt(root, env, ROW)!
+	// Both of its controls are at the one place, as the one is the other.
+	const both = grip.handles.filter(handle => handle.at?.[0] === 120 && handle.at[1] === 30)
+
+	it('has either control dragged, and the other follows', () => {
+		expect(both).toHaveLength(2)
+		for (const handle of both) {
+			const next = changed(root, env, ROW, handle.to([125, 37], handle.at!))
+			expect(next.problem).toBeNull()
+			expect(print(bound(next.ast as LetAST).at(-1)![1])).toBe(
+				'(path.anchors [{at: [0 0] out: [10 -20]} {at: [100 0] in: ./out: out: [125 37]} {at: [200 0] in: [190 40]}])'
+			)
+		}
+	})
+})
+
+describe('a pipe of steps a path goes through', () => {
+	const src = (pipe: string) => `{c = (style ${pipe} {stroke: "#000" width: 2})}`
+	const PIPE = '(|> (path.circle [0 0] 50) #(path.zigzag % 11 45) #(path.offset % 10 join: "round"))'
+	const moved = (pipe: string) => {
+		const root = parse(src(pipe))
+		const grip = gripAt(root, env, ROW)
+		const next = grip?.move === undefined ? null : changed(root, env, ROW, grip.move([10, 20])).ast
+		return next === null ? null : print(bound(next as LetAST).at(-1)![1])
+	}
+
+	it('is moved by moving what goes into it', () => {
+		expect(moved(PIPE)).toContain('(path.circle [10 20] 50)')
+	})
+
+	it('is moved through a step that is a function by its name', () => {
+		expect(moved('(|> (path.circle [0 0] 50) path.reverse)')).toContain('(path.circle [10 20] 50)')
+	})
+
+	it('is scaled by the box around it, by scaling what goes into it', () => {
+		const root = parse(src(PIPE))
+		const box = gripAt(root, env, ROW)?.box
+		expect(box).toBeDefined()
+		const next = changed(root, env, ROW, box!.scaled(2, 2, [0, 0])).ast
+		expect(print(bound(next as LetAST).at(-1)![1])).toContain('(path.circle [0 0] 100)')
+	})
+
+	it('is not moved by half, through a step that would have to change of itself as well', () => {
+		expect(moved('(|> (path.circle [0 0] 50) #(path.mirror % (line.fromPoints [100 0] [100 10])))')).toBeNull()
+	})
+})
+
+describe('a path made of straight lines, with nothing allowed between them and the curve', () => {
+	it('is still as many lines as can be drawn, and no more', () => {
+		const { value, diagnostics } = evaluate(parse('{c = (path.flatten (path.circle [0 0] 30) 0) c}'), env)
+		expect(diagnostics).toEqual([])
+		const points = (value as PathValue).path.curves.flatMap(curve => curve.vertices).length
+		expect(points).toBeGreaterThan(100)
+		expect(points).toBeLessThan(5000)
+	})
+})
+
+describe('the ends of a path that is trimmed', () => {
+	const ends = (src: string) => gripAt(parse(`{c = ${src}}`), env, ROW)!.handles.filter(({ kind }) => kind === 'slide')
+
+	it('go along the path where they are, with a head each way they can go', () => {
+		const [start, end] = ends('(path.trim (path.line [0 0] [100 0]) 0.25 0.75)')
+		expect(start).toMatchObject({ at: [25, 0], angle: 0, heads: 'both' })
+		expect(end).toMatchObject({ at: [75, 0], angle: 0, heads: 'both' })
+	})
+
+	it('go only one way from either end of a path that does not close', () => {
+		const [start, end] = ends('(path.trim (path.line [0 0] [0 100]) 0 1)')
+		expect(start).toMatchObject({ heads: 'forward' })
+		expect(end).toMatchObject({ heads: 'back' })
+		expect(start!.angle).toBeCloseTo(90)
+	})
+
+	it('go either way anywhere on one that closes', () => {
+		const [start, end] = ends('(path.trim (path.circle [0 0] 10) 0 1)')
+		expect(start).toMatchObject({ heads: 'both' })
+		expect(end).toMatchObject({ heads: 'both' })
+	})
+
+	it('are still taken to where they are put', () => {
+		const [start] = ends('(path.trim (path.line [0 0] [100 0]) 0.25 0.75)')
+		expect(start!.to([50, 0], start!.at!)).toEqual([{ route: [1], value: 0.5 }])
+	})
+})
+
+describe('a capsule, as wide as reaches a place', () => {
+	const root = parse('{c = (path.capsule [0 0] [100 0] 10)}')
+	const reaching = (at: Vec) => print(bound(capsuleReaching(root, env, ROW, at, 1) as LetAST).at(-1)![1])
+
+	it('is as far from the line between its ends, on either side', () => {
+		expect(reaching([50, 30])).toBe('(path.capsule [0 0] [100 0] 30)')
+		expect(reaching([20, -25])).toBe('(path.capsule [0 0] [100 0] 25)')
+	})
+
+	it('is as far from the nearer end, past either', () => {
+		expect(reaching([130, 40])).toBe('(path.capsule [0 0] [100 0] 50)')
+		expect(reaching([-20, 0])).toBe('(path.capsule [0 0] [100 0] 20)')
+	})
+
+	it('is nothing for what is not a capsule', () => {
+		expect(capsuleReaching(parse('{c = (path.circle [0 0] 10)}'), env, ROW, [50, 30])).toBeNull()
+	})
+})
+
 describe('a capsule, evenly', () => {
 	it('is drawn at 45 degrees', () => {
 		const root = parse('{a = 1}') as LetAST
@@ -582,7 +701,7 @@ describe('an ellipse that is turned', () => {
 		const handle = gripAt(root, env, ROW)!.handles.find(h => h.kind === 'direction')!
 		expect(handle.pivot).toEqual([0, 0])
 		const { ast } = changed(root, env, ROW, handle.to([0, 60], handle.at!))
-		expect(print(ast!)).toBe('{main = [c = (path.ellipse [0 0] [20 10] 90)]}')
+		expect(print(ast!)).toBe('[c = (path.ellipse [0 0] [20 10] 90)]')
 		const [{ value }] = handle.to([30, 28], handle.at!, { even: true }) as [{ value: number }]
 		expect(value).toBe(45)
 	})
@@ -660,7 +779,7 @@ describe('drawn out from the center', () => {
 		const snap = snapPointsOf(from, env, sceneOf(from, env)).find(p => p.target === 'binding:o/arg0')!
 		const source = (tool: ShapeTool) =>
 			print(bound(drawnFrom(from, env, 'x', tool, snap, [80, 70], false, 0.01, true)).at(-1)![1])
-		expect(source('ellipse')).toMatch(/^\(path\.ellipse \.\.\/o\/center: \[30 20\]\)$/)
+		expect(source('ellipse')).toMatch(/^\(path\.ellipse \/o\/center: \[30 20\]\)$/)
 		// Half its own size back from there each way, so that its middle stays there as it grows.
 		expect(source('rect')).toMatch(/^\(path\.rect \[\(- .*\/0 \(\/ .*size:\/0 2\)\) \(- .*\/1 \(\/ .*size:\/1 2\)\)\] \[60 40\]\)$/)
 	})
@@ -703,6 +822,22 @@ describe('a handle, with the other side going the other way', () => {
 		expect(pull('(path.ellipseFromFoci [0 0] [100 0] [50 30])', 1, [120, 0], { symmetric: true })).toBe(
 			'(path.ellipseFromFoci [-20 0] [120 0] [50 30])'
 		)
+	})
+})
+
+describe('all that a handle is about', () => {
+	const of = (src: string, index: number) => {
+		const root = parse(`{c = ${src}}`)
+		return parametersOfHandle(root, env, ROW, gripAt(root, env, ROW)!.handles[index]!)
+	}
+
+	it('is what it is exactly, where that is one thing', () => {
+		expect(of('(path.rect [0 0] [10 20])', 7)).toEqual(['binding:c/arg1'])
+		expect(of('(path.rect [0 0] [10 20])', 2)).toEqual(['binding:c/arg1/0'])
+	})
+
+	it('is each of what a corner that moves both is said to be about', () => {
+		expect(of('(path.rect [0 0] [10 20])', 5)).toEqual(['binding:c/arg1/0', 'binding:c/arg1/1'])
 	})
 })
 
@@ -1136,37 +1271,37 @@ describe('what goes out and around, of which only one can change', () => {
 		// Facing +X, from 50 out. Across does nothing, and along is as far as it goes.
 		const { problem, source } = dragged('{c = (path.ngon [0 0] 50 5 @0)}', [70, 40])
 		expect(problem).toBeNull()
-		expect(source).toBe('{main = [c = (path.ngon [0 0] 70 5 @0)]}')
+		expect(source).toBe('[c = (path.ngon [0 0] 70 5 @0)]')
 	})
 
 	it('goes straight out at the angle it is pinned at', () => {
 		const { source } = dragged('{c = (path.ngon [0 0] 50 5 @90)}', [30, 80])
-		expect(source).toBe('{main = [c = (path.ngon [0 0] 80 5 @90)]}')
+		expect(source).toBe('[c = (path.ngon [0 0] 80 5 @90)]')
 	})
 
 	it('goes by what it refers to being pinned, as well', () => {
 		const { source } = dragged('{a = @0 c = (path.ngon [0 0] 50 5 a)}', [70, 40])
-		expect(source).toBe('{a = @0 main = [c = (path.ngon [0 0] 70 5 a)]}')
+		expect(source).toBe('[a = @0 c = (path.ngon [0 0] 70 5 a)]')
 	})
 
 	it('only turns, where it cannot go out', () => {
 		const { source } = dragged('{c = (path.ngon [0 0] @50 5 0)}', [0, 50])
-		expect(source).toBe('{main = [c = (path.ngon [0 0] @50 5 90)]}')
+		expect(source).toBe('[c = (path.ngon [0 0] @50 5 90)]')
 	})
 
 	it('does not go in past nothing', () => {
 		const { source } = dragged('{c = (path.ngon [0 0] 50 5 @0)}', [-20, 0])
-		expect(source).toBe('{main = [c = (path.ngon [0 0] 0 5 @0)]}')
+		expect(source).toBe('[c = (path.ngon [0 0] 0 5 @0)]')
 	})
 
 	it('is the same for a star', () => {
 		const { source } = dragged('{c = (path.star [0 0] 50 20 5 @0)}', [70, 40])
-		expect(source).toBe('{main = [c = (path.star [0 0] 70 20 5 @0)]}')
+		expect(source).toBe('[c = (path.star [0 0] 70 20 5 @0)]')
 	})
 
 	it('does both where it can, and says so where it can do neither', () => {
-		expect(dragged('{c = (path.ngon [0 0] 50 5 0)}', [0, 70]).source).toBe('{main = [c = (path.ngon [0 0] 70 5 90)]}')
-		expect(dragged('{c = (path.ngon [0 0] 50 5)}', [0, 70]).source).toBe('{main = [c = (path.ngon [0 0] 70 5 90)]}')
+		expect(dragged('{c = (path.ngon [0 0] 50 5 0)}', [0, 70]).source).toBe('[c = (path.ngon [0 0] 70 5 90)]')
+		expect(dragged('{c = (path.ngon [0 0] 50 5)}', [0, 70]).source).toBe('[c = (path.ngon [0 0] 70 5 90)]')
 		expect(dragged('{c = (path.ngon [0 0] @50 5 @0)}', [0, 70]).problem).toBe('locked')
 	})
 
@@ -1177,8 +1312,8 @@ describe('what goes out and around, of which only one can change', () => {
 			const { ast } = changed(root, env, ROW, handle.to(to, handle.at!))
 			return ast && print(ast)
 		}
-		expect(end('{c = (path.spiral [0 0] 0 50 @1)}', [70, 40])).toBe('{main = [c = (path.spiral [0 0] 0 70 @1)]}')
-		expect(end('{c = (path.spiral [0 0] 0 @50 1)}', [0, 50])).toBe('{main = [c = (path.spiral [0 0] 0 @50 1.25)]}')
+		expect(end('{c = (path.spiral [0 0] 0 50 @1)}', [70, 40])).toBe('[c = (path.spiral [0 0] 0 70 @1)]')
+		expect(end('{c = (path.spiral [0 0] 0 @50 1)}', [0, 50])).toBe('[c = (path.spiral [0 0] 0 @50 1.25)]')
 	})
 })
 
@@ -1190,8 +1325,8 @@ describe('a place of which only a part can change', () => {
 	}
 
 	it('goes as far as it can', () => {
-		expect(moved('{c = (path.circle [@1 2] 5)}', [7, 8]).source).toBe('{main = [c = (path.circle [@1 8] 5)]}')
-		expect(moved('{c = (path.circle [1 @2] 5)}', [7, 8]).source).toBe('{main = [c = (path.circle [7 @2] 5)]}')
+		expect(moved('{c = (path.circle [@1 2] 5)}', [7, 8]).source).toBe('[c = (path.circle [@1 8] 5)]')
+		expect(moved('{c = (path.circle [1 @2] 5)}', [7, 8]).source).toBe('[c = (path.circle [7 @2] 5)]')
 	})
 
 	it('says why, if it cannot go at all', () => {
@@ -1315,31 +1450,37 @@ describe('what turns something around', () => {
 describe('a grid', () => {
 	const linesOf = (src: string): number => (evaluate(parse(src), env).value as { path: { curves: unknown[] } }).path.curves.length
 
-	it('has the lines that divide it, and those around it', () => {
-		expect(linesOf('(path.grid [0 0] [100 50] 4 3)')).toBe(5 + 4)
+	it('has the lines that divide it, inside the rectangle around it, which is one outline', () => {
+		expect(linesOf('(path.grid [0 0] [100 50] 4 3)')).toBe(1 + 3 + 2)
 		// Four each way, until it is said.
-		expect(linesOf('(path.grid [0 0] [100 50])')).toBe(5 + 5)
+		expect(linesOf('(path.grid [0 0] [100 50])')).toBe(1 + 3 + 3)
+		expect(linesOf('(path.grid [0 0] [100 50] 1 1)')).toBe(1)
+		const [around] = (evaluate(parse('(path.grid [0 0] [100 50] 4 3)'), env).value as { path: { curves: { closed: boolean; vertices: unknown[] }[] } }).path.curves
+		expect(around!.closed).toBe(true)
+		expect(around!.vertices).toHaveLength(4)
 	})
 
 	it('is drawn from corner to corner, with as many cells as the tool has', () => {
-		const next = drawn(parse('{main = []}') as LetAST, 'grid1', 'grid', [10, 20], [110, 80], false)
+		const next = drawn(parse('[]') as LetAST, 'grid1', 'grid', [10, 20], [110, 80], false)
 		expect(print(next)).toContain('(path.grid [10 20] [100 60] 4 4)')
 	})
 
-	it('goes down to the upright lines blended across it, and the level ones blended down it, one over the other', () => {
+	it('goes down to the rectangle around it, and the lines inside blended from the first to the last', () => {
 		const grid = parse('(path.grid [10 20] [100 60] 4 3)')
 		const [, down] = expandLadder(grid, env)
 		expect(print(down!)).toBe(
-			'(path.compound (path.blendSteps (path.line [10 20] [10 80]) (path.line [110 20] [110 80]) 3) (path.blendSteps (path.line [10 20] [110 20]) (path.line [10 80] [110 80]) 2))'
+			'(path.compound (path.rect [10 20] [100 60]) (path.blendSteps (path.line [35 20] [35 80]) (path.line [85 20] [85 80]) 1) (path.blendSteps (path.line [10 40] [110 40]) (path.line [10 60] [110 60]) 0))'
 		)
-		// Which draws the same lines, from the same ends, in the same order.
-		const ends = (ast: AST) =>
-			(evaluate(ast, env).value as { path: { curves: { vertices: { point: Vec }[] }[] } }).path.curves.map(({ vertices }) => [
-				[...vertices[0]!.point],
-				[...vertices.at(-1)!.point],
-			])
-		expect(ends(down!)).toEqual(ends(grid))
-		expect(ends(grid)).toHaveLength(5 + 4)
+		// Which draws the same outlines, through the same places, in the same order.
+		const places = (ast: AST) =>
+			(evaluate(ast, env).value as { path: { curves: { closed: boolean; vertices: { point: Vec }[] }[] } }).path.curves.map(
+				({ closed, vertices }) => [closed, ...vertices.flatMap(({ point }) => [...point].map(n => Math.round(n * 1e6) / 1e6))]
+			)
+		expect(places(down!)).toEqual(places(grid))
+		expect(places(grid)).toHaveLength(1 + 3 + 2)
+		// With one line inside, or none, there is nothing to blend.
+		const downOf = (src: string) => print(expandLadder(parse(src), env)[1]!)
+		expect(downOf('(path.grid [0 0] [10 10] 2 1)')).toBe('(path.compound (path.rect [0 0] [10 10]) (path.line [5 0] [5 10]))')
 	})
 
 	it('has no other way of being written, as what it goes down to is made of what it is, and not beside it', () => {
@@ -1368,3 +1509,28 @@ describe('how much of something a path is', () => {
 		expect(evaluate(parse('(++ (show (path.area (path.rect [0 0] [10 10]))) " px²")'), env).value).toBe('100 px²')
 	})
 })
+
+describe('how far out a circle goes', () => {
+	it('is not below nothing: a radius that is comes to 0, and is not said to be wrong', () => {
+		const below = evaluate(parse('(path.circle [10 20] -5)'), env)
+		const none = evaluate(parse('(path.circle [10 20] 0)'), env)
+		expect(below.diagnostics).toEqual([])
+		expect(below.value).toEqual(none.value)
+	})
+})
+
+describe('the offset of an open path that turns straight back, as at a cusp', () => {
+	it('goes on across the turn as one line, and is not cut where the two sides meet', () => {
+		const cusp = '(path.d "M -100 -300 C -100 -150 0 -100 0 0 C 0 -100 100 -150 300 -300")'
+		for (const join of ['miter', 'bevel', 'round']) {
+			const { value } = evaluate(parse(`(path.offset ${cusp} 30 "${join}")`), env)
+			const { curves } = (value as PathValue).path
+			expect(curves).toHaveLength(1)
+			// From out beside one end to out beside the other, by way of both sides of the turn.
+			const places = curves[0]!.vertices.map(({ point }) => [Math.round(point[0]), Math.round(point[1])])
+			expect(places).toContainEqual([30, 0])
+			expect(places).toContainEqual([-30, 0])
+		}
+	})
+})
+

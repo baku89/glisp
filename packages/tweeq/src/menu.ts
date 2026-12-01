@@ -2,7 +2,7 @@ import type { AST } from '@glisp/lang'
 import type { MenuItem } from 'tweeq/Menu'
 
 import type { Linker } from './selection'
-import { actionsOf, parseSource, REWRITE_ICONS, rewritesOf, type Slot, type SlotAction } from './structure'
+import { actionsOf, parseSource, REWRITE_ICONS, rewritesOf, type Slot, type SlotAction, type SlotCommand } from './structure'
 
 /** How a value's field goes into editing: `editValue` if it has a number to edit. */
 export function editMenuItems(
@@ -40,7 +40,9 @@ export function editMenuItems(
 export function slotMenuItems(
 	slot: Slot,
 	apply: (parent: AST, action: SlotAction) => void,
-	commands?: readonly MenuItem[]
+	commands?: readonly MenuItem[],
+	/** Does what is one of `SLOT_COMMANDS` to all that is selected along with the slot, if it is one of several. */
+	together?: (command: SlotCommand) => boolean
 ): MenuItem[] {
 	const items: MenuItem[] = []
 	let group: SlotAction['group'] | null = null
@@ -61,6 +63,7 @@ export function slotMenuItems(
 			icon: action.icon,
 			...(action.keys === undefined ? {} : { bindIcon: [...action.keys] }),
 			perform: () => {
+				if (action.id !== undefined && together?.(action.id)) return
 				if ('apply' in action) apply(action.apply(), action)
 				else void navigator.clipboard.writeText(action.copy())
 			},
@@ -77,17 +80,42 @@ export function slotMenuItems(
 export function referenceMenuItems(
 	linker: Linker,
 	path: string,
-	paste: (code: AST) => void
+	paste: (code: AST) => void,
+	/** Whether it offers to be pulled onto what it is to be, where nothing else offers that. */
+	withLink = true
 ): MenuItem[] {
+	// What is done from here is done to all that is selected along with it, as one thing to undo.
+	// Which those are is known now, as the menu is opened: choosing from it is a press elsewhere,
+	// after which they are no longer selected.
+	const paths = linker.together?.(path) ?? [path]
+	const each = (act: (path: string) => void): void => {
+		if (linker.batch) linker.batch(() => paths.forEach(act))
+		else paths.forEach(act)
+	}
 	const pasteFromClipboard = async (): Promise<void> => {
 		const text = await navigator.clipboard.readText()
 		const copied = linker.pasted(text)
-		if (copied !== null) return linker.link(path, copied)
-		if (linker.pasteInto(path, text)) return
+		if (copied !== null) return each(at => linker.link(at, copied))
 		const code = parseSource(text)
-		if (code !== null) paste(code)
+		each(at => {
+			if (linker.pasteInto(at, text)) return
+			// What is only code goes where this menu is of, which is all it knows how to write to.
+			if (at === path && code !== null) paste(code)
+		})
 	}
+	const pull = linker.pull
 	return [
+		...(withLink && pull
+			? [
+					{
+						label: 'Link',
+						icon: 'mdi:link-variant',
+						// Only its end is pulled, onto what this is to be.
+						perform: () => {},
+						drag: { icon: 'ph:spiral', start: (event: PointerEvent) => pull(path, event) },
+					},
+				]
+			: []),
 		{
 			label: 'Paste',
 			icon: 'mdi:clipboard-text-outline',
@@ -109,7 +137,7 @@ export function referenceMenuItems(
 					{
 						label: 'Extract Parameter',
 						icon: 'mdi:variable',
-						perform: () => linker.extract(path),
+						perform: () => each(at => linker.canExtract(at) && linker.extract(at)),
 					},
 				]
 			: []),

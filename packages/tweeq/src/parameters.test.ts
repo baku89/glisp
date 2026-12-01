@@ -10,7 +10,7 @@ const F = '{f = (=> [] (+ (* 2 3) 1)) a = (f)}'
 describe('the parameters of a function, as rows of it', () => {
 	it('are each a row called what it is, holding its type', () => {
 		const root = parse('{f = (=> [x: number label: string] x)}') as { bindings: readonly (readonly [string, Parameters<typeof viewOf>[0]])[] }
-		const { slots } = viewOf(root.bindings[0]![1], env)
+		const slots = viewOf(root.bindings[0]![1], env).slots.filter(({ key }) => key.startsWith('param'))
 		expect(slots.map(({ key, label, ast }) => [key, label, print(ast)])).toEqual([
 			['param0', 'x', 'number'],
 			['param1', 'label', 'string'],
@@ -20,7 +20,7 @@ describe('the parameters of a function, as rows of it', () => {
 
 	it('are none for a function of none', () => {
 		const root = parse(F) as { bindings: readonly (readonly [string, Parameters<typeof viewOf>[0]])[] }
-		expect(viewOf(root.bindings[0]![1], env).slots).toEqual([])
+		expect(viewOf(root.bindings[0]![1], env).slots.filter(({ key }) => key.startsWith('param'))).toEqual([])
 	})
 })
 

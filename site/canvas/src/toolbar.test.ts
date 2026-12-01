@@ -7,14 +7,22 @@ import {
 	distanceFrom,
 	dropAmong,
 	foldered,
+	isDivider,
 	MAIN_BAR,
 	mergedBars,
 	movedBar,
+	movedInFolder,
 	placed,
 	separated,
+	shownCount,
+	shownInRows,
+	shownWithin,
 	shownInFolder,
 	shownOf,
 	stowedAway,
+	unstowed,
+	withDivider,
+	without,
 	withColumns,
 } from './toolbar'
 
@@ -30,8 +38,8 @@ describe('an arrangement of tools', () => {
 		expect(START.stowed).toEqual(['x', 'y'])
 	})
 
-	it('is first as it is said to be, with its folders', () => {
-		const first = { shown: ['a', { tools: ['b', 'c'], active: 'b' }, 'd'], stowed: [] }
+	it('is first as it is said to be, with its folders and the lines between its tools', () => {
+		const first = { shown: ['a', { tools: ['b', 'c'], active: 'b' }, 'divider:1', 'd'], stowed: [] }
 		expect(slots(arranged(null, first))).toEqual(first.shown)
 		// What was kept before one of them was there has it on the bar by itself, after the rest.
 		expect(slots(arranged({ bars: [{ id: MAIN_BAR, slots: ['d', 'a', 'b'] }] }, first))).toEqual(['d', 'a', 'b', 'c'])
@@ -215,5 +223,96 @@ describe('distanceFrom', () => {
 	it('is nothing inside', () => {
 		expect(distanceFrom(5, 5, { left: 0, top: 0, right: 10, bottom: 10 })).toBe(0)
 		expect(distanceFrom(13, 14, { left: 0, top: 0, right: 10, bottom: 10 })).toBe(5)
+	})
+})
+
+describe('what there is no room for', () => {
+	it('is behind the dots, which take a place of their own', () => {
+		expect(shownCount(5, 5)).toBe(5)
+		expect(shownCount(5, 8)).toBe(5)
+		expect(shownCount(5, 4)).toBe(3)
+		expect(shownCount(5, 1)).toBe(0)
+		expect(shownCount(5, 0)).toBe(0)
+	})
+
+	it('has what was put behind them last on the main bar', () => {
+		const all = unstowed(START)
+		expect(slots(all)).toEqual(['a', 'b', 'c', 'x', 'y'])
+		expect(all.stowed).toEqual([])
+		expect(unstowed(all)).toBe(all)
+	})
+})
+
+describe('a tool within its folder', () => {
+	const inFolder = foldered(foldered(START, 'b', 'a'), 'c', 'a')
+
+	it('goes before or after the others in it', () => {
+		expect(slots(inFolder)).toEqual([{ tools: ['a', 'b', 'c'], active: 'c' }])
+		expect(slots(movedInFolder(inFolder, 'c', 0))).toEqual([{ tools: ['c', 'a', 'b'], active: 'c' }])
+		expect(slots(movedInFolder(inFolder, 'a', 9))).toEqual([{ tools: ['b', 'c', 'a'], active: 'c' }])
+	})
+
+	it('is nothing to one that is in none', () => {
+		expect(movedInFolder(START, 'a', 1)).toEqual(START)
+	})
+})
+
+describe('a line between tools', () => {
+	const lined = withDivider(START, MAIN_BAR)
+	const line = slots(lined)!.at(-1)!
+
+	it('is last on its bar at first, and goes where a tool does', () => {
+		expect(isDivider(line)).toBe(true)
+		expect(slots(lined)).toEqual(['a', 'b', 'c', line])
+		expect(slots(placed(lined, line, MAIN_BAR, 1))).toEqual(['a', line, 'b', 'c'])
+	})
+
+	it('is another one each time', () => {
+		const two = withDivider(lined, MAIN_BAR)
+		expect(new Set(slots(two)!.filter(isDivider)).size).toBe(2)
+	})
+
+	it('is kept where it was put, across reloads', () => {
+		const moved = placed(lined, line, MAIN_BAR, 1)
+		expect(slots(arranged(JSON.parse(JSON.stringify(moved)), FIRST))).toEqual(['a', line, 'b', 'c'])
+	})
+
+	it('is in no folder, and nothing is in one with it', () => {
+		expect(foldered(lined, line, 'a')).toBe(lined)
+		expect(foldered(lined, 'a', line as string)).toBe(lined)
+	})
+
+	it('goes away', () => {
+		expect(slots(without(lined, line))).toEqual(['a', 'b', 'c'])
+	})
+})
+
+describe('places of different lengths', () => {
+	it('all show where there is room for all', () => {
+		expect(shownWithin([34, 11, 34], 79, 34)).toBe(3)
+	})
+
+	it('leave room for the dots where there is not', () => {
+		expect(shownWithin([34, 11, 34, 34], 100, 34)).toBe(2)
+		expect(shownWithin([34, 34], 40, 34)).toBe(0)
+	})
+})
+
+describe('places on several lines', () => {
+	const ten = Array.from({ length: 10 }, () => 34)
+
+	it('go on to the next line, and all show where there are lines enough', () => {
+		expect(shownInRows(ten, 34 * 5, 2, 34)).toBe(10)
+		expect(shownInRows(ten, 34 * 4, 3, 34)).toBe(10)
+	})
+
+	it('leave room for the dots at the end of the last line where there are not', () => {
+		expect(shownInRows(ten, 34 * 4, 2, 34)).toBe(7)
+		expect(shownInRows(ten, 34 * 4, 1, 34)).toBe(3)
+	})
+
+	it('are as on one line with one', () => {
+		expect(shownInRows([34, 11, 34, 34], 100, 1, 34)).toBe(shownWithin([34, 11, 34, 34], 100, 34))
+		expect(shownInRows([34, 11, 34], 79, 1, 34)).toBe(3)
 	})
 })

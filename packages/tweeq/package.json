@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./choices": "./src/choices.ts",
     "./filters": "./src/filters.ts",
     "./icons": "./src/icons.ts",
     "./keptReferences": "./src/keptReferences.ts",
@@ -14,7 +15,8 @@
     "./programSource": "./src/programSource.ts",
     "./rowsClipboard": "./src/rowsClipboard.ts",
     "./structure": "./src/structure.ts",
-    "./typeColor": "./src/typeColor.ts"
+    "./typeColor": "./src/typeColor.ts",
+    "./typeTip": "./src/typeTip.ts"
   },
   "dependencies": {
     "@glisp/lang": "*"

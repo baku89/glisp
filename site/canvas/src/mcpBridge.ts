@@ -4,6 +4,7 @@
  * from the dev server, as a build has nothing to listen to.
  */
 
+import { type Program } from '@glisp/tweeq/structure'
 import type { LetAST } from '@glisp/lang'
 import type { Paint, Vec } from './graphics'
 import type { GlispDocument } from '@glisp/tweeq'
@@ -11,6 +12,8 @@ import type { GlispDocument } from '@glisp/tweeq'
 import {
 	appliedTo,
 	editedAt,
+	functionsFound,
+	handlesAt,
 	problemsOf,
 	programOf,
 	readProgram,
@@ -20,6 +23,7 @@ import {
 	signatureOf,
 	slotsAt,
 	typeAt,
+	withMetaAt,
 } from './hostApi'
 import { withPaintAdded } from './toolAttributes'
 
@@ -36,9 +40,16 @@ export interface CanvasForAgent {
 	/** The parts chosen within what is selected, as points are with the tool that goes by them. */
 	chosen(): readonly string[]
 	/** The program, now `next`, as one step to undo, with `selected` selected if it says. */
-	edit(next: LetAST, selected?: readonly string[]): void
+	edit(next: Program, selected?: readonly string[]): void
 	/** What a shape that is added is painted with, as the tools paint it. */
 	paint(): Paint
+	/** Select these rows, as a click on them would. */
+	select?(rows: readonly string[]): void
+	/** What the application can do from its menus, and doing one of them, given rows by path and text as it is. */
+	readonly actions?: {
+		list(): readonly { readonly id: string; readonly label: string; readonly params: readonly { readonly name: string; readonly many?: boolean; readonly optional?: boolean }[] }[]
+		run(id: string, args: readonly unknown[]): void
+	}
 }
 
 /** An image, for the dev server to give as one. */
@@ -92,7 +103,7 @@ export async function doCall(canvas: CanvasForAgent, { tool, args }: Pick<Call, 
 	const { document, selected, edit } = canvas
 	const root = document.root.value
 	const env = document.env.value
-	const edited = (next: LetAST, selecting?: readonly string[]) => {
+	const edited = (next: Program, selecting?: readonly string[]) => {
 		edit(next, selecting)
 		return { problems: problemsOf(document.root.value, document.env.value) }
 	}
@@ -105,6 +116,12 @@ export async function doCall(canvas: CanvasForAgent, { tool, args }: Pick<Call, 
 			return typeAt(root, env, text(args, 'path'))
 		case 'signature':
 			return signatureOf(env, text(args, 'name'))
+		case 'functions':
+			return functionsFound(env, typeof args.query === 'string' ? args.query : undefined)
+		case 'handles_at':
+			return handlesAt(root, env, text(args, 'path'))
+		case 'set_meta':
+			return edited(withMetaAt(root, env, text(args, 'path'), text(args, 'meta')))
 		case 'check':
 			return problemsOf(root, env)
 		case 'edit_at':
@@ -128,6 +145,24 @@ export async function doCall(canvas: CanvasForAgent, { tool, args }: Pick<Call, 
 			if (args.format === 'svg') return svg
 			const width = typeof args.width === 'number' && args.width > 0 ? Math.min(4096, Math.round(args.width)) : 800
 			return pngOf(svg, width)
+		}
+		case 'select': {
+			const rows = paths(args, 'rows') ?? []
+			if (canvas.select === undefined) throw new Error('Selecting is not something this canvas does')
+			canvas.select(rows)
+			return { selected: canvas.selected() }
+		}
+		case 'list_actions': {
+			const query = typeof args.query === 'string' ? args.query.toLowerCase() : null
+			const all = canvas.actions?.list() ?? []
+			return query === null ? all : all.filter(({ id, label }) => id.toLowerCase().includes(query) || label.toLowerCase().includes(query))
+		}
+		case 'run_action': {
+			if (canvas.actions === undefined) throw new Error('This canvas has no actions to run')
+			const given = args.args === undefined ? [] : args.args
+			if (!Array.isArray(given)) throw new Error('args has to be a list')
+			canvas.actions.run(text(args, 'id'), given)
+			return { problems: problemsOf(document.root.value, document.env.value), selected: canvas.selected() }
 		}
 		default:
 			throw new Error(`There is no tool called ${tool}`)

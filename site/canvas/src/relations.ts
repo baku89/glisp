@@ -4,6 +4,7 @@
  * which is a matter of how it is written, and turning that round keeps both where they are.
  */
 
+import { type Program, isProgram } from '@glisp/tweeq/structure'
 import { type AST, CallAST, type Env, isCoerce, LetAST, lit, MetaAST, parse, print, SymAST, VecAST, withoutMeta as bare } from '@glisp/lang'
 import { reach, withParent } from '@glisp/tweeq/rowsClipboard'
 
@@ -81,7 +82,7 @@ export function relationOf(root: AST, env: Env, row: string): string | null {
  * by the function back the other way, and it is a place written out where it is now, as that was.
  * Both stay where they are. Null if it is not such a relation, or it would not come to that.
  */
-export function flippedRelation(root: AST, env: Env, row: string): LetAST | null {
+export function flippedRelation(root: AST, env: Env, row: string): Program | null {
 	const relation = relationAt(root, env, row)
 	const name = nameOf(row)
 	if (relation === null || name === null) return null
@@ -92,7 +93,7 @@ export function flippedRelation(root: AST, env: Env, row: string): LetAST | null
 	const written = cast === null ? place : new CallAST(cast.head, [place, ...cast.args.slice(1)], cast.kwargs)
 	const turned = slotAt(root, env, source)!.put(new CallAST(call.head, [new SymAST(name), ...flipped], call.kwargs))
 	const next = slotAt(turned, env, row)?.put(written)
-	if (!(next instanceof LetAST)) return null
+	if (!(isProgram(next))) return null
 	// Each is where it was, as near as the numbers written come.
 	const [nowHere, nowThere] = [valueOfRow(next, env, row), valueOfRow(next, env, source)]
 	const near = (a: unknown, b: readonly [number, number]) => isPlace(a) && Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-4

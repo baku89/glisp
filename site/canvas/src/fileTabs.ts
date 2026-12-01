@@ -21,6 +21,9 @@ const EXTENSIONS = /(\.glisp\.svg|\.canvas\.glisp|\.glisp|\.svg)$/i
 export const nameOfFile = (fileName: string): string =>
 	fileName.replace(EXTENSIONS, '') || fileName
 
+/** What kind of file `fileName` is, as it is written at its end: `.glisp.svg`, or nothing. */
+export const extensionOf = (fileName: string): string => EXTENSIONS.exec(fileName)?.[0] ?? ''
+
 /** What to call something new before anyone has named it: the day, and which of that day it is. */
 export function sketchName(tabs: readonly Pick<FileTab, 'name'>[], today = new Date()): string {
 	const day = [today.getFullYear() % 100, today.getMonth() + 1, today.getDate()]

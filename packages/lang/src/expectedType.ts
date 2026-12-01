@@ -20,7 +20,7 @@
  * Returns `null` when no type information is available.
  */
 
-import { paramTypeOf, resolveTypeSlot } from './infer.js'
+import { infer, paramTypeOf, resolveTypeSlot, specialized } from './infer.js'
 import {
 	evaluate,
 	isGlispClosure,
@@ -91,6 +91,13 @@ function expectedAtCall(
 	}
 
 	const argIdx = slot
+	if (isTypedHostFn(head) && head.alsoTakes !== undefined) {
+		// What the other arguments are says what this one is to be
+		const type = infer(parent.head, env)
+		const others = parent.args.filter((_, i) => i !== argIdx)
+		const shape = type === null ? null : specialized(type, others, env).shape
+		if (shape?.kind === 'function') return shape.paramTypes[argIdx] ?? shape.variadicTail ?? null
+	}
 	if (isTypedHostFn(head)) {
 		if (argIdx < head.paramTypes.length) return head.paramTypes[argIdx]!
 		if (head.variadicTail !== undefined) return head.variadicTail
