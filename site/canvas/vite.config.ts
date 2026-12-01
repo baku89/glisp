@@ -83,6 +83,8 @@ export default defineConfig({
 	define: { 'import.meta.env.VITE_COMMIT': JSON.stringify(commit()) },
 	// Paused for now: an edit shows only after reloading the page by hand.
 	server: { hmr: false },
+	// What sets text waits for HarfBuzz as it is loaded, at the top of its module, which is newer than what a build is for unless it says.
+	build: { target: 'es2022' },
 	plugins: [
 		vue(),
 		glsl(),
