@@ -2,12 +2,14 @@
 /**
  * The rulers along the top and the left edge of the window: a mark and a number every so far, and
  * a thin line where the pointer is, to be there all the time without being in the way. They are drawn on a canvas of
- * their own, which the panels float over as they do over the rest of it.
+ * their own, which the panels float over as they do over the rest of it: under a panel that is on
+ * the edge a ruler is along, that ruler is not drawn, as it would show through at the panel's edge.
  */
-import { useResizeObserver } from '@vueuse/core'
-import { onMounted, useTemplateRef, watch } from 'vue'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { inject, onMounted, useTemplateRef, watch } from 'vue'
 
 import { RULER_THICKNESS, type RulerPlace, ticksOf } from './rulers'
+import { PANEL_DOCK } from './usePanelLayout'
 
 const props = defineProps<{
 	/** From the program's coordinates to the screen's, as a zoom and how far it is moved. */
@@ -104,6 +106,56 @@ function draw(): void {
 		context.stroke()
 	}
 	context.globalAlpha = 1
+
+	// Nothing of a ruler under a panel that is over it, which is one on the edge that it is along.
+	const origin = canvas.getBoundingClientRect()
+	for (const panel of window.document.querySelectorAll<HTMLElement>('[data-panel]')) {
+		const box = panel.getBoundingClientRect()
+		if (box.width === 0 || box.height === 0) continue
+		const [x, y] = [box.left - origin.left, box.top - origin.top]
+		if (y < top + RULER_THICKNESS && y + box.height > top) context.clearRect(x, top, box.width, RULER_THICKNESS)
+		if (x < left + RULER_THICKNESS && x + box.width > left) context.clearRect(left, y, RULER_THICKNESS, box.height)
+	}
+}
+
+/** Where the panels are, which the rulers are drawn again for as they come onto an edge and off of one. */
+const dock = inject(PANEL_DOCK, null)
+/** How many panels are on their way to where they go, during which each frame finds them somewhere else. */
+let moving = 0
+/** Whether it is being drawn each frame already, so as to be so once however many ask. */
+let following = false
+function follow(): void {
+	if (following) return
+	const step = (): void => {
+		const held = (dock?.held.value.length ?? 0) > 0 || (dock?.resizing.value.length ?? 0) > 0
+		following = moving > 0 || held
+		if (!following) return
+		draw()
+		requestAnimationFrame(step)
+	}
+	following = true
+	requestAnimationFrame(step)
+}
+const isPanel = (event: Event): boolean => event.target instanceof HTMLElement && event.target.matches('[data-panel]')
+useEventListener(window.document, 'transitionrun', event => {
+	if (!isPanel(event)) return
+	moving++
+	follow()
+})
+useEventListener(window.document, ['transitionend', 'transitioncancel'], event => {
+	if (!isPanel(event)) return
+	moving = Math.max(0, moving - 1)
+	redraw()
+})
+if (dock) {
+	watch(
+		() => [dock.boxes.value, dock.held.value, dock.resizing.value],
+		() => {
+			redraw()
+			follow()
+		},
+		{ flush: 'post' }
+	)
 }
 
 useResizeObserver($canvas, ([entry]) => {

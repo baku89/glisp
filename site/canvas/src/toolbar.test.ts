@@ -30,6 +30,13 @@ describe('an arrangement of tools', () => {
 		expect(START.stowed).toEqual(['x', 'y'])
 	})
 
+	it('is first as it is said to be, with its folders', () => {
+		const first = { shown: ['a', { tools: ['b', 'c'], active: 'b' }, 'd'], stowed: [] }
+		expect(slots(arranged(null, first))).toEqual(first.shown)
+		// What was kept before one of them was there has it on the bar by itself, after the rest.
+		expect(slots(arranged({ bars: [{ id: MAIN_BAR, slots: ['d', 'a', 'b'] }] }, first))).toEqual(['d', 'a', 'b', 'c'])
+	})
+
 	it('keeps what was done with the tools', () => {
 		const kept = foldered(separated(START, 'c', FREE), 'x', 'a')
 		expect(arranged(JSON.parse(JSON.stringify(kept)), FIRST)).toEqual(kept)

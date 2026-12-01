@@ -31,9 +31,9 @@ export interface Arrangement {
 	readonly stowed: readonly string[]
 }
 
-/** What there is to start from. */
+/** What there is to start from: the places on the first bar as they are, with their folders. */
 export interface FirstTools {
-	readonly shown: readonly string[]
+	readonly shown: readonly Slot[]
 	readonly stowed: readonly string[]
 }
 
@@ -61,7 +61,8 @@ export function shownOf(slot: Slot, inUse: string): string {
  * it would first be, so that a new one does not push itself onto someone's bar.
  */
 export function arranged(kept: unknown, first: FirstTools): Arrangement {
-	const known = new Set([...first.shown, ...first.stowed])
+	const firstTools = first.shown.flatMap(toolsOf)
+	const known = new Set([...firstTools, ...first.stowed])
 	const seen = new Set<string>()
 	const take = (name: unknown): name is string => {
 		if (typeof name !== 'string' || !known.has(name) || seen.has(name)) return false
@@ -70,6 +71,10 @@ export function arranged(kept: unknown, first: FirstTools): Arrangement {
 	}
 	const only = (names: unknown): string[] => (Array.isArray(names) ? (names as unknown[]) : []).filter(take)
 	const record = (typeof kept === 'object' && kept !== null ? kept : {}) as Record<string, unknown>
+	// With nothing kept, it is as it first is, folders and all.
+	if (!Array.isArray(record.bars) && !Array.isArray(record.shown) && !Array.isArray(record.stowed)) {
+		return { bars: [{ id: MAIN_BAR, slots: first.shown, ...MAIN_PLACE }], stowed: first.stowed }
+	}
 
 	const slotsOf = (slots: unknown): Slot[] =>
 		(Array.isArray(slots) ? (slots as unknown[]) : []).flatMap((slot): Slot[] => {
@@ -99,8 +104,8 @@ export function arranged(kept: unknown, first: FirstTools): Arrangement {
 	const main = bars.find(({ id }) => id === MAIN_BAR) ?? { id: MAIN_BAR, slots: only(record.shown), ...MAIN_PLACE }
 	const others = bars.filter(bar => bar !== main)
 	const stowed = only(record.stowed)
-	const withNew = { ...main, slots: [...main.slots, ...first.shown.filter(name => !seen.has(name))] }
-	first.shown.forEach(name => seen.add(name))
+	const withNew = { ...main, slots: [...main.slots, ...firstTools.filter(name => !seen.has(name))] }
+	firstTools.forEach(name => seen.add(name))
 	return {
 		bars: [withNew, ...others],
 		stowed: [...stowed, ...first.stowed.filter(name => !seen.has(name))],

@@ -278,25 +278,24 @@ const TOOLS = [
 ] as const
 const tool = ref<(typeof TOOLS)[number]['name']>('select')
 
-/** What is on the bar at first: the rest is there behind its dots, until it is wanted. */
+/** What is on the bar at first: what is taken up most often each in a place of its own, and the rest of what is drawn in one folder. */
 const FIRST_TOOLS: FirstTools = {
-	shown: ['select', 'artboard', 'points', 'eyedropper', 'pen', 'pencil', 'text', 'rect', 'ellipse', 'ngon', 'guide'],
-	stowed: [
-		'star',
-		'roundRect',
-		'grid',
-		'superellipse',
-		'capsule',
-		'fan',
-		'spiral',
-		'clothoid',
-		'spray',
-		'arcStrip',
-		'triangleStrip',
-		'radial',
-		'dubins',
-		'belt',
+	shown: [
+		'select',
+		'points',
+		'artboard',
+		'eyedropper',
+		'pen',
+		'pencil',
+		'text',
+		'rect',
+		'ellipse',
+		{
+			tools: ['capsule', 'roundRect', 'ngon', 'star', 'superellipse', 'fan', 'grid', 'spiral', 'clothoid', 'spray', 'arcStrip', 'triangleStrip', 'radial', 'dubins', 'belt', 'guide'],
+			active: 'capsule',
+		},
 	],
+	stowed: [],
 }
 const toolsKept = useAppConfigStore().ref<unknown>('glisp.canvas.tools', null)
 const toolArrangement = computed(() => arrangedTools(toolsKept.value, FIRST_TOOLS))
@@ -773,6 +772,21 @@ const painted = computed(() =>
 	drawing.value === null && paintable.value.length > 0
 		? { document, rows: paintable.value }
 		: { document: toolDocument, rows: [PAINT_ROW] }
+)
+
+/**
+ * What the tools draw with follows what is selected, as it is selected and as it is painted
+ * anew: the one thing pointed at, with a tool that points, is what the next is drawn like. What
+ * was only just drawn is left out of this, as a line has no fill of its own and the next shape would
+ * lose its fill by it, and so is what is not painted at all, which nothing would be seen drawn like.
+ */
+watch(
+	() => (drawing.value === null ? paintOfSelected.value : null),
+	paint => {
+		if (paint === null || (paint.fill === 'none' && paint.stroke === 'none')) return
+		if (JSON.stringify(paint) === JSON.stringify(toolAttributes.value.paint)) return
+		toolDocument.setRoot(withPaintTaken(toolDocument.root.value, toolDocument.env.value, paint))
+	}
 )
 
 // A solid goes up through the title bar, and the window's own where it has one.
