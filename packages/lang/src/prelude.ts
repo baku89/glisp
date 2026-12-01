@@ -50,6 +50,7 @@ import {
 	withDoc,
 	withExpansion,
 	withInverse,
+	withOptional,
 	withSignature,
 } from './eval.js'
 import { parse } from './parse.js'
@@ -415,6 +416,10 @@ const PARAMS: Readonly<
 		end: ['End', 'Where to stop, before that.'],
 	},
 	reverse: { xs: ['Items', 'The vector to turn around.'] },
+	combinations: {
+		xs: ['Items', 'What to choose from.'],
+		k: ['Size', 'How many go together in each.'],
+	},
 }
 
 /** What to call the functions, where their names are for writing code in. */
@@ -458,6 +463,7 @@ const FUNCTION_LABELS: Readonly<Record<string, string>> = {
 	split: 'Split',
 	range: 'Range',
 	reverse: 'Reverse',
+	combinations: 'Combinations',
 	slice: 'Slice',
 	merge: 'Merge',
 }
@@ -496,6 +502,7 @@ const FUNCTION_ALIASES: Readonly<Record<string, readonly string[]>> = {
 	filter: ['where', 'select'],
 	reduce: ['fold'],
 	slice: ['substring', 'subvector'],
+	combinations: ['pairs', 'choose', 'subsets', 'every pair'],
 	merge: ['assign', 'extend'],
 }
 
@@ -887,6 +894,10 @@ export function buildPrelude(): Env {
 			host(makeRandom())
 		),
 		reverse: bind('`xs` in reverse.', host(makeReverse())),
+		combinations: bind(
+			'Every way of choosing `k` of `xs`, each as a vector in the order they are in: every pair of them, unless `k` says otherwise. Which comes first in one does not make it another, so there is `[a b]` and no `[b a]`.',
+			host(makeCombinations())
+		),
 		slice: bind(
 			'The part of `xs` from `start` up to `end`.',
 			host(makeSliceOverload())
@@ -1105,6 +1116,42 @@ function makeReverse(): TypedHostFn {
 			(xs as unknown[]).slice().reverse()
 		),
 		generic(['T'], { xs: vectorOf(T) }, vectorOf(T))
+	)
+}
+
+/** How many combinations there are at most, beyond which there are more than anyone can wait for. */
+const MAX_COMBINATIONS = 100_000
+
+/** `combinations`: every `k` of `xs`, in the order they are in, by the place of the first that differs. */
+function makeCombinations(): TypedHostFn {
+	const sizeType = Object.create(natType, { default: { value: 2 } }) as TypeValue
+	return withSignature(
+		withOptional(
+			makeTypedFn(
+				[vectorType, sizeType],
+				vectorOf(vectorType),
+				(xs, size) => {
+					const items = xs as unknown[]
+					const k = size as number
+					const out: unknown[][] = []
+					if (k > items.length) return out
+					// The places chosen, which go up from the last as an odometer does
+					const at = Array.from({ length: k }, (_, i) => i)
+					while (out.length < MAX_COMBINATIONS) {
+						out.push(at.map(i => items[i]))
+						let i = k - 1
+						while (i >= 0 && at[i] === items.length - k + i) i--
+						if (i < 0) break
+						at[i]!++
+						for (let j = i + 1; j < k; j++) at[j] = at[j - 1]! + 1
+					}
+					return out
+				},
+				['xs', 'k']
+			),
+			['k']
+		),
+		generic(['T'], { xs: vectorOf(T), k: sizeType }, vectorOf(vectorOf(T)))
 	)
 }
 

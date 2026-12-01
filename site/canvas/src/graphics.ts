@@ -77,6 +77,7 @@ import {
 	star,
 } from 'pave/path/primitives'
 import { dubins } from 'pave/path/dubins'
+import { balloon } from 'pave/path/balloon'
 import { belt } from 'pave/path/belt'
 import { clothoid, spiral } from 'pave/path/spirals'
 import { superellipse } from 'pave/path/superellipse'
@@ -84,7 +85,7 @@ import { dash } from 'pave/path/dash'
 import { bulge, twirl, wave } from 'pave/path/distortions'
 import { convexHull } from 'pave/path/hull'
 import { kaleidoscope, kaleidoscopeTile, mirror, reflect } from 'pave/path/mirror'
-import { chamfer, fillet, flatten, fuse, reverse, subdivide, trim, zigzag } from 'pave/path/modifiers'
+import { chamfer, fillet, flatten, fuse, reverse, subdivide, toCubicBezier, trim, zigzag } from 'pave/path/modifiers'
 import { close } from 'pave/path/drawAppend'
 import { simplify } from 'pave/path/fitting'
 import { blend, blendSeries, repeatAlong, type RepeatAlongOptions } from 'pave/path/layout'
@@ -2775,6 +2776,16 @@ const makeFlatten = withExpansion(
 	}
 )
 const makeReverse = makeTypedFn([pathType], pathType, path => new PathValue(reverse(pathOf(path))), ['path'])
+const makeToCubicBezier = makeTypedFn([pathType], pathType, path => new PathValue(toCubicBezier(pathOf(path))), ['path'])
+const makeBalloon = withOptional(
+	makeTypedFn(
+		[pathType, withDefault(ratioType, 1)],
+		pathType,
+		(path, tension) => new PathValue(balloon(pathOf(path), { tension: Math.max(0, typeof tension === 'number' ? tension : 1) })),
+		['path', 'tension']
+	),
+	['tension']
+)
 /** As few points as come within `tolerance` of it, with curves between them. */
 const makeSimplify = makeTypedFn(
 	[pathType, withDefault(number, 1)],
@@ -3359,6 +3370,8 @@ withMembers(pathType, {
 	subdivide: withDoc(makeSubdivide, 'The same `path`, with each segment made into `division` of them.', 'Subdivide', ['divide', 'add anchors', 'resample']),
 	flatten: withDoc(makeFlatten, 'The `path` in straight lines, as close to it as `tolerance`.', 'Flatten', ['polygonize', 'straighten']),
 	simplify: withDoc(makeSimplify, 'The `path` with as few points as keep it within `tolerance` of where it was.', 'Simplify', ['reduce', 'decimate', 'smooth']),
+	toCubicBezier: withDoc(makeToCubicBezier, 'The same `path`, with every line and arc of it written as a cubic curve, so that each has handles. An arc is as many curves as stay near it.', 'To Cubic Bézier', ['bezier', 'curves', 'convert to curves', 'unarc', 'handles']),
+	balloon: withDoc(makeBalloon, 'The `path` swollen between its corners, like a bun: each side, from one corner to the next, has a single point in its middle, with handles reaching both ways as far as stays nearest to what was there, and the corners are gone. The handles are `tension` times as long.', 'Balloon', ['bun', 'puff', 'inflate', 'swell', 'pillow', 'squircle']),
 	reverse: withDoc(makeReverse, 'The same `path`, going the other way.', 'Reverse', ['flip direction', 'invert']),
 	trim: withDoc(makeTrim, 'The part of `path` from `start` to `end` of the way along it, by length. On a closed path, from past `end` goes round past its start.', 'Trim', ['trim path', 'cut', 'slice']),
 	close: withDoc(makeClose, 'The same `path`, with each of its curves that is open closed by a straight line from its last point back to its first.', 'Close'),
@@ -6283,7 +6296,7 @@ const aroundCenter = showingPath(([, center, radius]) => ({
 makers.set(makeTwirl, aroundCenter)
 makers.set(makeBulge, aroundCenter)
 
-for (const fn of [makeZigzag, makeDash, makeSubdivide, makeFlatten, makeSimplify, makeReverse, makeClose]) {
+for (const fn of [makeZigzag, makeDash, makeSubdivide, makeFlatten, makeSimplify, makeReverse, makeClose, makeBalloon, makeToCubicBezier]) {
 	makers.set(fn, showingPath())
 }
 // A wave is measured from a place, which the path would otherwise go through the wave from.
@@ -6690,7 +6703,7 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 	[makeShadow, inProportion(makeShadow, { vectors: [1] })],
 	[makeShadowFrom, inProportion(makeShadowFrom, { places: [1] })],
 	[makeRay, inProportion(makeRay, { places: [1, 2] })],
-	...[makeSubdivide, makeFlatten, makeSimplify, makeReverse, makeClose, makeTrim].map(fn => [fn, asItsPaths([0])] as const),
+	...[makeSubdivide, makeFlatten, makeSimplify, makeReverse, makeClose, makeTrim, makeBalloon, makeToCubicBezier].map(fn => [fn, asItsPaths([0])] as const),
 	...[makeBlend, makeBlendSteps].map(fn => [fn, asItsPaths([0, 1])] as const),
 	...[makeCompound, makeFuse, makeUnite, makeSubtract, makeIntersect, makeExclude, makeConvexHull].map(fn => [fn, asItsPaths()] as const),
 	[makeBounds, (_, inner) => answeredTogether([inner(0)?.box], { keepsAxes: false, turns: false })],

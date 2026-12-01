@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import vue from '@vitejs/plugin-vue'
@@ -108,7 +109,10 @@ export default defineConfig({
 			{ find: /^tweeq(\/.*)?$/, replacement: source('tweeq') },
 			{ find: /^pave(\/.*)?$/, replacement: source('pave') },
 			{ find: /^geome(\/.*)?$/, replacement: source('geome') },
-			{ find: /^@qnu\/typography(\/.*)?$/, replacement: source('typography') },
+			// From source where it is checked out, and as it is published where it is not.
+			...(existsSync(fileURLToPath(new URL('../../dev_modules/typography/src', import.meta.url)))
+				? [{ find: /^@qnu\/typography(\/.*)?$/, replacement: source('typography') }]
+				: []),
 		],
 	},
 })

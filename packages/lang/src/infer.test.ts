@@ -87,6 +87,7 @@ describe('infer — the prelude is generic', () => {
 		expect(typeOf('(take [1 2] 1)')).toBe('[...number]')
 		expect(typeOf('(drop ["a"] 1)')).toBe('[...string]')
 		expect(typeOf('(reverse [1])')).toBe('[...number]')
+		expect(typeOf('(combinations [1 2 3])')).toBe('[...[...number]]')
 		expect(typeOf('(range 0 3)')).toBe('[...number]')
 		expect(typeOf('(split "a,b" ",")')).toBe('[...string]')
 		expect(typeOf('(keys {a: 1})')).toBe('[...string]')

@@ -372,6 +372,34 @@ describe('and and or', () => {
 	})
 })
 
+describe('combinations', () => {
+	const env = buildPrelude()
+	const run = (src: string) => evaluate(parse(src), env)
+
+	it('is every pair, each once and in the order they are in', () => {
+		expect(run('(combinations [1 2 3])').value).toEqual([[1, 2], [1, 3], [2, 3]])
+		expect(run('(combinations ["a" [0 1] true])').value).toEqual([['a', [0, 1]], ['a', true], [[0, 1], true]])
+		expect(run('(combinations [1 2 3])').diagnostics).toEqual([])
+	})
+
+	it('is every so many of them, as `k` says', () => {
+		expect(run('(combinations [1 2 3 4] 3)').value).toEqual([[1, 2, 3], [1, 2, 4], [1, 3, 4], [2, 3, 4]])
+		expect(run('(combinations [1 2 3] k: 1)').value).toEqual([[1], [2], [3]])
+		expect(run('(combinations [1 2] 0)').value).toEqual([[]])
+		expect(run('(combinations [1 2] 3)').value).toEqual([])
+		expect(run('(combinations [])').value).toEqual([])
+	})
+
+	it('goes into a function an element at a time, each by its place', () => {
+		expect(run('(map (combinations [1 2 3]) #(+ %.0 %.1))').value).toEqual([3, 4, 5])
+		expect(run('(map (combinations [[0 0] [1 0] [1 1]]) #[%.1 %.0])').value).toEqual([[[1, 0], [0, 0]], [[1, 1], [0, 0]], [[1, 1], [1, 0]]])
+	})
+
+	it('stops at more than anyone can wait for', () => {
+		expect((run('(combinations (range 0 1000) 3)').value as unknown[]).length).toBe(100000)
+	})
+})
+
 describe('negate', () => {
 	it('is a number times −1', () => {
 		expect(evaluate(parse('(negate 3)'), buildPrelude()).value).toBe(-3)

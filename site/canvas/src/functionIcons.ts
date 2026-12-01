@@ -26,6 +26,7 @@ const FUNCTION_ICONS: Readonly<Record<string, string>> = {
 	'path.unite': 'mdi:vector-union',
 	'path.fuse': 'mdi:vector-polyline-plus',
 	'path.roundCorners': 'tabler:border-radius',
+	'path.balloon': 'tabler:balloon',
 	'path.mirror': 'mdi:reflect-horizontal',
 	'path.repeatAlong': 'ph:dots-three-circle',
 	'path.shadow': 'mdi:box-shadow',
