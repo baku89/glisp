@@ -1145,6 +1145,17 @@ defineExpose({
 		const middle: vec2 = [size.value[0] / 2, size.value[1] / 2]
 		view.value = mat2d.mul(mat2d.fromScaling([factor, factor], middle), view.value)
 	},
+	/** Zoom by this much, around a place on the screen, or around the middle of what can be seen if that is not over the canvas. */
+	zoomAt(factor: number, clientX: number, clientY: number): void {
+		stopGliding()
+		const box = $canvas.value?.getBoundingClientRect()
+		const [x, y] = [clientX - (box?.left ?? 0), clientY - (box?.top ?? 0)]
+		const over = box !== undefined && x >= 0 && y >= 0 && x <= box.width && y <= box.height
+		const around: vec2 = over ? [x, y] : [size.value[0] / 2, size.value[1] / 2]
+		view.value = mat2d.mul(mat2d.fromScaling([factor, factor], around), view.value)
+	},
+	/** Whether a pinch over this is the canvas's own to hear of, as one over what is drawn is. */
+	hearsPinchAt: (target: EventTarget | null): boolean => target === $canvas.value,
 	/** The same as it was, with this as how far in it is: at once, or going over to it with `glide`. */
 	zoomTo(zoom: number, glide = false): void {
 		stopGliding()

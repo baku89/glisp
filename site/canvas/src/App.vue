@@ -57,6 +57,7 @@ import { sourceOfProgram } from '@glisp/tweeq/programSource'
 import { inspectRows } from '@glisp/tweeq/multiRows'
 import FileTabs from './FileTabs.vue'
 import { isPipeAt, isPipeStepAt, nextStepOf, withPipeAround } from './pipes'
+import { type GestureEvent, pinchFactor, zoomsItself } from './pinch'
 import { useFileTabs } from './useFileTabs'
 import FloatPanel from './FloatPanel.vue'
 import { iconOfFunction, SHAPE_ICONS } from './functionIcons'
@@ -1092,6 +1093,8 @@ const $canvas = useTemplateRef<{
 	placeAt(clientX: number, clientY: number): Vec
 	glideTo(next: mat2d): void
 	zoomBy(factor: number): void
+	zoomAt(factor: number, clientX: number, clientY: number): void
+	hearsPinchAt(target: EventTarget | null): boolean
 	zoomTo(zoom: number, glide?: boolean): void
 	zoom(): number
 	view(): mat2d
@@ -1104,6 +1107,46 @@ const $canvas = useTemplateRef<{
 	size(): readonly [number, number]
 }>('$canvas')
 const zoom = computed(() => $canvas.value?.zoom() ?? 1)
+
+// A pinch is for how far in the canvas is seen, wherever it is made: over a panel, a card or a bar
+// as much as over the canvas. It is never for the page, which a browser would make larger with it.
+useEventListener(
+	window,
+	'wheel',
+	(event: WheelEvent) => {
+		// A pinch on a trackpad is a wheel with CTRL, as a wheel turned with CTRL held is.
+		if (!event.ctrlKey) return
+		event.preventDefault()
+		// Over the canvas itself, or over what is zoomed in itself, it is heard of there.
+		if ($canvas.value?.hearsPinchAt(event.target) || zoomsItself(event.target)) return
+		event.stopPropagation()
+		$canvas.value?.zoomAt(pinchFactor(event.deltaY), event.clientX, event.clientY)
+	},
+	{ capture: true, passive: false }
+)
+// Safari says a pinch as a gesture, and no wheel: how many times as large it has come to since it began.
+let pinchedBy = 1
+useEventListener(
+	window,
+	'gesturestart',
+	(event: Event) => {
+		event.preventDefault()
+		pinchedBy = 1
+	},
+	{ capture: true }
+)
+useEventListener(
+	window,
+	'gesturechange',
+	(event: Event) => {
+		event.preventDefault()
+		const { scale, clientX, clientY, target } = event as GestureEvent
+		const by = scale / pinchedBy
+		pinchedBy = scale
+		if (!zoomsItself(target)) $canvas.value?.zoomAt(by, clientX, clientY)
+	},
+	{ capture: true }
+)
 /** Once it has been said, the keys are for the canvas again. */
 const leaveZoomField = (): void => (window.document.activeElement as HTMLElement | null)?.blur()
 const asPercent = scaledBy(100)
