@@ -32,6 +32,7 @@ import {
 	distanceBetween,
 	isOmittable,
 	withoutUnit,
+	UNIT,
 	unwrapLazy,
 	VecAST,
 	withoutMeta,
@@ -831,24 +832,26 @@ export function fillersAt(root: Program, env: Env, path: string): readonly Fille
 	// What is wanted there, past that it may be left out, which is what a value is near to or far from.
 	const meant = expected === null ? null : isOmittable(expected) ? withoutUnit(expected) : expected
 	const far = new Map<string, number>()
-	const where = path.startsWith('binding:') ? pushLetFrame(root, env) : env
-	for (let frame: Env = where; frame !== null; frame = frame.parent) {
+	// All that can be seen from there, the nearest first: what a block it is in names, what a function
+	// it is in is given, what the program names, and then what a host gave.
+	for (let frame: Env = slot.env; frame !== null; frame = frame.parent) {
 		// What a host gave that is not a function is a type or a constant, of which only some will do.
-		for (const [name, { ast: bound, env: at }] of frame.bindings ?? []) {
-			if (seen.has(name) || (path === `binding:${name}`)) continue
+		for (const [name, { ast: bound, env: at, type: declared }] of frame.bindings ?? []) {
+			// What is named there is not what it is to refer to, whichever block names it.
+			if (seen.has(name) || bound === ast || bound === withoutMeta(ast)) continue
 			seen.add(name)
-			const { value } = evaluate(bound, at)
-			if (value === undefined || value === null || isGlispClosure(value) || isTypedHostFn(value) || isTypeValue(value)) continue
+			// What a function is given is not known where it is written: it is one of what it says it takes.
+			const given = isTypeValue(declared) ? declared : null
+			const value = given === null ? evaluate(bound, at).value : unwrapLazy(given).default
+			if (value === undefined || value === null || value === UNIT || isGlispClosure(value) || isTypedHostFn(value) || isTypeValue(value)) continue
 			if (expected === null ? !isLike(current, value) : !expected.fits(value)) continue
 			const next = inPlace(root, env, path, new SymAST(name))
 			if (next === null || errorsIn(next, env) > before) continue
-			// Coming back to itself is only found in working it out.
-			if (isProgram(next)) {
-				const { diagnostics } = evaluate(new SymAST(name), pushLetFrame(next, env))
-				if (diagnostics.some(({ level }) => level === 'error')) continue
-			}
+			// Coming back to itself is only found in working it out, where it is.
+			const there = reach(next, env, path)?.chain.at(-1)
+			if (there === undefined || evaluate(there.ast, there.env).diagnostics.some(({ level }) => level === 'error')) continue
 			values.push({ name, label: name, group: 'Values', value: true })
-			const type = meant === null ? null : infer(bound, at)
+			const type = meant === null ? null : (given ?? infer(bound, at))
 			if (type !== null && meant !== null) far.set(name, distanceBetween(type, meant))
 		}
 	}

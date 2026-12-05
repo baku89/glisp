@@ -683,6 +683,26 @@ describe('what goes where a value is selected', () => {
 	it('is nothing, for what is not there', () => {
 		expect(at('binding:nope')).toEqual([])
 	})
+
+	it('has all that can be seen from there to refer to, the nearest first: what a block it is in names, and what a function it is in is given', () => {
+		const nested = parse(`[
+			k = 3
+			c = {r = 5 q = [1 2] (path.circle [0 0] 10)}
+			f = (=> [w: number t: string]: path (path.circle [0 0] 10))
+			h = {k = (+ 1 2) k}
+		]`) as LetAST
+		const seen = (path: string) => fillersAt(nested, env, path).filter(({ value }) => value).map(({ name }) => name)
+		expect(seen('binding:c/body/arg1').slice(0, 2)).toEqual(['r', 'k'])
+		expect(seen('binding:c/body/arg0')).toEqual(['q'])
+		// What a function is given is one of what it says it takes, and nothing else.
+		expect(seen('binding:f/body/arg1').slice(0, 2)).toEqual(['w', 'k'])
+		expect(seen('binding:f/body/arg1')).not.toContain('t')
+		// What is named there is not what it refers to, nor what is named the same further out, which it hides.
+		expect(seen('binding:c/binding:r')).not.toContain('r')
+		expect(seen('binding:h/binding:k/arg0')).not.toContain('k')
+		const put = withFilled(nested, env, 'binding:c/body/arg1', fillersAt(nested, env, 'binding:c/body/arg1')[0]!, [0, 0])!
+		expect(print(put)).toContain('c = {r = 5 q = [1 2] (path.circle [0 0] r)}')
+	})
 })
 
 describe('what is a function of the program', () => {
