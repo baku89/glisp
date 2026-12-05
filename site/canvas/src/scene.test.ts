@@ -81,6 +81,7 @@ import {
 	sceneOf,
 	snappableIn,
 	snapPointsOf,
+	snapsInView,
 	referredOnto,
 	lineNear,
 	withPaint,
@@ -856,6 +857,61 @@ describe('snapping', () => {
 
 	it('has a place go before a line', () => {
 		expect(nearestSnap(points, [10.5, 8], 4)!.at).toEqual([10, 10])
+	})
+
+	describe('only what is in view', () => {
+		const labels = (seen: readonly [Vec, Vec], src = '{c = (path.circle [100 100] 10) r = (path.rect [0 0] [10 10])}') => {
+			const root = parse(src) as LetAST
+			return snapsInView(snapPointsOf(root, env, snappableIn(root, env)), seen)
+		}
+
+		it('has the places that are there, and none of what is out of it', () => {
+			const seen = labels([[-5, -5], [50, 50]])
+			expect(seen).toContainEqual(expect.objectContaining({ at: [0, 0] }))
+			expect(seen).toContainEqual(expect.objectContaining({ at: [10, 10] }))
+			expect(seen.some(({ at, to }) => to === undefined && at[0] > 50)).toBe(false)
+			// Whichever way round the corners are said.
+			expect(labels([[50, 50], [-5, -5]]).map(({ at }) => at)).toEqual(seen.map(({ at }) => at))
+		})
+
+		it('has a line that goes through it, though its ends are out of it', () => {
+			const seen = labels([[6, -2], [8, 2]])
+			expect(seen.filter(({ to }) => to !== undefined).map(({ label }) => label)).toEqual(['top'])
+			expect(seen.filter(({ to }) => to === undefined)).toEqual([])
+		})
+
+		it('has no side of a rect nor axis of a circle that only goes through it going on', () => {
+			// Level with the circle and under the rect, with neither of them there.
+			const seen = labels([[40, 95], [60, 105]])
+			expect(seen).toEqual([])
+			const all = labels([[-1000, -1000], [1000, 1000]])
+			expect(nearestSnap(all, [50, 100.5], 2)).toMatchObject({ label: 'horizontal' })
+			expect(nearestSnap(seen, [50, 100.5], 2)).toBeNull()
+		})
+
+		it('has no place where two lines cross, with either of them out of it', () => {
+			const src = '{r = (path.circle [0 0] 10) s = (path.circle [200 200] 10)}'
+			const at = (seen: readonly [Vec, Vec]) => labels(seen, src).filter(({ label }) => label === 'intersection').map(({ at }) => at)
+			// As high as the one and as far along as the other, where their axes meet, with neither there.
+			expect(at([[-1000, -1000], [1000, 1000]])).toContainEqual([200, 0])
+			expect(at([[150, -50], [250, 50]])).toEqual([])
+			// With both there, it is.
+			expect(at([[-50, -50], [250, 250]])).toContainEqual([200, 0])
+		})
+
+		it('has a line primitive and the axes wherever they go through, as all of them is drawn', () => {
+			const src = '{l = (line.fromPoints [0 0] [10 10]) a = (axes @[0 0])}'
+			const far = labels([[500, 490], [520, 530]], src)
+			expect(far.map(({ label }) => label)).toEqual(['line'])
+			expect(labels([[500, -10], [520, 10]], src).map(({ label }) => label)).toEqual(['x axis'])
+			expect(labels([[500, 100], [520, 110]], src)).toEqual([])
+		})
+
+		it('is lined up with nothing that is out of it', () => {
+			const all = labels([[-1000, -1000], [1000, 1000]])
+			expect(alignmentsNear(all, [50, 100.5], 2).map(({ label }) => label)).toEqual(['horizontal'])
+			expect(alignmentsNear(labels([[-5, -5], [60, 120]]), [50, 100.5], 2)).toEqual([])
+		})
 	})
 
 	it('has nothing that is only there to turn or count by', () => {

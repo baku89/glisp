@@ -513,6 +513,10 @@ export interface SnapPoint {
 	readonly crossed?: readonly (readonly [Vec, Vec])[]
 	/** It is only being lined up with the place it goes from, anywhere along it, across or down. */
 	readonly linesUp?: true
+	/** All of the line is drawn, as a line primitive and an axis are, and not only from `at` to `to`. */
+	readonly drawnWhole?: true
+	/** The two lines it is where they cross, for it to be in view only where both of them are. */
+	readonly between?: readonly [SnapPoint, SnapPoint]
 }
 
 /** How far apart two places on what is drawn can be, and be taken for the same place. */
@@ -580,6 +584,7 @@ function snapPointsOfGrip(root: AST, env: Env, shapes: readonly Shape[], row: st
 		if (grip === null || grip.transform.join() !== IDENTITY.join()) return []
 		const inside = grip.within === undefined ? row : `${row}/${grip.within}`
 		const isLine = shapes.some(shape => shape.row === row && shape.draw === 'line')
+		const isAxes = shapes.some(shape => shape.row === row && shape.draw === 'axes')
 		// A path that is one straight piece, from its start to its end, and nothing else.
 		const segment = shapes.flatMap(shape => {
 			if (shape.row !== row || shape.draw !== 'path') return []
@@ -640,6 +645,7 @@ function snapPointsOfGrip(root: AST, env: Env, shapes: readonly Shape[], row: st
 					...(start === null || end === null ? {} : { ends: { from: start, to: end } }),
 					...(endless && start !== null && end === null && (from[0] === to[0]) !== (from[1] === to[1]) ? { through: start } : {}),
 					...(isLine && endless ? { lineRow: inside } : {}),
+					...((isLine || isAxes) && endless ? { drawnWhole: true as const } : {}),
 					...(!isLine && isSegmentOf(from, to) ? { pathRow: inside, goesOn: true as const } : {}),
 				}
 			}),
@@ -666,10 +672,43 @@ function crossingsOf(byRow: readonly { row: string; points: readonly SnapPoint[]
 			const code = crossingCodeOf(a.point, b.point)
 			if (beyond && code === null) continue
 			const crossed = [[a.point.at, a.point.to!], [b.point.at, b.point.to!]] as const
-			crossings.push({ at, label: 'intersection', target: null, ...(beyond ? { beyond, crossed } : {}), ...(code === null ? {} : { code }) })
+			const between = [a.point, b.point] as const
+			crossings.push({ at, label: 'intersection', target: null, between, ...(beyond ? { beyond, crossed } : {}), ...(code === null ? {} : { code }) })
 		}
 	}
 	return crossings
+}
+
+/** Whether the line from `from` to `to` goes through the box from `min` to `max`: between its ends, or anywhere along it if `whole`. */
+function goesThrough(from: Vec, to: Vec, min: Vec, max: Vec, whole: boolean): boolean {
+	let [first, last] = whole ? [-Infinity, Infinity] : [0, 1]
+	for (const axis of [0, 1] as const) {
+		const by = to[axis] - from[axis]
+		if (by === 0) {
+			if (from[axis] < min[axis] || from[axis] > max[axis]) return false
+			continue
+		}
+		const [a, b] = [(min[axis] - from[axis]) / by, (max[axis] - from[axis]) / by]
+		first = Math.max(first, Math.min(a, b))
+		last = Math.min(last, Math.max(a, b))
+	}
+	return first <= last
+}
+
+/**
+ * Of `points`, what is in view, which is between the two corners of `seen`: a place that is there,
+ * a line that goes through there between its ends, or anywhere along it where all of it is drawn,
+ * and where two lines cross there, both of them being in view. What is out of view is not snapped
+ * to, nor lined up with, as there is no seeing what it is that something has gone to.
+ */
+export function snapsInView(points: readonly SnapPoint[], seen: readonly [Vec, Vec]): SnapPoint[] {
+	const min: Vec = [Math.min(seen[0][0], seen[1][0]), Math.min(seen[0][1], seen[1][1])]
+	const max: Vec = [Math.max(seen[0][0], seen[1][0]), Math.max(seen[0][1], seen[1][1])]
+	const inView = (point: SnapPoint): boolean =>
+		point.to === undefined
+			? goesThrough(point.at, point.at, min, max, false) && (point.between === undefined || point.between.every(inView))
+			: goesThrough(point.at, point.to, min, max, point.drawnWhole === true)
+	return points.filter(inView)
 }
 
 /** Whether two snaps are the same line, from the same place to the same place. */
