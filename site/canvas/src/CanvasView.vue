@@ -787,6 +787,8 @@ const DASH = [3, 2]
 /** How faintly an edge that has been gone over is shown going on, and how far each arm of the cross at a place goes. */
 const ACQUIRED_LINE_ALPHA = 0.35
 const ACQUIRED_CROSS = 5
+/** How heavy a guide is that says something will be referred to, drawn through rather than dashed. */
+const LINKED_WIDTH = 1.5
 const RANGE_OPACITY = 0.1
 const BOX_ALPHA = 0.6
 
@@ -1471,13 +1473,14 @@ function drawHandle(
 const SNAP_LABEL_FONT = `11px ${getComputedStyle(window.document.documentElement).getPropertyValue('--tq-font-numeric') || 'sans-serif'}`
 
 /** The line through two places, on and on past them, broken to say it is not there. */
-function drawExtended(context: CanvasRenderingContext2D, [ax, ay]: Vec, [bx, by]: Vec): void {
+function drawExtended(context: CanvasRenderingContext2D, [ax, ay]: Vec, [bx, by]: Vec, linked = false): void {
 	const length = Math.hypot(bx - ax, by - ay)
 	if (length === 0) return
 	const reach = (size.value[0] + size.value[1]) / length
 	context.save()
-	context.lineWidth = 1
-	context.setLineDash(DASH)
+	// What is only gone to is dashed, and what will be referred to is drawn through, and a little heavier.
+	context.lineWidth = linked ? LINKED_WIDTH : 1
+	context.setLineDash(linked ? [] : DASH)
 	context.beginPath()
 	context.moveTo(ax - (bx - ax) * reach, ay - (by - ay) * reach)
 	context.lineTo(bx + (bx - ax) * reach, by + (by - ay) * reach)
@@ -1544,16 +1547,18 @@ function drawField(context: CanvasRenderingContext2D, field: (place: Vec) => Vec
 function drawSnap(
 	context: CanvasRenderingContext2D,
 	{ at, label, line, beyond, endless, target, code, crossed }: SnapPoint,
-	accent: string
+	accent: string,
+	/** It will be referred to, and is not only where something goes: said by lines drawn through. */
+	linked = false
 ): void {
 	const [x, y] = toScreen(at, view.value)
 	context.save()
 	context.strokeStyle = accent
 	// Where lines would cross if they went on: they are shown going on, to there.
-	for (const [from, to] of crossed ?? []) drawExtended(context, toScreen(from, view.value), toScreen(to, view.value))
+	for (const [from, to] of crossed ?? []) drawExtended(context, toScreen(from, view.value), toScreen(to, view.value), linked)
 	if (line && endless) {
 		// All of it goes on, so none of it is drawn as the part that is there.
-		drawExtended(context, toScreen(line[0], view.value), toScreen(line[1], view.value))
+		drawExtended(context, toScreen(line[0], view.value), toScreen(line[1], view.value), linked)
 	} else if (line) {
 		const [[ax, ay], [bx, by]] = [toScreen(line[0], view.value), toScreen(line[1], view.value)]
 		context.lineWidth = 2
@@ -1561,7 +1566,7 @@ function drawSnap(
 		context.moveTo(ax, ay)
 		context.lineTo(bx, by)
 		context.stroke()
-		if (beyond) drawExtended(context, [ax, ay], [bx, by])
+		if (beyond) drawExtended(context, [ax, ay], [bx, by], linked)
 	} else {
 		context.lineWidth = 2
 		context.beginPath()
@@ -2103,7 +2108,8 @@ function draw(): void {
 	}
 
 	if (snapMark.value !== null) {
-		drawSnap(context, snapMark.value, snapMark.value === linking.value ? expression : accent)
+		const linked = snapMark.value === linking.value
+		drawSnap(context, snapMark.value, linked ? expression : accent, linked)
 	}
 
 	if (props.addingAt != null) {
