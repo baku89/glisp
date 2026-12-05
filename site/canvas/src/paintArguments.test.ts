@@ -3,7 +3,7 @@ import { parse } from './program.testing'
 import { describe, expect, it } from 'vitest'
 
 import { withGraphics } from './graphics'
-import { paintArgument, paintExtracted, paintMarked, paintReferringTo, paintSaid, paintSource, paintWholeExtracted, paintWritten, withPaintCopied, withPaintReferred, withPaintsSwapped, withPaintThrough } from './paintArguments'
+import { paintArgument, paintExtracted, paintMarked, paintPlace, paintReferringTo, paintSaid, paintSource, paintWholeExtracted, paintWritten, withPaintCopied, withPaintReferred, withPaintsSwapped, withPaintThrough } from './paintArguments'
 import { paintAt } from './scene'
 
 const env: Env = withGraphics(buildPrelude())
@@ -70,6 +70,35 @@ describe('paintWritten', () => {
 		const root = parse(`{a = (style ${shape} {fill: "#ff0000"})}`)
 		expect(print(paintWritten(root, env, 'binding:a', 'fill', parse('"#0000ff"'))!)).toContain('fill: "#0000ff"')
 		expect(print(paintWritten(root, env, 'binding:a', 'width', parse('(+ 1 2)'))!)).toContain('width: (+ 1 2)')
+	})
+})
+
+describe('paintPlace', () => {
+	const root = parse(`[brand = ^color "#a17ec0" k = 3 a = (style ${shape} {stroke: "#000000"})]`)
+
+	it('is where it is said, in the program as it is', () => {
+		const place = paintPlace(root, env, 'binding:a', 'stroke')!
+		expect(place.said).toBe(true)
+		expect(place.program).toBe(root)
+		expect(place.at).toBe(paintArgument(root, env, 'binding:a', 'stroke'))
+	})
+
+	it('is said first, as what it is, where it is not, for there to be somewhere to put something', () => {
+		const place = paintPlace(root, env, 'binding:a', 'fill')!
+		expect(place.said).toBe(false)
+		expect(print(place.program)).toContain('fill: "none"')
+		expect(paintAt(place.program, env, 'binding:a')).toEqual(paintAt(root, env, 'binding:a'))
+	})
+
+	it('is where what can be seen from there can go, as a color that is named can be a line or a fill', async () => {
+		const { fillersAt, withFilled } = await import('./quickAdd')
+		for (const key of ['stroke', 'fill'] as const) {
+			const { program, at } = paintPlace(root, env, 'binding:a', key)!
+			const fillers = fillersAt(program as never, env, at)
+			expect(fillers[0]).toMatchObject({ name: 'brand', group: 'Values', value: true })
+			expect(fillers.map(({ name }) => name)).not.toContain('k')
+			expect(print(withFilled(program as never, env, at, fillers[0]!, [0, 0])!)).toContain(`${key}: brand`)
+		}
 	})
 })
 

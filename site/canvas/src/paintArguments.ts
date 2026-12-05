@@ -162,6 +162,18 @@ export function paintMarked(root: AST, env: Env, row: string, key: keyof Paint, 
 	return chain && action && 'apply' in action ? withParent(chain, action.apply()) : null
 }
 
+/**
+ * Where `row` says `key`, for something else to go there: in `root` where it says it, and otherwise
+ * in `root` with it said first, as what it is, so that there is somewhere for that to go.
+ */
+export function paintPlace(root: AST, env: Env, row: string, key: keyof Paint): { program: AST; at: string; said: boolean } | null {
+	const at = paintArgument(root, env, row, key)
+	if (at !== null) return { program: root, at, said: true }
+	const program = paintWritten(root, env, row, key, toAst((paintAt(root, env, row) ?? NO_PAINT)[key], null))
+	const there = program === null ? null : paintArgument(program, env, row, key)
+	return program === null || there === null ? null : { program, at: there, said: false }
+}
+
 /** `root`, with what `row` says of `key` referring to the row at `target`, said or not. */
 export function paintReferringTo(
 	root: AST,

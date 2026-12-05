@@ -64,7 +64,7 @@ import { withAliases } from './actionAliases'
 import QuickAdd, { type QuickAddItem } from './QuickAdd.vue'
 import { addablesIn, areGuides, changesGuides, concerning, fillersAt, nodeOf, nodesGiving, nodesIn, nodesOnWire, nodesTaking, withAdded, withFilled, withNumberTyped } from './quickAdd'
 import { flippedRelation, relationOf } from './relations'
-import { ARTBOARD_ICON, AXES_ICON, type ArtboardValue, easeWritten, fieldOf, isArtboard, iconOfPath, inkOn, isStyled, lineType, pointCloudType, type Path, PathValue, RAY_ICON, rayType, rectType, SHOWN_WHOLE, STRAIGHT_LINE_ICON, withGraphics, isRect, type RectValue, type Vec } from './graphics'
+import { ARTBOARD_ICON, AXES_ICON, type ArtboardValue, easeWritten, fieldOf, isArtboard, iconOfPath, inkOn, isStyled, lineType, pointCloudType, type Paint, type Path, PathValue, RAY_ICON, rayType, rectType, SHOWN_WHOLE, STRAIGHT_LINE_ICON, withGraphics, isRect, type RectValue, type Vec } from './graphics'
 import NodeGraph, { type WireEnd } from './NodeGraph.vue'
 import {
 	blockAt,
@@ -102,7 +102,7 @@ import PaintControls from './PaintControls.vue'
 import ToolPanel from './ToolPanel.vue'
 import { alone, type Place } from './panelLayout'
 import { PANEL_DOCK, usePanelLayout } from './usePanelLayout'
-import { withPaintCopied, withPaintReferred, withPaintsSwapped } from './paintArguments'
+import { paintPlace, withPaintCopied, withPaintReferred, withPaintsSwapped } from './paintArguments'
 import { switchPaintFront } from './paintFront'
 import { loadedSource, PAINT_ROW, paintOfAttributes, shapeAttributesOf, sourceOfAttributes, textStyleOf, withAttribute, withPaintAdded, withPaintTaken } from './toolAttributes'
 import { checkWork, onWorkDone } from './heavy'
@@ -2031,7 +2031,9 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 		!drawingType.fits(only.value) &&
 		!drawsAt(document.root.value, document.env.value, only.row)
 	// Several places chosen on the canvas are what is added takes, not something to fill.
-	quickFillAt.value = chosenParts.value.length > 1 ? null : (inspectorRow.value ?? (isValue ? only.row : null))
+	// A part of how something is painted is one place only where one thing is painted.
+	const picked = inspectorRow.value !== null && paintKeyOf(inspectorRow.value) !== null && paintable.value.length !== 1 ? null : inspectorRow.value
+	quickFillAt.value = chosenParts.value.length > 1 ? null : (picked ?? (isValue ? only.row : null))
 	// A shape goes where it is pointed at on the canvas, or else in the middle of what is seen: what
 	// fills a place is not pointed at anywhere, and a panel the pointer is over would only hide it.
 	const pointed = quickFillAt.value === null && pointerAt !== null && ($canvas.value?.isAt(at[0], at[1]) ?? false)
@@ -2040,10 +2042,29 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 	quickAddAt.value = at
 })
 
-/** A number typed where one is wanted, as it is written, in place of what is there. */
-function quickAddTyped(query: string): QuickAddItem | null {
+/** The part of how something is painted that a row of the style in the inspector is of, if it is one. */
+const PAINT_ROW_PATH = 'paint:'
+const paintKeyOf = (path: string): keyof Paint | null => (path.startsWith(PAINT_ROW_PATH) ? (path.slice(PAINT_ROW_PATH.length) as keyof Paint) : null)
+
+/**
+ * Where what is searched for goes, in the program it goes into. A part of how something is painted
+ * goes where its style says it: which is said first, as what it is, where it is not, in a program
+ * that is only the document's once something is chosen.
+ */
+const fillPlace = computed<{ program: Program; at: string; said: boolean } | null>(() => {
 	const [filling, program] = [quickFillAt.value, programOf(document.root.value)]
 	if (filling === null || program === null) return null
+	const key = paintKeyOf(filling)
+	if (key === null) return { program, at: filling, said: true }
+	const [row, other] = paintable.value
+	const place = row === undefined || other !== undefined ? null : paintPlace(program, document.env.value, row, key)
+	return place !== null && isProgram(place.program) ? { program: place.program, at: place.at, said: place.said } : null
+})
+
+/** A number typed where one is wanted, as it is written, in place of what is there. */
+function quickAddTyped(query: string): QuickAddItem | null {
+	if (fillPlace.value === null) return null
+	const { program, at: filling } = fillPlace.value
 	const next = withNumberTyped(program, document.env.value, filling, query)
 	if (!isProgram(next)) return null
 	const written = query.trim()
@@ -2053,24 +2074,27 @@ function quickAddTyped(query: string): QuickAddItem | null {
 /** What takes what is selected, and then all there is to add, as what can be searched for. */
 const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 	if (quickAddAt.value === null) return []
-	const filling = quickFillAt.value
-	const program = programOf(document.root.value)
-	if (filling !== null) {
-		const isBlock = blockAt(document.root.value, document.env.value, filling) !== null
-		const isStep = isPipeStepAt(document.root.value, document.env.value, filling)
-		const block: QuickAddItem[] = fillingBlank.value || isStep
+	const program = fillPlace.value?.program ?? programOf(document.root.value)
+	if (quickFillAt.value !== null) {
+		if (fillPlace.value === null || program === null) return []
+		const { at: filling, said } = fillPlace.value
+		// What is not said yet has nothing written there to go around: it is only chosen.
+		const blank = fillingBlank.value || !said
+		const isBlock = blockAt(program, document.env.value, filling) !== null
+		const isStep = isPipeStepAt(program, document.env.value, filling)
+		const block: QuickAddItem[] = blank || isStep
 			? []
 			: [
 					...(isBlock ? [] : [{ id: 'fill_block', name: 'block', label: 'Block', aliases: BLOCK_ALIASES, group: 'Wrap', icon: 'mdi:code-braces', action: 'wrap' as const, perform: () => putInBlock(filling) }]),
 					// A pipe goes around anything, as a block does: what was there is what its steps start from.
-					...(isPipeAt(document.root.value, document.env.value, filling)
+					...(isPipeAt(program, document.env.value, filling)
 						? []
 						: [{ id: 'fill_pipe', name: 'pipe', label: 'Pipe', aliases: ['|>', 'steps', 'chain'], group: 'Wrap', icon: PIPE_ICON, action: 'wrap' as const, perform: () => putInPipe(filling) }]),
 				]
 		// With a pipe there, what is asked for is first of all one more step of it.
-		const nextStep = fillingBlank.value || program === null ? null : nextStepOf(program, document.env.value, filling)
+		const nextStep = blank ? null : nextStepOf(program, document.env.value, filling)
 		const steps: QuickAddItem[] =
-			nextStep === null || program === null
+			nextStep === null
 				? []
 				: fillersAt(program, document.env.value, nextStep).map(filler => ({
 						id: `step_${filler.name}`,
@@ -2085,10 +2109,8 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 						},
 					}))
 		if (steps.length > 0) return [...steps, ...block]
-		return program === null
-			? []
-			: [...block, ...fillersAt(program, document.env.value, filling)
-					.filter(filler => !fillingBlank.value || filler.group !== 'Wrap')
+		return [...block, ...fillersAt(program, document.env.value, filling)
+					.filter(filler => !blank || filler.group !== 'Wrap')
 					.map(filler => ({
 					id: `fill_${filler.value ? 'value_' : ''}${filler.name}`,
 					name: filler.name,
@@ -3302,7 +3324,7 @@ function selectInTree(row: string | null): void {
 					:items="quickAddItems"
 					:at="quickAddAt"
 					:typed="quickAddTyped"
-					:placeholder="quickFillAt === null ? 'Add…' : fillingBlank ? 'Fill…' : 'Replace or wrap…'"
+					:placeholder="quickFillAt === null ? 'Add…' : fillingBlank || fillPlace?.said === false ? 'Fill…' : 'Replace or wrap…'"
 					@close="quickAddAt = null"
 				/>
 				<Popover
