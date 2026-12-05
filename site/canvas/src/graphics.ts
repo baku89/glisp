@@ -5784,12 +5784,13 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 				guides: [],
 				snaps: {
 					points: [{ at: middle, name: 'center', code: rectPlace(2, 2) }],
-					// Its sides go on past its corners, as what is set along a rect is set along its line.
+					// Its sides are from corner to corner, and go on past them once they have been gone over, as an
+					// edge of anything does: every side of every rect going on is too much to snap to at once.
 					lines: [
-						{ from: s, to: [e[0], s[1]], name: 'top', endless: true },
-						{ from: [e[0], s[1]], to: e, name: 'right', endless: true },
-						{ from: e, to: [s[0], e[1]], name: 'bottom', endless: true },
-						{ from: [s[0], e[1]], to: s, name: 'left', endless: true },
+						{ from: s, to: [e[0], s[1]], name: 'top' },
+						{ from: [e[0], s[1]], to: e, name: 'right' },
+						{ from: e, to: [s[0], e[1]], name: 'bottom' },
+						{ from: [s[0], e[1]], to: s, name: 'left' },
 					],
 				},
 				move: moved,
@@ -5845,12 +5846,13 @@ const makers: Map<unknown, Maker> = new Map<unknown, Maker>([
 						{ at: [e[0], s[1]], name: 'top right', code: squarePlace(1, 0) },
 						{ at: [s[0], e[1]], name: 'bottom left', code: squarePlace(0, 1) },
 					],
-					// Its sides go on past its corners, as what is set along a rect is set along its line.
+					// Its sides are from corner to corner, and go on past them once they have been gone over, as an
+					// edge of anything does: every side of every rect going on is too much to snap to at once.
 					lines: [
-						{ from: s, to: [e[0], s[1]], name: 'top', endless: true },
-						{ from: [e[0], s[1]], to: e, name: 'right', endless: true },
-						{ from: e, to: [s[0], e[1]], name: 'bottom', endless: true },
-						{ from: [s[0], e[1]], to: s, name: 'left', endless: true },
+						{ from: s, to: [e[0], s[1]], name: 'top' },
+						{ from: [e[0], s[1]], to: e, name: 'right' },
+						{ from: e, to: [s[0], e[1]], name: 'bottom' },
+						{ from: [s[0], e[1]], to: s, name: 'left' },
 					],
 				},
 				move: moved,

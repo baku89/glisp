@@ -517,7 +517,15 @@ export interface SnapPoint {
 	readonly drawnWhole?: true
 	/** The two lines it is where they cross, for it to be in view only where both of them are. */
 	readonly between?: readonly [SnapPoint, SnapPoint]
+	/**
+	 * It is what a shape is about, rather than a place on its edge: its center, an origin, or a point
+	 * that is a row of its own. It is lined up with, across and down, without being gone over first.
+	 */
+	readonly main?: true
 }
+
+/** What a place that a shape is about is called, whatever the shape: what is lined up with at once. */
+const MAIN_PLACES: ReadonlySet<string> = new Set(['center', 'origin'])
 
 /** How far apart two places on what is drawn can be, and be taken for the same place. */
 const SAME_END = 1e-6
@@ -585,6 +593,9 @@ function snapPointsOfGrip(root: AST, env: Env, shapes: readonly Shape[], row: st
 		const inside = grip.within === undefined ? row : `${row}/${grip.within}`
 		const isLine = shapes.some(shape => shape.row === row && shape.draw === 'line')
 		const isAxes = shapes.some(shape => shape.row === row && shape.draw === 'axes')
+		// A point that is a row of its own is put there to go by, as the center of a shape is.
+		const isPoint = shapes.some(shape => shape.row === row && shape.draw === 'point')
+		const main = (label: string) => (isPoint || MAIN_PLACES.has(label) ? { main: true as const } : {})
 		// A path that is one straight piece, from its start to its end, and nothing else.
 		const segment = shapes.flatMap(shape => {
 			if (shape.row !== row || shape.draw !== 'path') return []
@@ -611,6 +622,7 @@ function snapPointsOfGrip(root: AST, env: Env, shapes: readonly Shape[], row: st
 									: place === undefined
 										? null
 										: writtenPlace(root, env, inside, place),
+							...main(name ?? ''),
 						},
 					]
 		)
@@ -621,6 +633,7 @@ function snapPointsOfGrip(root: AST, env: Env, shapes: readonly Shape[], row: st
 				...(code === undefined ? {} : { code: placeOf(code, inside) }),
 				label: name,
 				target: null,
+				...main(name),
 			})),
 		]
 		// The ends of a line are places on it already, if they are anything that can be referred to.
@@ -725,11 +738,55 @@ export const lineSnappedTo = (points: readonly SnapPoint[], snap: SnapPoint): Sn
 	return points.find(point => point.to !== undefined && sameLine(point, { at: line[0], to: line[1], label: '', target: null })) ?? null
 }
 
+/** Whether two snaps are the same place, and neither of them a line. */
+const samePlace = (a: SnapPoint, b: SnapPoint): boolean =>
+	a.to === undefined && b.to === undefined && Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]) <= SAME_END
+
+/** No more than this many are gone by at once, of what has been gone over: the oldest is let go of. */
+const MOST_ACQUIRED = 4
+
+/**
+ * What is less to go by than a place or a line is where it is: a line going on past its ends, and
+ * being lined up with a place on an edge, across or down. Of `points`, what `snap`, snapped to among
+ * them, says is to be gone by in those ways from then on: the line it is along, if that does not
+ * go on anyway, or the place it is, if that is not lined up with anyway. Null if it is neither.
+ */
+export function acquirable(points: readonly SnapPoint[], snap: SnapPoint | null): SnapPoint | null {
+	if (snap === null) return null
+	const line = lineSnappedTo(points, snap)
+	if (line !== null) return line.endless !== true && line.goesOn !== true && snap.beyond !== true ? line : null
+	if (snap.to !== undefined || snap.line !== undefined || snap.beyond === true || snap.main === true || placeOfSnap(snap) === null) return null
+	return points.find(point => samePlace(point, snap)) ?? null
+}
+
+/**
+ * What `at` is over, of `points`, within `tolerance`, to be gone by from then on: a place on an
+ * edge, and the edge it is over between its ends, which a place in the middle of one is on as much
+ * as anywhere else along it is. A corner is where two edges end, and is over neither of them.
+ */
+export function acquirableAt(points: readonly SnapPoint[], at: Vec, tolerance: number): SnapPoint[] {
+	const place = acquirable(points, nearestSnap(points.filter(point => point.to === undefined), at, tolerance))
+	const line = acquirable(points, nearestSnap(points.filter(point => point.to !== undefined), at, tolerance))
+	const near = (a: Vec, b: Vec): boolean => Math.hypot(a[0] - b[0], a[1] - b[1]) <= SAME_END
+	const ends = line !== null && place !== null && (near(place.at, line.at) || near(place.at, line.to!))
+	return [...(place === null ? [] : [place]), ...(line === null || ends ? [] : [line])]
+}
+
+/** `acquired` with `one` the latest of it, once, and no more of it than there is room for. */
+export function withOneAcquired(acquired: readonly SnapPoint[], one: SnapPoint | null): readonly SnapPoint[] {
+	if (one === null) return acquired
+	const same = (other: SnapPoint): boolean => (one.to === undefined ? samePlace(one, other) : sameLine(one, other))
+	// What is the latest already is as it was, for nothing to be told of it again.
+	const last = acquired.at(-1)
+	if (last !== undefined && same(last)) return acquired
+	return [...acquired.filter(other => !same(other)), one].slice(-MOST_ACQUIRED)
+}
+
 /**
  * `points`, with the lines among them that are `acquired` going on past their ends, as a line
  * primitive does, and with where they would cross the others, going on, as places: what has been
- * snapped to while dragging is more to go by from then on, and only that, for there not to be too
- * much to snap to at once.
+ * gone over is more to go by from then on, and only that, for there not to be too much to snap to
+ * at once.
  */
 export function withAcquired(points: readonly SnapPoint[], acquired: readonly SnapPoint[]): SnapPoint[] {
 	if (acquired.length === 0) return points as SnapPoint[]
@@ -891,10 +948,19 @@ export function axesCrossing(
 /**
  * What `at` lines up with, among the places in `points` that can be referred to: down from the one
  * nearest it across, across from the one nearest it down, within `tolerance`, and where those two
- * meet. Only the nearest each way, for there not to be a line through every place there is.
+ * meet. Only the nearest each way, for there not to be a line through every place there is, and
+ * only with what a shape is about, as its center is: a place on its edge is lined up with once it
+ * is one of `acquired`, having been gone over, or with `every`, which is all of them.
  */
-export function alignmentsNear(points: readonly SnapPoint[], at: Vec, tolerance: number): SnapPoint[] {
-	const places = points.filter(point => point.to === undefined && point.beyond !== true && placeOfSnap(point) !== null)
+export function alignmentsNear(
+	points: readonly SnapPoint[],
+	at: Vec,
+	tolerance: number,
+	acquired: readonly SnapPoint[] = [],
+	every = false
+): SnapPoint[] {
+	const goneBy = (point: SnapPoint): boolean => every || point.main === true || acquired.some(other => samePlace(other, point))
+	const places = points.filter(point => point.to === undefined && point.beyond !== true && placeOfSnap(point) !== null && goneBy(point))
 	const nearest = (axis: 0 | 1): SnapPoint | null => {
 		let best: SnapPoint | null = null
 		let away = tolerance
@@ -1008,7 +1074,8 @@ export function alongSnapped(snap: SnapPoint, at: Vec, tolerance: number): SnapP
 	const { at: on, beyond: past, t } = along(from, to, at)
 	const { label, line, ends, endless } = snap
 	const beyond = past && endless !== true
-	const extra = { ...(beyond ? { beyond } : {}), ...(endless === undefined ? {} : { endless }) }
+	// It goes on being a line that goes on, for what can only go one way to get to it past its ends.
+	const extra = { ...(beyond ? { beyond } : {}), ...(endless === undefined ? {} : { endless }), ...(snap.goesOn === true ? { goesOn: true as const } : {}) }
 	if (ends === undefined) {
 		// A line of its own, with nothing to say where along it, is what is on it projected onto it.
 		const projected =

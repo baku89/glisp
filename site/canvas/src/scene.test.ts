@@ -59,6 +59,8 @@ import {
 	nearestSnap,
 	lineSnappedTo,
 	withAcquired,
+	withOneAcquired,
+	acquirableAt,
 	alongSnapped,
 	movedOnto,
 	pulledOnto,
@@ -839,7 +841,9 @@ describe('snapping', () => {
 			const has = (point: object) => expect(points).toContainEqual(expect.objectContaining(point))
 			has({ at: [100, 100], to: [110, 100], endless: true, label: 'horizontal' })
 			has({ at: [100, 100], to: [100, 110], endless: true, label: 'vertical' })
-			has({ at: [0, 0], to: [10, 0], endless: true, label: 'top' })
+			// A side of a rect is an edge as any other is, from corner to corner, until it has been gone over.
+			has({ at: [0, 0], to: [10, 0], label: 'top' })
+			expect(points.filter(p => p.endless).map(p => p.label)).toEqual(['horizontal', 'vertical'])
 			const turned = parse('{e = (path.ellipse [0 0] [10 5] 90)}')
 			const axes = snapPointsOf(turned, env, sceneOf(turned, env)).filter(p => p.endless)
 			expect(axes.map(p => p.label)).toEqual(['x axis', 'y axis'])
@@ -950,18 +954,34 @@ describe('snapping', () => {
 			expect(crossingIn('{a = (line.fromPoints [0 0] [10 0]) b = (line.fromPoints [0 5] [10 5]) c = (path.line [200 200] [300 300])}').crossings).toEqual([])
 		})
 
-		it('is where the sides of two rects, going on, meet, on a side or past both', () => {
-			const { root, crossings } = crossingIn('{r = (path.rect [0 0] [10 10]) s = (path.rect [3 20] [10 10]) c = (path.line [200 200] [300 300])}')
-			expect(crossings.map(({ at }) => at)).toEqual([[13, 0], [3, 0], [10, 20], [10, 30], [13, 10], [3, 10], [0, 20], [0, 30]])
-			expect(put(root, crossings[0]!)).toMatch(/^\(path\.line \(line\.intersection \(line\.fromPoints /)
-			// Two rects apart, each side of the one meeting two of the other.
-			expect(crossingIn('{r = (path.rect [0 0] [10 10]) s = (path.rect [20 20] [10 10]) c = (path.line [200 200] [300 300])}').crossings).toHaveLength(8)
+		/** The side of a rect called `label` that starts at `from`, among `points`. */
+		const sideOf = (points: readonly SnapPoint[], label: string, from: Vec) =>
+			points.find(p => p.to !== undefined && p.label === label && p.at[0] === from[0] && p.at[1] === from[1])!
+		const crossed = (points: readonly SnapPoint[]) => points.filter(({ label }) => label === 'intersection')
+
+		it('is where the sides of two rects would meet, going on, only once both have been gone over', () => {
+			const root = parse('{r = (path.rect [0 0] [10 10]) s = (path.rect [3 20] [10 10]) c = (path.line [200 200] [300 300])}') as LetAST
+			const points = snapPointsOf(root, env, sceneOf(root, env), new Set(['binding:c']))
+			// Apart, with no side of either going on, they meet nowhere: every side of every rect going on is too much.
+			expect(crossed(points)).toEqual([])
+			const [top, left] = [sideOf(points, 'top', [0, 0]), sideOf(points, 'left', [3, 30])]
+			// One going on does not get to the other, which stays between its corners.
+			expect(crossed(withAcquired(points, [top]))).toEqual([])
+			const both = crossed(withAcquired(points, [top, left]))
+			// Where each, going on, gets to the other: past both, and on the bottom of the one, which is there.
+			expect(both.map(({ at }) => at)).toEqual([[3, 0], [3, 10]])
+			expect(both[0]!.beyond).toBe(true)
+			expect(put(root, both[0]!)).toMatch(/^\(path\.line \(line\.intersection \(line\.fromPoints /)
 		})
 
-		it('is where the axis of a circle meets the side of a rect, going on', () => {
-			const { crossings } = crossingIn('{o = (path.circle [100 100] 10) r = (path.rect [0 0] [10 10]) c = (path.line [200 200] [300 300])}')
-			expect(crossings.map(({ at }) => at)).toContainEqual([100, 0])
-			expect(crossings.map(({ at }) => at)).toContainEqual([0, 100])
+		it('is where the axis of a circle meets the side of a rect, going on, once that side has been gone over', () => {
+			const root = parse('{o = (path.circle [100 100] 10) r = (path.rect [0 0] [10 10]) c = (path.line [200 200] [300 300])}') as LetAST
+			const points = snapPointsOf(root, env, sceneOf(root, env), new Set(['binding:c']))
+			expect(crossed(points)).toEqual([])
+			// The axes of a circle go on anyway, through its center: only the side has to.
+			const gone = crossed(withAcquired(points, [sideOf(points, 'top', [0, 0]), sideOf(points, 'left', [0, 10])]))
+			expect(gone.map(({ at }) => at)).toContainEqual([100, 0])
+			expect(gone.map(({ at }) => at)).toContainEqual([0, 100])
 		})
 
 		it('is where a horizontal and a vertical line cross, as `line.at` would be at 0 and 90 degrees', () => {
@@ -1180,9 +1200,25 @@ describe('snapping', () => {
 			expect(onto('(path.circle [50 50] 20)', [60, 50.5])).toMatch(/^\(path\.line \[\(lerp \/o\/center:\/0 \(\+ \/o\/center:\/0 \/o\/radius:\) 0\.5\) \/o\/center:\/1\] \[300 300\]\)$/)
 		})
 
-		it('past the corners of a rect, along its sides, without being asked to go beyond', () => {
-			expect(onto('(path.rect [0 0] [100 40])', [130, 0.5])).toMatch(/^\(path\.line \[130 \/o\/origin:\/1\] \[300 300\]\)$/)
-			expect(onto('(path.rect [0 0] [100 40])', [100.5, 60])).toMatch(/^\(path\.line \[\(\+ \/o\/origin:\/0 \/o\/size:\/0\) 60\] \[300 300\]\)$/)
+		it('past the corners of a rect, along a side of it, only once that side has been gone over', () => {
+			const both = parse('{o = (path.rect [0 0] [100 40]) c = (path.line [200 200] [300 300])}') as LetAST
+			const points = snapPointsOf(both, env, sceneOf(both, env), new Set(['binding:c']))
+			const put = (snap: SnapPoint) => print(bound(linked(both, env, 'binding:c', 0, snap) as LetAST).find(([name]) => name === 'c')![1])
+			// Past its corner, a side is nothing to go by, as an edge of anything is not.
+			expect(nearestSnap(points, [130, 0.5], 5)).toBeNull()
+			expect(nearestSnap(points, [100.5, 60], 5)).toBeNull()
+			// Gone over, between its corners, it is what is gone by from then on, and goes on.
+			const [top] = acquirableAt(points, [30, 0.5], 5)
+			// Over the middle of a side, which is a place, it is over the side as much as over that place.
+			const [middle, right] = acquirableAt(points, [100.5, 20], 5)
+			expect([top!.label, top!.to, middle!.at, middle!.to, right!.label, right!.to]).toEqual(['top', [100, 0], [100, 20], undefined, 'right', [100, 40]])
+			// Over a corner, where two sides end, it is over neither of them.
+			expect(acquirableAt(points, [100.5, 0.5], 5).map(({ at, to }) => [at, to])).toEqual([[[100, 0], undefined]])
+			const gone = withAcquired(points, [top!, right!])
+			expect(put(nearestSnap(gone, [130, 0.5], 5)!)).toMatch(/^\(path\.line \[130 \/o\/origin:\/1\] \[300 300\]\)$/)
+			expect(put(nearestSnap(gone, [100.5, 60], 5)!)).toMatch(/^\(path\.line \[\(\+ \/o\/origin:\/0 \/o\/size:\/0\) 60\] \[300 300\]\)$/)
+			// The other sides, which were not gone over, still end at their corners.
+			expect(nearestSnap(gone, [130, 40.5], 5)).toBeNull()
 		})
 
 		it('and not past the vertices of a regular polygon, whose sides end there', () => {
@@ -1306,7 +1342,9 @@ describe('snapping', () => {
 
 		it('keeps what its start was drawn along, when its end is drawn only across from something', () => {
 			const root = parse('{a = (path.rect [0 0] [100 40])}') as LetAST
-			const points = snapPointsOf(root, env, sceneOf(root, env))
+			const sides = snapPointsOf(root, env, sceneOf(root, env))
+			// Its top and its right side go on, having been gone over.
+			const points = withAcquired(sides, [...acquirableAt(sides, [30, 0.3], 3), ...acquirableAt(sides, [100.3, 12], 3)])
 			// Begun along the top of `a`, past its right, and drawn up and left onto where its right side goes on.
 			const start = nearestSnap(points, [150, 0.3], 3)!
 			const end = nearestSnap(points, [100.3, -30], 3)!
@@ -2356,6 +2394,62 @@ describe('what is lined up with, across or down, while drawing', () => {
 	it('is nothing, away from everything, and only a place where it is near both ways', () => {
 		expect(alignmentsNear(points, [200, 200], 5)).toEqual([])
 		expect(alignmentsNear(points, [1, 1], 5)).toEqual([])
+	})
+
+	describe('with what a shape is about before a place on its edge', () => {
+		const shapes = parse('{r = (path.rect [0 0] [100 40]) g = (path.ngon [300 300] 50 5) c = (path.line [900 900] [950 900])}') as LetAST
+		const all = snapPointsOf(shapes, env, sceneOf(shapes, env), new Set(['binding:c']))
+		const labels = (lined: readonly SnapPoint[]) => lined.map(({ label }) => label)
+
+		it('is the center of a shape at once, and not a corner of it', () => {
+			// Level with the center of the rect, far to its right, and with that of the polygon, far above it.
+			expect(labels(alignmentsNear(all, [500, 20.5], 3))).toEqual(['horizontal'])
+			expect(labels(alignmentsNear(all, [300.5, -400], 3))).toEqual(['vertical'])
+			// Level with a corner of the rect, it is lined up with nothing: every corner there is being too much.
+			expect(alignmentsNear(all, [500, 40.5], 3)).toEqual([])
+			expect(alignmentsNear(all, [100.5, 700], 3)).toEqual([])
+		})
+
+		it('is a corner too once it has been gone over, and from then on', () => {
+			const [corner, ...more] = acquirableAt(all, [100.5, 40.5], 3)
+			expect([corner!.at, more]).toEqual([[100, 40], []])
+			expect(labels(alignmentsNear(all, [500, 40.5], 3, [corner!]))).toEqual(['horizontal'])
+			expect(labels(alignmentsNear(all, [100.5, 700], 3, [corner!]))).toEqual(['vertical'])
+			// The other corners, which were not, are still not.
+			expect(alignmentsNear(all, [500, 0.5], 3, [corner!])).toEqual([])
+		})
+
+		it('is every place there is, when all of them are asked for', () => {
+			expect(labels(alignmentsNear(all, [500, 40.5], 3, [], true))).toEqual(['horizontal'])
+		})
+
+		it('has a center be nothing to go over, as it is gone by already, nor a line that goes on anyway', () => {
+			expect(acquirableAt(all, [50.5, 20.5], 3)).toEqual([])
+			const circle = parse('{o = (path.circle [0 0] 50) c = (path.line [900 900] [950 900])}') as LetAST
+			const axes = snapPointsOf(circle, env, sceneOf(circle, env), new Set(['binding:c']))
+			expect(acquirableAt(axes, [20, 0.5], 3)).toEqual([])
+			// Nor where an edge would go, which is not where it is.
+			expect(acquirableAt(all, [130, 0.5], 3)).toEqual([])
+		})
+	})
+
+	describe('what has been gone over', () => {
+		const place = (x: number): SnapPoint => ({ at: [x, 0], target: null, label: 'corner' })
+		const edge = (x: number): SnapPoint => ({ at: [x, 0], to: [x, 10], target: null, label: 'edge' })
+
+		it('is the last few of it, the oldest let go of, each of them once', () => {
+			const five = [place(0), edge(1), place(2), edge(3), place(4)].reduce<readonly SnapPoint[]>(withOneAcquired, [])
+			expect(five.map(({ at }) => at[0])).toEqual([1, 2, 3, 4])
+			// Gone over again, it is the latest, and there is no more of it than there was.
+			expect(withOneAcquired(five, edge(2)).map(({ at }) => at[0])).toEqual([2, 3, 4, 2])
+			expect(withOneAcquired(five, place(2)).map(({ at }) => at[0])).toEqual([1, 3, 4, 2])
+		})
+
+		it('is as it was, with nothing gone over, or with the latest gone over still', () => {
+			const some = [place(0), edge(1)]
+			expect(withOneAcquired(some, null)).toBe(some)
+			expect(withOneAcquired(some, edge(1))).toBe(some)
+		})
 	})
 })
 

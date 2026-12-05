@@ -89,7 +89,10 @@ import {
 	placeOnRow,
 	type AnchorLined,
 	nearestSnap,
-	lineSnappedTo,
+	acquirable,
+	acquirableAt,
+	withOneAcquired,
+	snapsInView,
 	withAcquired,
 	alongSnapped,
 	movedOnto,
@@ -450,10 +453,42 @@ const SNAP_REACH = 8
 const SNAP_MISS = 0.5
 
 /**
- * The lines snapped to since the pointer went down, which go on past their ends from then on,
- * for where they would go and where they would cross to be snapped to as well.
+ * What has been gone over since something began to be drawn or moved, with the pointer or with what
+ * it moves: an edge goes on past its ends from then on, for where it would go and where it would
+ * cross to be snapped to as well, and a place on an edge is lined up with, across and down. Only
+ * those, and only the last few, as all of them at once are too many to mean any one of.
  */
-let acquired: SnapPoint[] = []
+const acquired = shallowRef<readonly SnapPoint[]>([])
+
+/** What the pointer is over, at a place on screen, is gone by from then on, of what was last snapped to among. */
+function acquireUnder(x: number, y: number): void {
+	if (!props.snapping || lastInView === null) return
+	const over = acquirableAt(inView(lastInView.points), fromScreen(x, y), SNAP_REACH / view.value[0])
+	acquired.value = over.reduce(withOneAcquired, acquired.value)
+}
+
+/** Nothing is gone over any more, as what comes next is something else. */
+function forgetAcquired(): void {
+	if (acquired.value.length > 0) acquired.value = []
+	lastInView = null
+}
+
+/** What of the program is in view, as two opposite corners of it, in its coordinates. */
+const seenCorners = (): readonly [Vec, Vec] => [fromScreen(0, 0), fromScreen(size.value[0], size.value[1])]
+
+/** The last of what was asked to be in view, and what of it was, as the same is asked for each place of what is moved. */
+let lastInView: { points: readonly SnapPoint[]; view: mat2d; size: readonly [number, number]; seen: SnapPoint[] } | null = null
+
+/**
+ * Of `points`, what is in view now, wherever the view was when they were worked out: only that is
+ * snapped to, what is out of view being nothing that anyone means to go to.
+ */
+function inView(points: readonly SnapPoint[]): SnapPoint[] {
+	if (lastInView?.points === points && lastInView.view === view.value && lastInView.size === size.value) return lastInView.seen
+	const seen = snapsInView(points, seenCorners())
+	lastInView = { points, view: view.value, size: size.value, seen }
+	return seen
+}
 
 /**
  * The nearest of `points` within reach of `at` in the program's coordinates, unless turned off.
@@ -462,10 +497,12 @@ let acquired: SnapPoint[] = []
 function snapNear(points: readonly SnapPoint[], at: Vec): SnapPoint | null {
 	if (!props.snapping) return null
 	const reach_ = SNAP_REACH / view.value[0]
+	const seen = inView(points)
 	// Lined up with a place on something else, across or down, as much as on it.
-	const snap = nearestSnap(withAcquired([...points, ...alignmentsNear(points, at, reach_)], acquired), at, reach_, props.snappingBeyond)
-	const line = snap === null ? null : lineSnappedTo(points, snap)
-	if (line !== null && line.endless !== true && line.goesOn !== true && !acquired.includes(line)) acquired = [...acquired, line]
+	const gone = acquired.value
+	const snap = nearestSnap(withAcquired([...seen, ...alignmentsNear(seen, at, reach_, gone, props.snappingBeyond)], gone), at, reach_, props.snappingBeyond)
+	// What it has got to is gone over as much as what the pointer is over.
+	acquired.value = withOneAcquired(gone, acquirable(seen, snap))
 	return snap
 }
 
@@ -747,6 +784,9 @@ const HOVER_WIDTH = 3
 const HANDLE_HOVER_RADIUS = 10
 const HANDLE_HOVER_ALPHA = 0.2
 const DASH = [3, 2]
+/** How faintly an edge that has been gone over is shown going on, and how far each arm of the cross at a place goes. */
+const ACQUIRED_LINE_ALPHA = 0.35
+const ACQUIRED_CROSS = 5
 const RANGE_OPACITY = 0.1
 const BOX_ALPHA = 0.6
 
@@ -1121,7 +1161,7 @@ defineExpose({
 		)
 		// A line asked for is one of the lines to snap to, as a whole, rather than a place on it.
 		const near = lines
-			? lineNear(snapPoints(props.document.root.value, own), fromScreen(at[0] - box.left, at[1] - box.top), SNAP_REACH / view.value[0])
+			? lineNear(inView(snapPoints(props.document.root.value, own)), fromScreen(at[0] - box.left, at[1] - box.top), SNAP_REACH / view.value[0])
 			: snapAt(snapPoints(props.document.root.value, own).filter(canRefer), at[0] - box.left, at[1] - box.top)
 		snapMark.value = near
 		// What is picked is referred to, which is the point of picking it.
@@ -2037,6 +2077,29 @@ function draw(): void {
 	if (evenLine.value !== null) {
 		context.strokeStyle = accent
 		drawExtended(context, evenLine.value[0], evenLine.value[1])
+	}
+
+	// What has been gone over, and is more to go by for it: an edge is shown going on, faintly, and a place by a cross.
+	if (acquired.value.length > 0) {
+		context.save()
+		context.strokeStyle = accent
+		context.lineWidth = 1
+		for (const { at, to } of acquired.value) {
+			const [x, y] = toScreen(at, view.value)
+			if (to !== undefined) {
+				context.globalAlpha = ACQUIRED_LINE_ALPHA
+				drawExtended(context, [x, y], toScreen(to, view.value))
+				continue
+			}
+			context.globalAlpha = 1
+			context.beginPath()
+			context.moveTo(Math.round(x) - ACQUIRED_CROSS, Math.round(y) + 0.5)
+			context.lineTo(Math.round(x) + ACQUIRED_CROSS + 1, Math.round(y) + 0.5)
+			context.moveTo(Math.round(x) + 0.5, Math.round(y) - ACQUIRED_CROSS)
+			context.lineTo(Math.round(x) + 0.5, Math.round(y) + ACQUIRED_CROSS + 1)
+			context.stroke()
+		}
+		context.restore()
 	}
 
 	if (snapMark.value !== null) {
@@ -3544,8 +3607,6 @@ function onPointerDown(event: PointerEvent): void {
 	lastPress = event.timeStamp
 	const { offsetX: x, offsetY: y } = event
 	if (pressWhileTyping(x, y, event.shiftKey)) return
-	// What was snapped to before is nothing more to go by, a new drag being something else.
-	acquired = []
 	if (props.picking) {
 		const shape = shapeAt(x, y, true)
 		if (shape !== null) emit('pick', shape.row, event.altKey)
@@ -4396,7 +4457,12 @@ function dragHandle(symmetric: boolean, held: boolean, even: boolean): void {
 	const wanted: Vec = [px + offset[0], py + offset[1]]
 	// Lined up with where it goes by, or with the other places of what it is a place of, it refers to
 	// that for it, as it does to a place it is put on.
-	const linesUpWith = [...(handle.linesUpWith === undefined ? [] : [handle.linesUpWith]), ...siblings].map(by => ({
+	// Only with what of them is in view, as with anything else there is to snap to.
+	const isSeen = (by: Vec): boolean => {
+		const [sx, sy] = toScreen(by, mat)
+		return sx >= 0 && sx <= size.value[0] && sy >= 0 && sy <= size.value[1]
+	}
+	const linesUpWith = [...(handle.linesUpWith === undefined ? [] : [handle.linesUpWith]), ...siblings].filter(isSeen).map(by => ({
 		at: by,
 		code: valueOnly ? null : placeOnRow(base, props.document.env.value, row, by),
 	}))
@@ -4730,6 +4796,8 @@ function dragMove(x: number, y: number, alt: boolean, held: boolean, shift: bool
 function onPointerMove(event: PointerEvent): void {
 	const { offsetX: x, offsetY: y } = event
 	pointerOnCanvas.value = [x, y]
+	// What the pointer goes over while something is drawn or moved is more to go by from then on.
+	if (pressed !== null || props.drawing) acquireUnder(x, y)
 	if (pressed === null) {
 		const ruler = props.rulers ? rulerAt(x, y, props.rulers) : null
 		if (ruler !== null) {
@@ -5080,6 +5148,8 @@ useEventListener(window, 'pointerup', event => {
 	evenLine.value = null
 	snapMark.value = null
 	readout.value = null
+	// What was gone over is nothing more to go by, what comes next being something else.
+	forgetAcquired()
 	if (clicked !== null) {
 		const { root, env } = props.document
 		const parts = rowsOfHandle(root.value, env.value, clicked.row, clicked.handle)
