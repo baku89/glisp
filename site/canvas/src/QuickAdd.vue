@@ -16,6 +16,8 @@ export interface QuickAddItem {
 	/** What it does to what is selected, if it does something to that. */
 	readonly action?: 'wrap' | 'replace'
 	perform(): void
+	/** What it does instead while CMD is held: it is a row of its own beside what is selected, made of it, which stays as it is. */
+	beside?(): void
 }
 
 const props = defineProps<{
@@ -33,6 +35,7 @@ const emit = defineEmits<{ close: [] }>()
 const ACTIONS = {
 	wrap: { icon: 'mdi:code-parentheses', title: 'Wrap what is there' },
 	replace: { icon: 'mdi:swap-horizontal', title: 'Replace what is there' },
+	beside: { icon: 'mdi:plus-box-multiple-outline', title: 'Add beside what is there, made of it' },
 } as const
 
 const WIDTH = 280
@@ -67,10 +70,21 @@ onMounted(() => {
 	$input.value?.focus()
 })
 
-function choose(item: QuickAddItem | undefined): void {
+/** Whether CMD is held, which has what goes around what is selected be beside it instead. */
+const held = ref(false)
+const holds = (event: KeyboardEvent | MouseEvent): boolean => event.metaKey || event.ctrlKey
+useEventListener(window, ['keydown', 'keyup'], (event: KeyboardEvent) => (held.value = holds(event)), { capture: true })
+// A key let go of elsewhere is not heard of here.
+useEventListener(window, 'blur', () => (held.value = false))
+
+/** What choosing it does to what is there, as it is now: beside it while CMD is held, if it can be. */
+const actionOf = (item: QuickAddItem): keyof typeof ACTIONS | undefined => (held.value && item.beside ? 'beside' : item.action)
+
+function choose(item: QuickAddItem | undefined, beside = false): void {
 	if (item === undefined) return
 	emit('close')
-	item.perform()
+	if (beside && item.beside) item.beside()
+	else item.perform()
 }
 
 function move(by: number): void {
@@ -86,7 +100,7 @@ function onKey(event: KeyboardEvent): void {
 	if (event.isComposing) return
 	const by = event.key === 'ArrowDown' || (event.key === 'Tab' && !event.shiftKey) ? 1 : event.key === 'ArrowUp' || event.key === 'Tab' ? -1 : 0
 	if (by !== 0) move(by)
-	else if (event.key === 'Enter') choose(shown.value[current.value])
+	else if (event.key === 'Enter') choose(shown.value[current.value], holds(event))
 	else if (event.key === 'Escape') emit('close')
 	else return
 	event.preventDefault()
@@ -127,18 +141,18 @@ const startsGroup = (i: number): boolean =>
 					type="button"
 					tabindex="-1"
 					@pointerenter="current = i"
-					@click="choose(item)"
+					@click="choose(item, holds($event))"
 				>
 					<Icon class="icon" :icon="item.icon" />
 					<span class="label">{{ item.label }}</span>
 					<span class="name">{{ item.name }}</span>
 					<Icon
-						v-if="item.action"
+						v-if="actionOf(item)"
 						class="action"
-						:class="item.action"
-						:icon="ACTIONS[item.action].icon"
-						:title="ACTIONS[item.action].title"
-						:aria-label="ACTIONS[item.action].title"
+						:class="actionOf(item)"
+						:icon="ACTIONS[actionOf(item)!].icon"
+						:title="ACTIONS[actionOf(item)!].title"
+						:aria-label="ACTIONS[actionOf(item)!].title"
 					/>
 				</button>
 			</template>

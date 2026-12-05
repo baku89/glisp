@@ -54,7 +54,7 @@ describe('scattering, among what can be added', () => {
 })
 
 describe('scattering in what is drawn with a style', () => {
-	it('is added beside it, made of the path that is drawn, which stays as it is', async () => {
+	it('is added beside it when that is asked for, made of the path that is drawn, which stays as it is', async () => {
 		const { print } = await import('@glisp/lang')
 		const { withAdded } = await import('./quickAdd')
 		const { paintedRow } = await import('./scene')
@@ -64,7 +64,7 @@ describe('scattering in what is drawn with a style', () => {
 		expect(sceneOf(added.ast, env).map(({ draw }) => draw).sort()).toEqual([...Array.from({ length: 20 }, () => 'point'), 'path'].sort())
 	})
 
-	it('would leave the style off if it went around it, which is how it is known not to', async () => {
+	it('goes around it as anything does, which is let out of its style, as places are nothing a style takes', async () => {
 		const { print } = await import('@glisp/lang')
 		const { filtersFor, wrappedAt } = await import('@glisp/tweeq/filters')
 		const { paintedRow, valueOfRow, withoutUnfitStyle } = await import('./scene')

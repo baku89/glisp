@@ -1731,10 +1731,9 @@ const wraps = computed(() => {
 				]
 			}
 			const around = together ? null : wrappedAt(root, env, paintedRow(root, env, rows[0]!), filter, nameOfRow(rows[0]!))
-			// What it becomes may be nothing to draw with a style, as places scattered are not: what is
-			// drawn with one stays as it is then, and that is added beside it instead, made of it.
-			if (around && withoutUnfitStyle(root, around, env, rows[0]!) !== around) return []
-			const done = together ? all(filter, rows) : around
+			// What it becomes may be nothing to draw with a style, as places scattered are not: it goes
+			// around what is drawn all the same, which is let out of its style then, as nothing it takes.
+			const done = together ? all(filter, rows) : around && withoutUnfitStyle(root, around, env, rows[0]!)
 			if (!(isProgram(done))) return []
 			// What is around it now is called what it is.
 			const perform = (): void => {
@@ -2149,7 +2148,27 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 		action: 'wrap' as const,
 		// Whatever it would want more of goes by what it starts as, with nothing asked for here.
 		perform: item.perform as () => void,
+		// Made of values that are gone by, it is beside them as it is.
+		...('over' in item ? {} : { beside: () => addBeside(item.id.slice('wrap_'.length)) }),
 	}))
+	/** `name` as a row of its own beside what is selected, made of it by referring to it, which stays as it is. */
+	const addBeside = (name: string): void => {
+		if (root === null) return
+		// What is drawn with a style of its own is referred to as the path that is drawn, inside the style.
+		const styled = parts.length === 0 && selected.value.some(row => paintedRow(root, env, row) !== row)
+		const added = withAdded(root, env, name, quickAddPlace.value, styled ? given.map(row => paintedRow(root, env, row)) : given)
+		if (!added) return
+		tool.value = 'select'
+		// What went into one of what is selected leaves that as it is selected.
+		if (added.into) return setProgram(added.ast)
+		// An artboard is as it is put down: nothing is drawn of it to give a style, and it is on no other.
+		if (added.whole) return setProgram(added.ast, [added.row])
+		const painted = withPaintAdded(added.ast, env, added.row, toolAttributes.value.paint)
+		// It goes onto the artboard that is being worked on, where it was put on the canvas.
+		const put = activeBoard.value === null ? null : withLayerOnto(painted, env, added.row, activeBoard.value)
+		if (put !== null && isProgram(put.ast)) setProgram(put.ast, [put.row])
+		else setProgram(painted, [added.row])
+	}
 	const already = new Set(taken.map(({ name }) => name))
 	// A block for nodes: around the one row that is selected, inside the style it is drawn with, or
 	// else a row of its own that starts with a shape where it was asked for.
@@ -2224,26 +2243,8 @@ const quickAddItems = computed<readonly QuickAddItem[]>(() => {
 				group,
 				...(quiet ? { quiet } : {}),
 				icon: iconOfFunction(name) ?? 'mdi:function-variant',
-				perform() {
-					// What is selected is drawn with a style of its own, so it cannot be referred to as the path
-					// this takes: it goes around what is drawn, inside the style, as wrapping it does.
-					const styled = root !== null && parts.length === 0 && selected.value.some(row => paintedRow(root, env, row) !== row)
-					const wrap = styled ? wraps.value.find(item => item.id === `wrap_${name}`) : undefined
-					if (wrap && 'perform' in wrap && !('params' in wrap)) return wrap.perform()
-					// What it does not go around, as it gives nothing a style takes, is made of what is drawn there.
-					const added = root && withAdded(root, env, name, quickAddPlace.value, styled ? given.map(row => paintedRow(root, env, row)) : given)
-					if (!added) return
-					tool.value = 'select'
-					// What went into one of what is selected leaves that as it is selected.
-					if (added.into) return setProgram(added.ast)
-					// An artboard is as it is put down: nothing is drawn of it to give a style, and it is on no other.
-					if (added.whole) return setProgram(added.ast, [added.row])
-					const painted = withPaintAdded(added.ast, env, added.row, toolAttributes.value.paint)
-					// It goes onto the artboard that is being worked on, where it was put on the canvas.
-					const put = activeBoard.value === null ? null : withLayerOnto(painted, env, added.row, activeBoard.value)
-					if (put !== null && isProgram(put.ast)) setProgram(put.ast, [put.row])
-					else setProgram(painted, [added.row])
-				},
+				// What does not go around what is selected, as a guide is a row of its own, is made of it there.
+				perform: () => addBeside(name),
 			})),
 		// When something happens, put on the canvas as a card that lights up each time it does.
 		...(root === null
