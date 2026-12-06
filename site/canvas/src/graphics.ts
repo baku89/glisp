@@ -3719,6 +3719,8 @@ const merged = (paths: readonly Path[]): PathValue =>
  */
 /** How far to the side of its anchor a handle starts. */
 const HANDLE_START = 100
+/** An anchor with its two handles, as it is drawn on a path. */
+const ANCHOR_WITH_HANDLES_ICON = 'tabler:vector-bezier-2'
 const anchorWithHandles = withTypeMeta(
 	makeRecordType(
 		new Map([
@@ -3728,7 +3730,10 @@ const anchorWithHandles = withTypeMeta(
 		]),
 		new Set(['in', 'out'])
 	),
-	new RecordAST([['name', lit('handles')]])
+	new RecordAST([
+		['name', lit('handles')],
+		['icon', lit(ANCHOR_WITH_HANDLES_ICON)],
+	])
 )
 // A handle starts as far to one side of its anchor as the other starts to the other side.
 withFieldStarts(anchorWithHandles, anchor => {

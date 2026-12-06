@@ -1293,19 +1293,23 @@ export function memberOf(expected: TypeValue | null, ast: AST, env: Env): TypeVa
 	return type === null ? null : (members.find(t => argFits(bare, type, t)) ?? null)
 }
 
-/** What a union's member is called, to someone choosing among them. */
+/**
+ * What a union's member is called, to someone choosing among them: the label that where it is
+ * bound gives it, or its name as words, as a row is labelled, and not as it is written in code.
+ */
 export function memberLabelOf(member: TypeValue, env: Env): string {
+	const called = (name: string): string => textOf(metadataOf(name, env)?.get('label')) ?? capitalCase(name)
 	const said = textOf(member.meta?.get('name'))
-	if (said !== null) return said
+	if (said !== null) return called(said)
 	const named = toAst(unwrapLazy(member), env)
-	if (named.kind === 'sym' && lookupBareName(named.name, env) !== null) return named.name
+	if (named.kind === 'sym' && lookupBareName(named.name, env) !== null) return called(named.name)
 	// A type written as a vector or a record goes by the name of one that is the same type.
 	for (let frame = env; frame !== null; frame = frame.parent) {
 		for (const [name, target] of frame.bindings ?? []) {
 			const kind = target.ast.kind === 'meta' ? target.ast.expr.kind : target.ast.kind
 			if (kind !== 'vec' && kind !== 'record') continue
 			const type = resolveTypeSlot(target.ast, target.env)
-			if (type !== null && typeFits(type, member) && typeFits(member, type)) return name
+			if (type !== null && typeFits(type, member) && typeFits(member, type)) return called(name)
 		}
 	}
 	return member.typeName
@@ -1316,6 +1320,8 @@ export interface MemberChoice {
 	readonly label: string
 	/** A value as it is, nothing at all, or a type, whose own editor then shows beside it. */
 	readonly kind: 'value' | 'none' | 'type'
+	/** The type it is made, if it is one: what a host shows the icon of beside its label. */
+	readonly member?: TypeValue
 	/** The new parent, with the slot made this. */
 	apply(): AST
 }
@@ -1363,6 +1369,7 @@ export function memberChoicesOf(slot: Slot): MemberChoices | null {
 		return {
 			label: memberLabelOf(member, slot.env),
 			kind: 'type',
+			member,
 			apply: () => slot.replace(asMember(slot.ast, member, slot.env)),
 		}
 	})

@@ -31,7 +31,7 @@ import AstGapAdd from './AstGapAdd.vue'
 import AstInline from './AstInline.vue'
 import AstSlots from './AstSlots.vue'
 import AstValue from './AstValue.vue'
-import { iconOf } from './icons'
+import { iconOf, iconOfType } from './icons'
 import { editMenuItems, missingMenuItems, referenceMenuItems, slotMenuItems, withCopyItems } from './menu'
 import {
 	COMMANDS_FOR,
@@ -268,6 +268,11 @@ const PAD_WIDTH = 26
  */
 // Among layers a row is only listed, with nothing to choose on it.
 const memberChoices = computed(() => (layers ? null : memberChoicesOf(props.entry)))
+/** The icon of each of them that is a type, as its rows have it: none at all if none of them has one. */
+const memberIcons = computed(() => {
+	const icons = (memberChoices.value?.choices ?? []).map(({ member }) => (member === undefined ? null : iconOfType(member, props.entry.env)) ?? '')
+	return icons.some(icon => icon !== '') ? icons : undefined
+})
 const showsMember = computed(() => {
 	const choices = memberChoices.value
 	if (choices === null) return true
@@ -908,6 +913,7 @@ watch(
 				:modelValue="memberChoices.current ?? -1"
 				:options="memberChoices.choices.map((_, i) => i)"
 				:labelizer="(i: number) => memberChoices?.choices[i]?.label ?? ''"
+				:icons="memberIcons"
 				@update:modelValue="choose"
 			/>
 			<InputTranslate

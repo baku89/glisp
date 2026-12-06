@@ -1,6 +1,7 @@
 import { type AST, buildPrelude, check, type Env, evaluate, LetAST, print, Session, toAst, type TypedHostFn, typeFits, type TypeValue } from '@glisp/lang'
 import { bound, parse } from './program.testing'
 import { filtersFor, wrappedAt } from '@glisp/tweeq/filters'
+import { iconOfType } from '@glisp/tweeq/icons'
 import { extractedValueAt, inspectRows } from '@glisp/tweeq/multiRows'
 import { copiedRows, pastedArguments, pastedRows, reach } from '@glisp/tweeq/rowsClipboard'
 import { withSlotCommand } from '@glisp/tweeq/rowsClipboard'
@@ -2260,6 +2261,14 @@ describe('a handle of an anchor, which may be left out', () => {
 		// where it is as the other would go to the other.
 		expect(print(view.missing[0]!.add())).toBe('{at: [10 0] in: [-90 0] out: [10 5]}')
 		expect(rowsWithAbsent(view.slots, view.missing).map(({ key }) => key)).toEqual(['field:at', 'field:in', 'field:out'])
+	})
+
+	it('is chosen to have, beside a place by itself, each by what it is called and with its icon', () => {
+		const choices = memberChoicesOf(anchor)!.choices
+		expect(choices.map(({ label }) => label)).toEqual(['Point', 'Handles'])
+		const icons = choices.map(({ member }) => iconOfType(member!, anchor.env))
+		expect(icons[0]).toBe(iconOfType(evaluate(parse('point'), env).value as TypeValue, env))
+		expect(icons[1]).toBe('tabler:vector-bezier-2')
 	})
 
 	it('is something or nothing, and being nothing leaves it out, to be said again', () => {

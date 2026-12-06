@@ -50,7 +50,7 @@ describe('a slot of a union', () => {
 		expect(memberChoicesOf(slotsOf('(h 3)')[0]!)).toMatchObject({
 			choices: [
 				{ label: 'red', kind: 'value' },
-				{ label: 'number', kind: 'type' },
+				{ label: 'Number', kind: 'type' },
 			],
 			current: 1,
 		})
@@ -66,9 +66,9 @@ describe('a slot of a union', () => {
 		const [point, anchor] = elementsOf('(f [[1 2] {at: [3 4]}])')
 		expect(pick(point!, 'Anchor')).toBe('[{at: [1 2]} {at: [3 4]}]')
 		expect(pick(anchor!, 'Point')).toBe('[[1 2] [3 4]]')
-		expect(pick(slotsOf('(g 1)')[0]!, 'string')).toBe('(g "")')
+		expect(pick(slotsOf('(g 1)')[0]!, 'String')).toBe('(g "")')
 		expect(pick(slotsOf('(h 3)')[0]!, 'red')).toBe('(h "red")')
-		expect(pick(slotsOf('(h "red")')[0]!, 'number')).toBe('(h 0)')
+		expect(pick(slotsOf('(h "red")')[0]!, 'Number')).toBe('(h 0)')
 	})
 })
 
