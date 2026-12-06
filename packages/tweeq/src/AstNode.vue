@@ -930,7 +930,7 @@ watch(
 				<Icon icon="mdi:plus" />None
 			</button>
 			<span v-else-if="memberAsIcon !== null && optional === null" ref="$memberIcon" class="member-icon">
-				<InputButton chevron :icon="memberAsIcon.icon" :tooltip="memberAsIcon.label" :inert="locked" @click.stop="memberMenuOpen = !memberMenuOpen" />
+				<InputButton chevron theme="minimal" :icon="memberAsIcon.icon" :tooltip="memberAsIcon.label" :inert="locked" @click.stop="memberMenuOpen = !memberMenuOpen" />
 			</span>
 			<InputDropdown
 				v-else-if="memberChoices !== null && optional === null"
@@ -1218,20 +1218,6 @@ watch(
 .value-row > .member-icon {
 	display: flex;
 	flex: none;
-}
-/*
- * Which member it is is not what the row is for, and is not lit as something to press is: it is as
- * quiet as which space a color is said in, with no fill, and an edge only under the pointer.
- */
-.value-row > .member-icon > :deep(.TqInputButton) {
-	background: transparent;
-	color: var(--tq-color-text);
-	--focus-ring: 0 0 0 1px var(--tq-color-accent);
-}
-.value-row > .member-icon > :deep(.TqInputButton:not(:disabled):hover) {
-	background: transparent;
-	box-shadow: 0 0 0 1px var(--tq-color-border);
-	filter: none;
 }
 .value-row > .member:not(.alone) {
 	flex: 0 1 40%;

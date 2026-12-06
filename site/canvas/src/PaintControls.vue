@@ -637,7 +637,7 @@ useEventListener(
 						/>
 					</span>
 					<span v-else ref="$fillKind" class="fill-kind">
-						<InputButton chevron :icon="FILL_KINDS[fillKind].icon" :tooltip="FILL_KINDS[fillKind].label" @click="fillKindOpen = !fillKindOpen" />
+						<InputButton chevron theme="minimal" :icon="FILL_KINDS[fillKind].icon" :tooltip="FILL_KINDS[fillKind].label" @click="fillKindOpen = !fillKindOpen" />
 					</span>
 					<Popover :open="fillKindOpen" :reference="$fillKind" placement="bottom-start" teleport=".TqViewport" @update:open="fillKindOpen = $event">
 						<Menu :items="fillKindItems" @close="fillKindOpen = false" />
