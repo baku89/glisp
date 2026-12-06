@@ -10,6 +10,7 @@ import type { SlotCommand } from './structure'
 import { arrowHead, nearestTo } from './linkPull'
 import { type AST, type Diagnostic, type Env, infer, isHidden, isPinned, LitAST, MetaAST, nameOf, readByName, toAst, type TypeValue, UNIT } from '@glisp/lang'
 import { Icon } from 'tweeq/Icon'
+import { InputButton } from 'tweeq/InputButton'
 import { InputClear } from 'tweeq/InputClear'
 import { InputDropdown } from 'tweeq/InputDropdown'
 import { InputRotary } from 'tweeq/InputRotary'
@@ -273,6 +274,28 @@ const memberIcons = computed(() => {
 	const icons = (memberChoices.value?.choices ?? []).map(({ member }) => (member === undefined ? null : iconOfType(member, props.entry.env)) ?? '')
 	return icons.some(icon => icon !== '') ? icons : undefined
 })
+/**
+ * Beside what it is as that member, which has most of the row, which member it is is only its icon,
+ * and the rest of them are a menu from there, as how something is filled is: where every one of
+ * them has an icon to tell it by.
+ */
+const memberAsIcon = computed(() => {
+	const choices = memberChoices.value
+	const icons = memberIcons.value
+	if (choices === null || icons === undefined || choices.current === null || memberWhole.value) return null
+	if (!showsMember.value || icons.some(icon => icon === '')) return null
+	const current = choices.choices[choices.current]!
+	return { icon: icons[choices.current]!, label: current.label }
+})
+const memberMenuOpen = ref(false)
+const $memberIcon = useTemplateRef<HTMLElement>('$memberIcon')
+const memberMenu = computed((): MenuItem[] =>
+	(memberChoices.value?.choices ?? []).map((choice, i) => ({
+		label: choice.label,
+		icon: memberIcons.value?.[i] || undefined,
+		perform: () => choose(i),
+	}))
+)
 const showsMember = computed(() => {
 	const choices = memberChoices.value
 	if (choices === null) return true
@@ -906,6 +929,9 @@ watch(
 			>
 				<Icon icon="mdi:plus" />None
 			</button>
+			<span v-else-if="memberAsIcon !== null && optional === null" ref="$memberIcon" class="member-icon">
+				<InputButton chevron :icon="memberAsIcon.icon" :tooltip="memberAsIcon.label" :inert="locked" @click.stop="memberMenuOpen = !memberMenuOpen" />
+			</span>
 			<InputDropdown
 				v-else-if="memberChoices !== null && optional === null"
 				class="member"
@@ -1030,6 +1056,16 @@ watch(
 			>
 				<Icon :icon="hidden ? 'mdi:eye-off-outline' : 'mdi:eye-outline'" />
 			</button>
+			<Popover
+				v-if="memberMenuOpen"
+				:reference="$memberIcon"
+				placement="bottom-start"
+				:open="true"
+				teleport=".TqViewport"
+				@update:open="memberMenuOpen = $event"
+			>
+				<Menu :items="memberMenu" @close="memberMenuOpen = false" />
+			</Popover>
 			<Popover
 				v-if="kindMenuOpen"
 				:reference="markEl()"
@@ -1179,6 +1215,10 @@ watch(
 	min-width: 0;
 }
 /* Which member it is goes before what it is as that member, and takes the row if that is all. */
+.value-row > .member-icon {
+	display: flex;
+	flex: none;
+}
 .value-row > .member:not(.alone) {
 	flex: 0 1 40%;
 }
