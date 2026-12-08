@@ -445,6 +445,7 @@ A path inside an argument is not adjusted for its new depth, so such a rung may 
 - Path navigating above top-level or addressing a non-existent child.
 - Out-of-bounds access (`[].1`, `(rec "missing-key")`).
 - Cycle detected during forcing.
+- A function of numbers given what it has no number for: dividing by 0, the square root of a negative number, the logarithm of 0 or less, the angle of a sine past 1, a power of a negative number that is not whole, or infinity less infinity. No function of numbers in the prelude comes to `NaN` unless it is given one, which goes on as it is.
 - Recursion too deep, or too much to work out in one evaluation, so that a program that would never finish comes to `()` instead of hanging its host. Recursion among functions is otherwise ordinary.
 - Sub-expression that cannot be reduced to a value for any reason.
 

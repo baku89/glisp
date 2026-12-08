@@ -52,6 +52,15 @@ describe('lex — literals', () => {
 		expect(lex('1.5e-2')[0]).toMatchObject({ kind: 'number', value: 0.015 })
 	})
 
+	it('numbers that no digits say: what is not a number, and what is past any', () => {
+		expect(lex('NaN')[0]).toMatchObject({ kind: 'number', value: NaN })
+		expect(lex('Infinity')[0]).toMatchObject({ kind: 'number', value: Infinity })
+		expect(lex('-Infinity')[0]).toMatchObject({ kind: 'number', value: -Infinity })
+		// Only as a whole word: what goes on is a name.
+		expect(lex('NaNs')[0]).toMatchObject({ kind: 'identifier', value: 'NaNs' })
+		expect(lex('nan')[0]).toMatchObject({ kind: 'identifier', value: 'nan' })
+	})
+
 	it('strings with escapes', () => {
 		expect(lex('"hello"')[0]).toMatchObject({ kind: 'string', value: 'hello' })
 		expect(lex('"a\\nb"')[0]).toMatchObject({ kind: 'string', value: 'a\nb' })
@@ -251,6 +260,8 @@ describe('lex — names written with `\\`', () => {
 		expect(only('\\1st')).toMatchObject({ kind: 'identifier', value: '1st' })
 		expect(only('\\true')).toMatchObject({ kind: 'identifier', value: 'true' })
 		expect(only('\\-1')).toMatchObject({ kind: 'identifier', value: '-1' })
+		expect(only('\\NaN')).toMatchObject({ kind: 'identifier', value: 'NaN' })
+		expect(only('\\Infinity')).toMatchObject({ kind: 'identifier', value: 'Infinity' })
 	})
 
 	it('cannot put in what could not be seen, or stands for something else', () => {

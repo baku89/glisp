@@ -31,6 +31,22 @@ describe('print', () => {
 		expect(print(lit(UNIT))).toBe('()')
 	})
 
+	it('prints every number as what reads back as that number', () => {
+		for (const n of [NaN, Infinity, -Infinity, 1e21, -1e-7, 0.1, -7]) {
+			const back = parse(print(lit(n)))
+			expect(back.kind, String(n)).toBe('lit')
+			expect(Object.is((back as { value: unknown }).value, n), String(n)).toBe(true)
+		}
+		// Less than nothing by nothing is nothing, written.
+		expect(print(lit(-0))).toBe('0')
+	})
+
+	it('prints a name that would read as one of those numbers so that it is a name', () => {
+		expect(print(sym('NaN'))).toBe('\\NaN')
+		expect(print(sym('-Infinity'))).toBe('\\-Infinity')
+		expect(parse('\\NaN')).toMatchObject({ kind: 'sym', name: 'NaN' })
+	})
+
 	it('escapes strings per spec', () => {
 		expect(print(lit('a\nb'))).toBe('"a\\nb"')
 		expect(print(lit('with "quotes"'))).toBe('"with \\"quotes\\""')

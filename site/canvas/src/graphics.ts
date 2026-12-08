@@ -54,6 +54,8 @@ import {
 	withConstructor,
 	isTypedHostFn,
 	typeFits,
+	failing,
+	listening,
 } from '@glisp/lang'
 import { withInitial } from '@glisp/tweeq/filters'
 import { withFieldStarts, withInsertedStart } from '@glisp/tweeq/structure'
@@ -1324,9 +1326,14 @@ const MOST_PIECES = 1000
 function pathOfFormula(f: unknown, from: number, to: number, count: number): Path {
 	const pieces = Math.min(MOST_PIECES, Math.max(1, Math.round(count)))
 	const call = f as (t: number) => unknown
+	// Why it has no place, where it has none, which is said only if it has one nowhere: a place
+	// left out is not something wrong with it.
+	let why: string | undefined
 	const at = (t: number): Vec | null => {
-		const place = call(t)
-		return Array.isArray(place) && place.length >= 2 && Number.isFinite(place[0]) && Number.isFinite(place[1]) ? [place[0], place[1]] : null
+		const { value: place, diagnostics } = listening(() => call(t))
+		if (Array.isArray(place) && place.length >= 2 && Number.isFinite(place[0]) && Number.isFinite(place[1])) return [place[0], place[1]]
+		why ??= diagnostics[0]?.message
+		return null
 	}
 	const ts = Array.from({ length: pieces + 1 }, (_, i) => from + ((to - from) * i) / pieces)
 	// Each stretch where it has a place for every `t`, drawn by itself.
@@ -1340,6 +1347,7 @@ function pathOfFormula(f: unknown, from: number, to: number, count: number): Pat
 	const curves = runs
 		.filter(run => run.length >= 2)
 		.flatMap(run => formula(t => at(t) ?? at(Math.min(Math.max(t, run[0]!), run.at(-1)!))!, run, { delta }).curves)
+	if (curves.length === 0 && why !== undefined) failing(why)
 	return { curves } as Path
 }
 const makeFormula = withOptional(

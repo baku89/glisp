@@ -1,4 +1,4 @@
-import { buildPrelude, check, evaluate, parse, print } from '@glisp/lang'
+import { buildPrelude, check, evaluate, parse, print, toAst } from '@glisp/lang'
 import type { Path } from 'pave'
 import { length } from 'pave/path/metrics'
 import { describe, expect, it } from 'vitest'
@@ -41,6 +41,13 @@ describe('path.formula', () => {
 		const half = pathOf('(path.formula #[% (sqrt %)] from: -1 to: 1 count: 20)')
 		expect(half.curves.length).toBe(1)
 		expect(ends(half)[0]![0]![0]).toBeGreaterThanOrEqual(0)
+	})
+
+	it('says why it has no place, only where it has one nowhere', () => {
+		const { value, diagnostics } = evaluate(parse('(path.formula #[% (sqrt %)] from: -2 to: -1 count: 20)'), env)
+		expect(diagnostics.map(({ message }) => message)).toEqual(['a negative number has no square root'])
+		// Nothing, for what takes it to go by what it would be itself.
+		expect(print(toAst(value, env))).toBe('()')
 	})
 
 	it('is drawn with no more pieces than can be drawn', () => {

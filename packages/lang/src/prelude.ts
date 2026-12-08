@@ -364,11 +364,40 @@ const numberOneType: TypeValue = makeType(
 /** What arithmetic takes past numbers: vectors of numbers, to work on component by component. */
 const numbers: TypeValue = vectorOf(numberType)
 
+/** Why there is no number to give for what numbers came to, where nothing else says why. */
+const NO_NUMBER = 'that comes to what is not a number'
+
+/**
+ * `result`, which numbers came to: there is nothing to give where it is not a number and all of
+ * `from` were, as there is none for infinity less infinity. What is not a number already goes on
+ * as it is, being a value as any other is.
+ */
+function numberOf(result: number, from: readonly number[]): number {
+	if (Number.isNaN(result) && !from.some(Number.isNaN)) failing(NO_NUMBER)
+	return result
+}
+
+/**
+ * `f` of one number, which has nothing to give where `none` says why: what it would have come
+ * to is not asked for.
+ */
+const unless = (none: (x: number) => string | null, f: (x: number) => number) => (x: number): number => {
+	const why = none(x)
+	if (why === null) return f(x)
+	failing(why)
+	return 0
+}
+/** Why there is no logarithm of `x`, if there is none: of 0 it would be past any number, as 1 over 0 would. */
+const noLogarithm = (x: number): string | null => (x <= 0 ? 'there is no logarithm of 0 or less' : null)
+/** Why `x` is no sine or cosine of anything, if it is none. */
+const noAngle = (x: number): string | null => (x < -1 || x > 1 ? 'a sine or a cosine is from -1 to 1' : null)
+
 /**
  * Work on numbers, or on vectors of one length component by component. A number and
  * a vector do not go together, and neither do vectors of different lengths.
  */
-function eachNumber(args: readonly unknown[], fold: (xs: number[]) => number): unknown {
+function eachNumber(args: readonly unknown[], given: (xs: number[]) => number): unknown {
+	const fold = (xs: number[]): number => numberOf(given(xs), xs)
 	if (args.every(arg => typeof arg === 'number')) return fold(args as number[])
 	const vectors = args.filter((arg): arg is number[] => Array.isArray(arg))
 	if (vectors.length !== args.length) {
@@ -543,7 +572,19 @@ function makePower(multiply: TypedHostFn): TypedHostFn {
 		makeTypedFn(
 			[numberType, numberType],
 			numberType,
-			(a, b) => Math.pow(a as number, b as number),
+			(base, exp) => {
+				const [a, b] = [base as number, exp as number]
+				if (a === 0 && b < 0) {
+					failing('cannot divide by 0')
+					return 0
+				}
+				const result = Math.pow(a, b)
+				if (Number.isNaN(result) && a < 0) {
+					failing('a negative number has only whole powers')
+					return 0
+				}
+				return numberOf(result, [a, b])
+			},
 			['base', 'exp']
 		),
 		([base, exp], context) => {
@@ -830,29 +871,32 @@ export function buildPrelude(): Env {
 		),
 		'/': bind(
 			'Divides the first of `xs` by the rest. With just one, it gives 1 over it. There is nothing to give for dividing by 0.',
-			host(withInverse(variadicNumLeftFold((a, b) => (b === 0 && failing('cannot divide by 0'), a / b), 1, numberOneType), invertDivide))
+			host(withInverse(variadicNumLeftFold((a, b) => (b === 0 ? (failing('cannot divide by 0'), 0) : a / b), 1, numberOneType), invertDivide))
 		),
 		mod: bind(
 			'What is left after dividing `a` by `b`. There is nothing left of dividing by 0.',
 			host(componentwise(['a', 'b'], (a, b) => {
-				if (b === 0) failing('cannot divide by 0')
+				if (b === 0) {
+					failing('cannot divide by 0')
+					return 0
+				}
 				return a! % b!
 			}))
 		),
 		'**': bind(
-			'`base` raised to the power of `exp`.',
+			'`base` raised to the power of `exp`. A negative number has only whole powers, and 0 has none below 0.',
 			host(withInverse(makePower(multiply), invertPower))
 		),
-		sqrt: bind('The square root of `x`. A negative number has none, and gives NaN.', host(withInverse(numUnary(Math.sqrt), eachComponent((_, result) => (result as number) ** 2)))),
+		sqrt: bind('The square root of `x`. A negative number has none.', host(withInverse(numUnary(unless(x => (x < 0 ? 'a negative number has no square root' : null), Math.sqrt)), eachComponent((_, result) => (result as number) ** 2)))),
 		abs: bind('How far `x` is from 0.', host(numUnary(Math.abs))),
 		sign: bind('−1, 0 or 1, by whether `x` is below, at or above 0.', host(numUnary(Math.sign))),
 		floor: bind('Rounds `x` down to a whole number.', host(numUnary(Math.floor))),
 		ceil: bind('Rounds `x` up to a whole number.', host(numUnary(Math.ceil))),
 		round: bind('Rounds `x` to the nearest whole number.', host(numUnary(Math.round))),
 		exp: bind('e raised to the power of `x`.', host(numUnary(Math.exp))),
-		log: bind('The natural logarithm of `x`.', host(numUnary(Math.log))),
-		log2: bind('The base-2 logarithm of `x`.', host(numUnary(Math.log2))),
-		log10: bind('The base-10 logarithm of `x`.', host(numUnary(Math.log10))),
+		log: bind('The natural logarithm of `x`. There is none of 0 or less.', host(numUnary(unless(noLogarithm, Math.log)))),
+		log2: bind('The base-2 logarithm of `x`. There is none of 0 or less.', host(numUnary(unless(noLogarithm, Math.log2)))),
+		log10: bind('The base-10 logarithm of `x`. There is none of 0 or less.', host(numUnary(unless(noLogarithm, Math.log10)))),
 
 		// -----------------------------------------------------------------
 		// Trigonometry — radians.
@@ -860,8 +904,8 @@ export function buildPrelude(): Env {
 		sin: bind('The sine of `x`, an angle in radians.', host(numUnary(Math.sin))),
 		cos: bind('The cosine of `x`, an angle in radians.', host(numUnary(Math.cos))),
 		tan: bind('The tangent of `x`, an angle in radians.', host(numUnary(Math.tan))),
-		asin: bind('The angle in radians whose sine is `x`.', host(numUnary(Math.asin))),
-		acos: bind('The angle in radians whose cosine is `x`.', host(numUnary(Math.acos))),
+		asin: bind('The angle in radians whose sine is `x`, which is from -1 to 1.', host(numUnary(unless(noAngle, Math.asin)))),
+		acos: bind('The angle in radians whose cosine is `x`, which is from -1 to 1.', host(numUnary(unless(noAngle, Math.acos)))),
 		atan: bind('The angle in radians whose tangent is `x`.', host(numUnary(Math.atan))),
 		atan2: bind(
 			'The angle in radians of the direction to `x`, `y`.',

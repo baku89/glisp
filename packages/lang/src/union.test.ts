@@ -106,6 +106,13 @@ describe('union types', () => {
 		expect(typeFits(typeOf('(| "a" "b")'), typeOf('(| "a" "b" "c")'))).toBe(true)
 		expect(typeFits(typeOf('string'), typeOf('(| "a" "b")'))).toBe(false)
 	})
+
+	it('has the type of just NaN take NaN, which is not equal to itself', () => {
+		expect(typeOf('(: NaN)').fits(NaN)).toBe(true)
+		expect(typeOf('(: NaN)').fits(1)).toBe(false)
+		expect(run('^NaN NaN').diagnostics).toEqual([])
+		expect(typeOf('(| Infinity -Infinity)').fits(-Infinity)).toBe(true)
+	})
 })
 
 describe('what can be left out', () => {

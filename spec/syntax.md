@@ -14,6 +14,7 @@
 | Form                        | Type      |
 | --------------------------- | --------- |
 | `42`, `3.14`, `-7`, `1e-5`  | `number`  |
+| `NaN`, `Infinity`, `-Infinity` | `number` |
 | `"hello"`, `"with\nescape"` | `string`  |
 | `true`, `false`             | `boolean` |
 | `()`                        | `unit`    |
@@ -21,7 +22,7 @@
 | `!`                         | the bottom type: no value |
 
 
-`number` is a single unified numeric type, IEEE 754 double internally.
+`number` is a single unified numeric type, IEEE 754 double internally. `NaN`, `Infinity` and `-Infinity` are the numbers that no digits say, each written as a word, so that every number is written as what reads back as it.
 
 A value written as it is where a type is wanted, as `42`, is the type of just that value. A union of them, `(| "a" "b")`, is a set of values. See [types.md](./types.md#type-constructors).
 

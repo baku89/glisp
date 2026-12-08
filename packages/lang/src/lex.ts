@@ -530,6 +530,13 @@ function readIdentifierOrReserved(src: string, start: number): Token {
 			return { kind: 'boolean', text, start, end: pos, value: true }
 		case 'false':
 			return { kind: 'boolean', text, start, end: pos, value: false }
+		// The numbers that no digits say, as they are written out of what comes to them.
+		case 'NaN':
+			return { kind: 'number', text, start, end: pos, value: NaN }
+		case 'Infinity':
+			return { kind: 'number', text, start, end: pos, value: Infinity }
+		case '-Infinity':
+			return { kind: 'number', text, start, end: pos, value: -Infinity }
 	}
 
 	// Normalized, so the same name typed two ways is the same name.

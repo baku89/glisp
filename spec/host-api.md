@@ -339,6 +339,8 @@ const divide = makeTypedFn([numberType, numberType], numberType, (a, b) => {
 })
 ```
 
+A host function that calls a function it was given, and goes on where that has nothing to give, calls it within `listening(fn)`. What is said in `fn` comes back with what it gives, as `{value, diagnostics}`, and is not said of the call in progress: the host says it with `failing`, or leaves it unsaid, as a curve drawn from a function leaves out where the function has no number.
+
 ### What the host has yet to bring
 
 Evaluation does not wait. What comes from outside a program, such as a font, or a result read back from a GPU, is the host's to bring, and until it has, a host function does without: it says so with `awaiting(key)`, and goes on to return what it can.

@@ -148,6 +148,23 @@ export function failing(message: string): void {
 	activeFailed?.push(message)
 }
 
+/**
+ * For a host function to call what it was given and go on where that has nothing to give, as a
+ * curve drawn from a function leaves out where the function has no number. `fn` is run, and what
+ * is said in it comes back with what it gives, rather than being said of the call in progress:
+ * it is the host's to say, with `failing`, or to leave unsaid.
+ */
+export function listening<T>(fn: () => T): { value: T; diagnostics: Diagnostic[] } {
+	const prev = activeJSCallSink
+	const diagnostics: Diagnostic[] = []
+	activeJSCallSink = diagnostics
+	try {
+		return { value: fn(), diagnostics }
+	} finally {
+		activeJSCallSink = prev
+	}
+}
+
 /** The diagnostics for why a host call has nothing to give, at the call. */
 function failedAt(messages: readonly string[], ast: AST, env: Env): Diagnostic[] {
 	return [...new Set(messages)].map(message => diag(ast, env, message))
@@ -566,7 +583,8 @@ const literalTypes = new Map<unknown, TypeValue>()
 export function makeLiteralType(value: number | string | boolean): TypeValue {
 	const known = literalTypes.get(value)
 	if (known !== undefined) return known
-	const type = makeType(new LitASTClass(value).print(), v => v === value, value, {
+	// NaN is itself here, as it is not to `===`: the type of just that value takes it.
+	const type = makeType(new LitASTClass(value).print(), v => v === value || (value !== value && v !== v), value, {
 		kind: 'literal',
 		value,
 	})
