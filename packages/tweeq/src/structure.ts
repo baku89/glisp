@@ -848,6 +848,9 @@ function viewOfItself(
 	const expected = memberOf(wanted, ast, env)
 	if (isParameterType(ast, env)) return remembered(ast, env, null, () => viewOfParameterType(ast, env))
 	if (isReturnType(ast, env)) return remembered(ast, env, null, () => ({ ...LEAF, editor: typeEditor(ast, env, name => new SymAST(name)) }))
+	// Where a record is wanted and what is written can never be one, each part of the record is
+	// there to be said, as it is with none of them said: saying one writes the record in its place.
+	if (neverTheRecord(ast, env, wanted)) return remembered(ast, env, wanted, () => viewOfRecord(new RecordAST([]), env, wanted))
 	switch (ast.kind) {
 		case 'lit':
 			return { ...LEAF, editor: editorOfValue(ast.value, wanted) }
@@ -868,6 +871,17 @@ function viewOfItself(
 		default:
 			return LEAF
 	}
+}
+
+/**
+ * Whether `ast` can never be the record that `wanted` is: a number or a text written out, as a
+ * size left where a style now goes, or a name of nothing. What is worked out, or refers to
+ * something, may come to one, and `()` is a place left for it.
+ */
+function neverTheRecord(ast: AST, env: Env, wanted: TypeValue | null): boolean {
+	if (wanted === null || unwrapLazy(wanted).shape.kind !== 'record') return false
+	if (ast.kind === 'lit') return ast.value !== UNIT && !wanted.fits(ast.value)
+	return ast.kind === 'sym' && env !== null && lookupBareName(ast.name, env) === null
 }
 
 /** The key of a function's body, which is in it without being a row of it. */

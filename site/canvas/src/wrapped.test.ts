@@ -1261,6 +1261,14 @@ describe('what each thing says to the box around it', () => {
 		expect(silent).toEqual([])
 	})
 
+	it('writes nothing that is not a number, whatever says it', () => {
+		const root = parse(`{c = (path.circle [50 50] 5)}`)
+		expect(changed(root, env, 'binding:c', [{ route: [1], value: NaN }])).toEqual({ ast: null, problem: 'that comes to what is not a number' })
+		expect(changed(root, env, 'binding:c', [{ route: [1], value: 6 }, { route: [0], value: [NaN, 0] }]).ast).toBeNull()
+		expect(changed(parse('{c = (path.text [0 0] "A")}'), env, 'binding:c', [{ route: [2], value: { size: NaN } }]).ast).toBeNull()
+		expect(print(changed(root, env, 'binding:c', [{ route: [1], value: 6 }]).ast!)).toContain('(path.circle [50 50] 6)')
+	})
+
 	it('has the sides only for what can go by a different scale each way', () => {
 		const handlesOf = (src: string) => boxHandlesOf([[0, 0], [10, 10]], held(src).box!)
 		expect(handlesOf('(path.rect [0 0] [10 10])')).toHaveLength(8)

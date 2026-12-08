@@ -1210,7 +1210,8 @@ watch(
 .value-row:has(> .chain) :deep(.value + .value .icon.left) {
 	left: calc(var(--tq-input-height) * 0.3);
 }
-.value-row > :not(.TqInputTranslate, .TqInputRotary) {
+/* What takes a value away is as small as it is anywhere, and leaves the row to the value. */
+.value-row > :not(.TqInputTranslate, .TqInputRotary, .TqInputClear) {
 	flex: 1;
 	min-width: 0;
 }

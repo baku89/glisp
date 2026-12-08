@@ -117,6 +117,47 @@ describe('what text is taken hold of by', () => {
 		expect(pulled(SOURCE, 'letter spacing', [220, 200])).toBe('{c = (path.text [100 200] "文字" {size: 50 letterSpacing: 10})}')
 	})
 
+	describe('scaled by the box around it', () => {
+		const scaled = (source: string, by = 2, about: [number, number] = [0, 0]): string => {
+			const root = parse(source)
+			return print(changed(root, env, 'binding:c', gripAt(root, env, 'binding:c')!.box!.scaled(by, by, about)).ast!)
+		}
+		const boundsOfC = (source: string) => bounds((evaluate(parse(source), env).value as TextValue).path)
+
+		it('is as much larger, from where the box is held, with the rest of its style as it was', () => {
+			expect(scaled('{c = (path.text [100 200] "文字" {size: 50 align: "center"})}')).toBe(
+				'{c = (path.text [200 400] "文字" {size: 100 align: "center"})}'
+			)
+			const [[l, t], [r, b]] = boundsOfC(SOURCE)
+			const [[sl, st], [sr, sb]] = boundsOfC(scaled(SOURCE, 2, [10, 20]))
+			for (const [is, was] of [[sl, 10 + (l - 10) * 2], [st, 20 + (t - 20) * 2], [sr, 10 + (r - 10) * 2], [sb, 20 + (b - 20) * 2]]) {
+				expect(is).toBeCloseTo(was!)
+			}
+		})
+
+		it('has what is added between its characters go by as much, if there is any', () => {
+			expect(scaled('{c = (path.text [0 0] "文字" {size: 50 letterSpacing: 10})}')).toBe(
+				'{c = (path.text [0 0] "文字" {size: 100 letterSpacing: 20})}'
+			)
+		})
+
+		it('says the size of what said none, which is what it was by then', () => {
+			expect(scaled('{c = (path.text [0 0] "文字")}')).toBe('{c = (path.text [0 0] "文字" {size: 96})}')
+			expect(scaled('{c = (path.text [0 0] "文字" {font: "Noto Sans JP"})}', 0.5)).toBe(
+				'{c = (path.text [0 0] "文字" {font: "Noto Sans JP" size: 24})}'
+			)
+		})
+
+		it('scales a box of text with the box it is set in', () => {
+			expect(scaled('{c = (path.textBox (path.rect [0 0] [100 200]) "東京の文字組版" {size: 24})}')).toBe(
+				'{c = (path.textBox (path.rect [0 0] [200 400]) "東京の文字組版" {size: 48})}'
+			)
+			expect(scaled('{c = (path.textBox (path.rect [0 0] [100 200]) "東京の文字組版")}')).toBe(
+				'{c = (path.textBox (path.rect [0 0] [200 400]) "東京の文字組版" {size: 48})}'
+			)
+		})
+	})
+
 	it('has its baseline and the heights of its letters to snap to', () => {
 		const { snaps } = gripAt(parse(SOURCE), env, 'binding:c')!
 		expect(snaps?.lines?.map(line => line.name)).toEqual(['baseline', 'x-height', 'cap height', 'ascender', 'descender'])
@@ -524,6 +565,34 @@ describe('how a style of text is shown, part by part', () => {
 			expect((editor as { icons?: readonly string[] }).icons?.length).toBeGreaterThan(0)
 			expect(memberChoicesOf(slot)).toBeNull()
 		}
+	})
+})
+
+describe('a style of text where what is written can never be one', () => {
+	const partsOf = (source: string) => {
+		const style = reach(parse(source), env, 'binding:c/arg2')!.chain.at(-1)!
+		const view = viewOf(style.ast, style.env, style.expected)
+		return rowsWithAbsent(view.slots, view.missing)
+	}
+
+	it.each(['48', 'NaN', '"large"'])('has each part there to be said, as with none said: %s', written => {
+		const parts = partsOf(`{c = (path.text [0 0] "Text" ${written})}`)
+		expect(parts.map(({ key }) => key)).toEqual([
+			'field:size',
+			'field:font',
+			'field:letterSpacing',
+			'field:variation',
+			'field:align',
+			'field:verticalAlign',
+		])
+		expect(parts.every(({ absent }) => absent)).toBe(true)
+		// Saying one writes the style in its place.
+		expect(print(parts[0]!.replace(parse('60')))).toBe('{size: 60}')
+	})
+
+	it('is left as it is where it refers to something, or is a place left for one', () => {
+		expect(partsOf('{label = {size: 50} c = (path.text [0 0] "Text" label)}')).toEqual([])
+		expect(partsOf('{c = (path.text [0 0] "Text" ())}')).toEqual([])
 	})
 })
 

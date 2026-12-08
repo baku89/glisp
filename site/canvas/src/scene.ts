@@ -4809,6 +4809,14 @@ const isWrittenOut = (ast: AST): boolean => {
 	)
 }
 
+/** Whether there is a NaN anywhere in `value`: itself, or in a vector or a record, however far in. */
+function hasNaN(value: unknown): boolean {
+	if (typeof value === 'number') return Number.isNaN(value)
+	if (Array.isArray(value)) return value.some(hasNaN)
+	if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false
+	return Object.values(value).some(hasNaN)
+}
+
 /**
  * `root` with `changes` made to the row at `row`, each in turn, as each edit makes a
  * new program for the next. Null, with why, if one of them cannot be.
@@ -4819,6 +4827,8 @@ export function changed(
 	row: string,
 	changes: readonly Change[]
 ): { ast: AST | null; problem: string | null } {
+	// What is not a number is nothing to write, wherever it came from: a program stays as it was.
+	if (changes.some(({ value }) => hasNaN(value))) return { ast: null, problem: 'that comes to what is not a number' }
 	// What is written as it is goes first, so that what is worked out from it, as a center can be
 	// from a radius, already comes to what it is to be, rather than what it refers to being changed.
 	const written = (change: Change): boolean => {

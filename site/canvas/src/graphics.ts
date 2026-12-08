@@ -7626,6 +7626,16 @@ const acrossAnswer: Asked = (args, inner) => {
 }
 
 /**
+ * The style of text, which is after where it goes and what it says, `by` times as large: its size,
+ * said or not, and what is added between its characters, if any is. The rest of it is in
+ * proportion to its size already, and is as it was.
+ */
+const styleScaled = (args: readonly unknown[], unsaid: StyleUnsaid, by: number): Change => {
+	const { size, letterSpacing } = settingOf(args.slice(1), unsaid)
+	return change(2, { ...styleGiven(args[2]), size: size * by, ...(letterSpacing === 0 ? {} : { letterSpacing: letterSpacing * by }) })
+}
+
+/**
  * What each thing that comes to a path says to the box around it. Everything answers, and a test
  * holds it to that. What comes of something else asks what it comes of, all the way in, and can be
  * scaled by the box if that can. What it has that goes by a scale of its own only keeps its look by
@@ -7759,18 +7769,19 @@ export const BOX_ANSWERS: ReadonlyMap<unknown, Asked> = new Map<unknown, Asked>(
 	[makeGrid, fromOrigin],
 	[makeSquare, centerAnd(1)],
 	[makeQr, centerAnd(1)],
-	[makeTextBox, inProportion(makeTextBox, { lengths: [2, 4], keepsAxes: true })],
+	// The box it is set in goes as it does, and its text with it, by the one scale that has.
+	[
+		makeTextBox,
+		(args, inner) =>
+			answeredTogether([inner(0)?.box], { even: true, keepsAxes: true, own: x => [styleScaled(args, BOX_UNSAID, x)] }),
+	],
 	// Text has one scale to go by, which is its size, and what is added between its characters
 	// goes by that too, if there is any.
 	[
 		makeText,
 		args => ({
 			even: true,
-			scaled: (x, y, about) => [
-				change(0, scaledPlace(args[0] as Vec, x, y, about)),
-				change(2, (args[2] as number) * x),
-				...(((args[4] as number) ?? 0) === 0 ? [] : [change(4, (args[4] as number) * x)]),
-			],
+			scaled: (x, y, about) => [change(0, scaledPlace(args[0] as Vec, x, y, about)), styleScaled(args, TEXT_UNSAID, x)],
 		}),
 	],
 	[makeCircle, args => ({ ...centerAnd(1)(args), ...turningAround()(args), round: true })],
