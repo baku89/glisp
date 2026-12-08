@@ -8,7 +8,7 @@ import { bounds as boundsOf } from 'pave/path/metrics'
 import { describe, expect, it } from 'vitest'
 
 import { iconOfPath, onlyShapes, otherControl, type Vec, withGraphics } from './graphics'
-import { anchorsAlong, boxHandlesOf, capsuleReaching, cornerTurners, changed, dimensionAt, dOfAnchors, dimensionsMoved, dimensionsOf, drawn, drawnFrom, evenlyFrom, facesWhenDrawn, gripAt, linked, nameFor, pathOfRow, placesTakenBy, rowsOfHandle, parametersOfHandle, type ShapeTool, snapPointsOf, sceneOf } from './scene'
+import { anchorsAlong, baseFollowing, penned, penRowIn, boxHandlesOf, capsuleReaching, cornerTurners, changed, dimensionAt, dOfAnchors, dimensionsMoved, dimensionsOf, drawn, drawnFrom, evenlyFrom, facesWhenDrawn, gripAt, linked, nameFor, pathOfRow, placesTakenBy, rowsOfHandle, parametersOfHandle, type ShapeTool, snapPointsOf, sceneOf } from './scene'
 
 const env: Env = withGraphics(buildPrelude())
 const ROW = 'binding:c'
@@ -672,9 +672,96 @@ describe('what a pen is drawing, having had its controls taken hold of', () => {
 		expect(anchorsAlong(anchors, pathOf('(path.cubic [0 0] [2 5] [7 5] [9 0])'))[0]!.snap).toBe(snap)
 	})
 
-	it('is as it was, if that is something else altogether', () => {
+	it('is as it was, if nothing of it is otherwise', () => {
 		const anchors = [{ at: [0, 0] as Vec }, { at: [9, 0] as Vec }]
-		expect(anchorsAlong(anchors, pathOf('(path.polyline [0 0] [1 1] [2 2])'))).toBe(anchors)
+		expect(anchorsAlong(anchors, pathOf('(path.line [0 0] [9 0])'))).toBe(anchors)
+		// Brought back around, it is the pen that is doing that.
+		expect(anchorsAlong(anchors, pathOf('(path.polygon [0 0] [5 5] [9 0])'))).toBe(anchors)
+	})
+
+	it('is where the path now has each anchor, one having been moved', () => {
+		const snap = { at: [9, 0] as Vec, target: 'binding:a/arg0', label: 'a' }
+		const anchors = [{ at: [0, 0] as Vec, out: [1, 1] as Vec }, { at: [9, 0] as Vec, snap }, { at: [20, 0] as Vec }]
+		const after = anchorsAlong(anchors, pathOf('(path.anchors [{at: [0 0] out: [1 1]} [9 4] [20 0]])'))
+		// It is no longer on what it was put down on.
+		expect(after).toEqual([{ at: [0, 0], out: [1, 1] }, { at: [9, 4] }, { at: [20, 0] }])
+	})
+
+	it('takes how the last will go on along with it, moved', () => {
+		const anchors = [{ at: [0, 0] as Vec }, { at: [10, 0] as Vec, out: [15, 0] as Vec }]
+		const after = anchorsAlong(anchors, pathOf('(path.anchors [[0 0] {at: [10 6] in: [5 6]}])'))
+		expect(after[1]).toEqual({ at: [10, 6], into: [5, 6], out: [15, 6] })
+	})
+
+	it('has as many anchors as the path has, a step having been gone back', () => {
+		const anchors = [{ at: [0, 0] as Vec, out: [3, 0] as Vec }, { at: [9, 0] as Vec, out: [12, 3] as Vec }, { at: [20, 0] as Vec }]
+		const after = anchorsAlong(anchors, pathOf('(path.anchors [{at: [0 0] out: [3 0]} {at: [9 0] in: [6 -3]}])'))
+		// The one that is last again goes on as it was going to.
+		expect(after).toEqual([{ at: [0, 0], out: [3, 0] }, { at: [9, 0], into: [6, -3], out: [12, 3] }])
+		expect(anchorsAlong(anchors.slice(0, 1), pathOf('(path.line [0 0] [9 0])'))).toEqual([{ at: [0, 0] }, { at: [9, 0] }])
+	})
+})
+
+describe('what a tool goes on from, the program having been changed in the middle of what it draws', () => {
+	const program = (src: string) => parse(src) as Parameters<typeof baseFollowing>[0]
+	const base = program('[a = (path.circle [0 0] 5)]')
+	const wrote = program('[belt1 = (path.belt [] false) a = (path.circle [0 0] 5)]')
+
+	it('is all there now is, but what it drew', () => {
+		const root = program('[belt1 = (path.belt [] false) a = (path.circle [9 9] 5)]')
+		expect(print(baseFollowing(base, wrote, root)!)).toBe(print(program('[a = (path.circle [9 9] 5)]')))
+		// Having drawn nothing yet, that is all of it.
+		expect(baseFollowing(base, base, root)).toBe(root)
+	})
+
+	it('is nothing, what it drew being gone', () => {
+		expect(baseFollowing(base, wrote, base)).toBeNull()
+	})
+
+	it('finds the row a pen is drawing, whatever kind of thing that has gone back to being', () => {
+		const lines = program('[a = (path.circle [0 0] 5)]')
+		expect(penRowIn(lines, program('[path1 = (path.anchors []) a = (path.circle [0 0] 5)]'), 'path1')).toBe('path1')
+		expect(penRowIn(lines, program('[polyline1 = (path.polyline [0 0] [1 1] [2 0]) a = (path.circle [0 0] 5)]'), 'path1')).toBe('polyline1')
+		expect(penRowIn(lines, lines, 'path1')).toBeNull()
+		// Something else that is new is not what the pen drew.
+		expect(penRowIn(lines, program('[b = (path.circle [1 1] 2) a = (path.circle [0 0] 5)]'), 'path1')).toBeNull()
+	})
+})
+
+describe('a pen that goes on drawing, an anchor of what it draws having been taken hold of', () => {
+	type Root = Parameters<typeof penned>[0]
+	const base = parse('[]') as Root
+	const anchors = [{ at: [0, 0] as Vec, out: [30, 0] as Vec }, { at: [100, 0] as Vec, out: [130, 30] as Vec }, { at: [100, 100] as Vec }]
+	const { ast, name } = penned(base, env, anchors, false)
+	const row = `binding:${name}`
+	/** The program with the handle that is at `at` gone to `to`, and the anchors as the pen then has them. */
+	const dragged = (at: Vec, to: Vec) => {
+		const handle = gripAt(ast, env, row)!.handles.find(h => h.at?.[0] === at[0] && h.at?.[1] === at[1])!
+		const root = changed(ast, env, row, handle.to(to, at)).ast as Root
+		return { root, anchors: anchorsAlong(anchors, pathOfRow(root, env, `binding:${penRowIn(base, root, name)}`)!.path) }
+	}
+
+	it('has the anchor where it was put, with how it curves there, and not where the pen put it', () => {
+		const after = dragged([100, 0], [110, 10]).anchors
+		expect(after[1]).toEqual({ at: [110, 10], into: [80, -20], out: [140, 40] })
+		expect(after[0]).toEqual({ at: [0, 0], out: [30, 0] })
+		// So the next anchor goes on from there.
+		const next = penned(base, env, [...after, { at: [0, 100] }], false)
+		expect(print(next.ast)).toContain('{at: [110 10] in: [80 -20] out: [140 40]}')
+	})
+
+	it('has a control where it was pulled to', () => {
+		const after = dragged([130, 30], [150, 0]).anchors
+		expect(after[1]!.out).toEqual([150, 0])
+		expect(after[1]!.at).toEqual([100, 0])
+	})
+
+	it('goes on from all else that was changed, as well', () => {
+		const others = parse('[a = (path.circle [0 0] 5)]') as Root
+		const drawn = penned(others, env, anchors, false)
+		const moved = changed(drawn.ast, env, 'binding:a', [{ route: [0], value: [7, 7] }]).ast as Root
+		const on = penned(baseFollowing(others, drawn.ast, moved)!, env, [...anchors, { at: [0, 100] }], false)
+		expect(print(on.ast)).toContain('(path.circle [7 7] 5)')
 	})
 })
 

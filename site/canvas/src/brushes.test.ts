@@ -9,6 +9,9 @@ import {
 	type Brush,
 	brushed,
 	type BrushContext,
+	closable,
+	type Closes,
+	comesBack,
 	dubinsChain,
 	radial,
 	spray,
@@ -177,6 +180,65 @@ describe('radial', () => {
 	})
 })
 
+describe('a brush that comes back to where it began', () => {
+	// All that one says of it: where it began, and what it is written as, come back there.
+	interface Loop extends Closes {
+		readonly places: readonly Vec[]
+	}
+	const loop = (byClick: boolean): Brush<Loop> =>
+		closable<Loop>(
+			{
+				kind: 'loop',
+				painted: 'line',
+				start: () => ({ places: [] }),
+				press: (state, at) => ({ ...state, places: [...state.places, at] }),
+				drag: (state, at) => ({ ...state, places: [...state.places.slice(0, -1), at] }),
+				move: state => state,
+				release: state => state,
+				source: (state, _, final) =>
+					state.places.length < 2 ? null : `(${comesBack(state, final) ? 'path.polygon' : 'path.polyline'} ${state.places.map(([x, y]) => `[${x} ${y}]`).join(' ')})`,
+				guides: ({ places }) => ({ points: places }),
+			},
+			{ begins: ({ places }) => (places.length >= 3 ? places[0]! : null), byClick }
+		)
+	const down: Step[] = [...click([0, 0]), ...click([100, 0]), ...click([100, 100])]
+
+	it('says where it would close, of a pointer near enough on screen, once there is enough to close', () => {
+		const brush = loop(false)
+		expect(brush.closing!(go(brush, down), [5, 5], context)).toEqual([0, 0])
+		expect(brush.closing!(go(brush, down), [5, 5], { ...context, zoom: 10 })).toBeNull()
+		expect(brush.closing!(go(brush, down), [40, 40], context)).toBeNull()
+		expect(brush.closing!(go(brush, down.slice(0, 4)), [0, 0], context)).toBeNull()
+	})
+
+	it('is shown closed while the pointer is there, and is closed by a press, which is the end of it', () => {
+		const brush = loop(false)
+		const over = go(brush, [...down, ['move', [2, 2]]])
+		expect(row(brush, over, false).source).toContain('(path.polygon [0 0] [100 0] [100 100])')
+		expect(row(brush, over, true).source).toContain('(path.polyline ')
+		expect(brush.done!(over)).toBe(false)
+		const closed = go(brush, [...down, ['press', [2, 2]]])
+		// Nothing more is put down: the press only closes it.
+		expect(closed.places).toHaveLength(3)
+		expect(brush.done!(closed)).toBe(true)
+		expect(row(brush, closed, true).source).toContain('(path.polygon [0 0] [100 0] [100 100])')
+		// Closed, there is no more to it, whatever the pointer does.
+		expect(go(brush, [...down, ['press', [2, 2]], ['drag', [50, 50]], ['release', [50, 50]], ['move', [0, 0]]])).toEqual(closed)
+	})
+
+	it('closes only when let go of there, where a press there is something else as well', () => {
+		const brush = loop(true)
+		// The press is what it is otherwise, here one more place, until it is let go of.
+		const pressed = go(brush, [...down, ['press', [2, 2]]])
+		expect(brush.done!(pressed)).toBe(false)
+		expect(brush.done!(go(brush, [...down, ...click([2, 2])]))).toBe(true)
+		// Pulled away, it is only that other thing.
+		const pulled = go(brush, [...down, ['press', [2, 2]], ['drag', [3, 3]], ['drag', [60, 60]], ['release', [60, 60]]])
+		expect(brush.done!(pulled)).toBe(false)
+		expect(pulled.places.at(-1)).toEqual([60, 60])
+	})
+})
+
 describe('dubinsChain', () => {
 	const pull = (from: Vec, to: Vec): Step[] => [['press', from], ['drag', to], ['release', to]]
 
@@ -235,6 +297,43 @@ describe('dubinsChain', () => {
 		expect(far.stops).toHaveLength(2)
 	})
 
+	describe('coming back to where it began', () => {
+		const down: Step[] = [...pull([0, 0], [50, 0]), ...pull([200, 100], [200, 150])]
+
+		it('says so of a pointer on the first place, once there is somewhere to come back from', () => {
+			expect(dubinsChain.closing!(go(dubinsChain, down), [3, -2], context)).toEqual([0, 0])
+			expect(dubinsChain.closing!(go(dubinsChain, down), [30, 30], context)).toBeNull()
+			// The end of its arrow is taken hold of before it, and the last place is only a place.
+			expect(dubinsChain.closing!(go(dubinsChain, down), [50, 0], context)).toBeNull()
+			expect(dubinsChain.closing!(go(dubinsChain, down), [200, 100], context)).toBeNull()
+			expect(dubinsChain.closing!(go(dubinsChain, pull([0, 0], [50, 0])), [0, 0], context)).toBeNull()
+		})
+
+		it('ends there, going the way it set out, when it is pressed and let go of', () => {
+			const state = go(dubinsChain, [...down, ...click([2, 1])])
+			// Only the two that were put down: where it began is gone on to, in what is written.
+			expect(state.stops).toHaveLength(2)
+			expect(dubinsChain.done!(state)).toBe(true)
+			expect(row(dubinsChain, state).source).toContain('[[[0 0] 0 50] [[200 100] 90 50] [[0 0] 0 50]]')
+			expect(dubinsChain.closing!(state, [0, 0], context)).toBeNull()
+		})
+
+		it('is shown gone on to there, while the pointer is on it', () => {
+			const on = go(dubinsChain, [...down, ['move', [1, 1]]])
+			expect(row(dubinsChain, on, false).source).toContain('[[[0 0] 0 50] [[200 100] 90 50] [[0 0] 0 50]]')
+			expect(row(dubinsChain, on, true).source).toContain('[[[0 0] 0 50] [[200 100] 90 50]]')
+			const off = go(dubinsChain, [...down, ['move', [1, 1]], ['move', [80, 80]]])
+			expect(row(dubinsChain, off, false).source).toContain('[[[0 0] 0 50] [[200 100] 90 50]]')
+		})
+
+		it('is only moved, pulled from there, as any other place is', () => {
+			const state = go(dubinsChain, [...down, ...pull([0, 0], [20, 30])])
+			expect(state.stops).toHaveLength(2)
+			expect(state.stops[0]!.at).toEqual([20, 30])
+			expect(dubinsChain.done!(state)).toBe(false)
+		})
+	})
+
 	it('says to leave what it drew selected', () => {
 		expect(dubinsChain.selectedAfter).toBe(true)
 		expect(spray.selectedAfter).toBeFalsy()
@@ -288,6 +387,23 @@ describe('belt', () => {
 		const state = go(belt, [...pull([0, 0], [0, -30]), ['move', [100, 50]]])
 		expect(row(belt, state, false).source).toContain('[[100 50] 0 true]] false)')
 		expect(row(belt, state).ast).toBe(blank)
+	})
+
+	it('is shown as it would be, come back around, while the pointer is on where it began', () => {
+		const down: Step[] = [...pull([0, 0], [0, -30]), ...pull([200, 0], [200, -20]), ...click([100, 150])]
+		expect(belt.closing!(go(belt, down), [3, 3], context)).toEqual([0, 0])
+		expect(belt.closing!(go(belt, down), [30, 30], context)).toBeNull()
+		// With only one more down, there is nothing to come back around.
+		expect(belt.closing!(go(belt, pull([0, 0], [0, -30])), [0, 0], context)).toBeNull()
+		const on = go(belt, [...down, ['move', [0, 0]]])
+		expect(row(belt, on, false).source).toContain('[[[0 0] 30 true] [[200 0] 20 true] [[100 150] 0 true]] true)')
+		// Off it again, it goes on to where the pointer is, as it did.
+		const off = go(belt, [...down, ['move', [0, 0]], ['move', [50, 80]]])
+		expect(row(belt, off, false).source).toContain('[[50 80] 0 ')
+		expect(row(belt, off, false).source).toContain('] false)')
+		// Ended there without a press, it is as open as it was.
+		expect(row(belt, on, true).source).toContain('] false)')
+		expect(belt.done!(on)).toBe(false)
 	})
 
 	it('comes back around to the first where that is pressed, and that is all of it', () => {

@@ -37,9 +37,15 @@ export interface Brush<S = any> {
 	readonly painted: 'line' | 'itself'
 	start(seed: number): S
 	press(state: S, at: Vec, context: BrushContext): S
-	drag(state: S, at: Vec): S
-	move(state: S, at: Vec): S
+	drag(state: S, at: Vec, context: BrushContext): S
+	move(state: S, at: Vec, context: BrushContext): S
 	release(state: S, at: Vec): S
+	/**
+	 * Where it began, if a press at `at` would bring it back around to there and be the end of it:
+	 * the place to go to and to light up, for the pointer to be seen to be on it. A brush has
+	 * this by being `closable`, rather than saying it for itself.
+	 */
+	closing?(state: S, at: Vec, context: BrushContext): Vec | null
 	/** What it is as source, as it is now, or in the end. Null if that is nothing yet. */
 	source(state: S, context: BrushContext, final: boolean): string | null
 	guides(state: S, context: BrushContext): Guides
@@ -63,6 +69,80 @@ const distance = (a: Vec, b: Vec): number => Math.hypot(a[0] - b[0], a[1] - b[1]
 
 /** On a line a long way each way from something, to look like it goes on for ever. */
 const FAR = 100000
+
+// -----------------------------------------------------------------------------
+// Coming back to where it began: what any brush that puts down one place after another can do
+// -----------------------------------------------------------------------------
+
+/** How near on screen the pointer has to be to where a brush began, to come back to there. */
+const CLOSE_REACH = 8
+/** How far on screen a press on where it began can go, and still be a click there. */
+const CLOSE_CLICK = 4
+
+/** What a brush that can come back to where it began has in its state, kept for it by `closable`. */
+export interface Closes {
+	/** It came back to where it began, and that is the end of it. */
+	readonly closed?: boolean
+	/** The pointer is on where it began: it is shown as it would be, pressed there. */
+	readonly over?: boolean
+	/** Where it was pressed on where it began, which closes it if it is let go of there. */
+	readonly closesFrom?: Vec
+}
+
+/** What a brush says, for what it draws to come back around to where it began. */
+export interface Closing<S> {
+	/** Where it began, once there is enough put down to come back to there from: null until then. */
+	begins(state: S): Vec | null
+	/**
+	 * A press where it began is something else as well, as taking hold of that place to move it
+	 * is: so it only closes when it is let go of there, and pulled away it is that other thing.
+	 */
+	readonly byClick?: boolean
+}
+
+/**
+ * Whether a brush is to be written as come back around: when it is, and while the pointer is on
+ * where it began, as far as it has got. What it is in the end is only what it was made.
+ */
+export const comesBack = ({ closed, over }: Closes, final: boolean): boolean => closed === true || (!final && over === true)
+
+/**
+ * `brush`, which comes back around to where it began: a press there closes it, and that is the
+ * end of it. All a brush says is where it began (`begins`), and what it is written as when
+ * `comesBack` says it has. What the pointer goes to, how it is shown on the way there, and when it
+ * is done are the same for every brush, and are here.
+ */
+export function closable<S extends Closes>(brush: Brush<S>, { begins, byClick = false }: Closing<S>): Brush<S> {
+	const closing = (state: S, at: Vec, { zoom }: BrushContext): Vec | null => {
+		if (state.closed) return null
+		const first = begins(state)
+		return first !== null && distance(first, at) <= CLOSE_REACH / zoom ? first : null
+	}
+	const settled = ({ closesFrom: _, ...rest }: S): S => rest as S
+	return {
+		...brush,
+		closing,
+		press: (state, at, context) => {
+			if (closing(state, at, context) === null) return { ...brush.press(state, at, context), over: false }
+			if (!byClick) return { ...state, closed: true, over: false }
+			return { ...brush.press(state, at, context), over: false, closesFrom: at }
+		},
+		drag: (state, at, context) => {
+			if (state.closed) return state
+			if (state.closesFrom === undefined) return brush.drag(state, at, context)
+			// Pulled away from where it began, it is whatever else a press there is.
+			if (distance(state.closesFrom, at) < CLOSE_CLICK / context.zoom) return state
+			return brush.drag(settled(state), at, context)
+		},
+		move: (state, at, context) => (state.closed ? state : { ...brush.move(state, at, context), over: closing(state, at, context) !== null }),
+		release: (state, at) => {
+			if (state.closed) return state
+			const next = brush.release(settled(state), at)
+			return state.closesFrom === undefined ? next : { ...next, closed: true }
+		},
+		done: state => state.closed === true || brush.done?.(state) === true,
+	}
+}
 
 // -----------------------------------------------------------------------------
 // Spray: one stroke of it is one row, scattered by its seed
@@ -285,53 +365,62 @@ function lastWhere(stops: readonly DubinsStop[], is: (stop: DubinsStop) => boole
 	return -1
 }
 
-export const dubinsChain: Brush<DubinsState> = {
-	kind: 'dubins',
-	painted: 'line',
-	selectedAfter: true,
-	start: () => ({ stops: [], holding: null }),
-	press: (state, at, context) => {
-		const reach = DUBINS_REACH / context.zoom
-		const tip = lastWhere(state.stops, stop => distance(tipOf(stop, context), at) <= reach)
-		if (tip !== -1) return { ...state, holding: { stop: tip, part: 'tip' } }
-		const place = lastWhere(state.stops, stop => distance(stop.at, at) <= reach)
-		if (place !== -1) return { ...state, holding: { stop: place, part: 'place' } }
-		const before = state.stops.at(-1)
-		// A click goes on the way that it comes from the last, as tightly as that did.
-		const stop: DubinsStop = {
-			at,
-			angle: before ? angleFrom(before.at, at) : 0,
-			...(before?.radius === undefined ? {} : { radius: before.radius }),
-		}
-		return { stops: [...state.stops, stop], holding: { stop: state.stops.length, part: 'tip' } }
+/**
+ * Come back to where it began, it goes on to there going the way it set out, as one more stop.
+ * Pressed and let go of where it began closes it: pulled from there, that place is moved, as any is.
+ */
+export const dubinsChain: Brush<DubinsState & Closes> = closable<DubinsState & Closes>(
+	{
+		kind: 'dubins',
+		painted: 'line',
+		selectedAfter: true,
+		start: () => ({ stops: [], holding: null }),
+		press: (state, at, context) => {
+			const reach = DUBINS_REACH / context.zoom
+			const tip = lastWhere(state.stops, stop => distance(tipOf(stop, context), at) <= reach)
+			if (tip !== -1) return { ...state, holding: { stop: tip, part: 'tip' } }
+			const place = lastWhere(state.stops, stop => distance(stop.at, at) <= reach)
+			if (place !== -1) return { ...state, holding: { stop: place, part: 'place' } }
+			const before = state.stops.at(-1)
+			// A click goes on the way that it comes from the last, as tightly as that did.
+			const stop: DubinsStop = {
+				at,
+				angle: before ? angleFrom(before.at, at) : 0,
+				...(before?.radius === undefined ? {} : { radius: before.radius }),
+			}
+			return { ...state, stops: [...state.stops, stop], holding: { stop: state.stops.length, part: 'tip' } }
+		},
+		// How it is pulled is which way it goes, and how far is how tightly it can turn.
+		drag: (state, at) => {
+			const { holding } = state
+			const held = holding && state.stops[holding.stop]
+			if (!holding || !held) return state
+			const out = distance(held.at, at)
+			if (holding.part === 'tip' && out < DUBINS_PULLED_FROM) return state
+			const next: DubinsStop =
+				holding.part === 'place' ? { ...held, at } : { ...held, angle: angleFrom(held.at, at), radius: rounded(out) }
+			return { ...state, stops: state.stops.map((stop, i) => (i === holding.stop ? next : stop)) }
+		},
+		move: state => state,
+		release: state => ({ ...state, holding: null }),
+		source: (state, { shape }, final) => {
+			const stops = comesBack(state, final) ? [...state.stops, state.stops[0]!] : state.stops
+			return stops.length < 2
+				? null
+				: `(path.dubinsChain [${stops
+						.map(({ at: [x, y], angle, radius }) =>
+							`[${[`[${rounded(x)} ${rounded(y)}]`, rounded(angle), ...(radius === undefined ? [] : [radius])].join(' ')}]`
+						)
+						.join(' ')}] ${shape.dubinsRadius})`
+		},
+		guides: ({ stops }, context) => ({
+			points: stops.map(({ at }) => at),
+			lines: stops.map((stop): readonly [Vec, Vec] => [stop.at, tipOf(stop, context)]),
+			arrows: stops.map(stop => ({ at: tipOf(stop, context), angle: stop.angle })),
+		}),
 	},
-	// How it is pulled is which way it goes, and how far is how tightly it can turn.
-	drag: (state, at) => {
-		const { holding } = state
-		const held = holding && state.stops[holding.stop]
-		if (!holding || !held) return state
-		const out = distance(held.at, at)
-		if (holding.part === 'tip' && out < DUBINS_PULLED_FROM) return state
-		const next: DubinsStop =
-			holding.part === 'place' ? { ...held, at } : { ...held, angle: angleFrom(held.at, at), radius: rounded(out) }
-		return { ...state, stops: state.stops.map((stop, i) => (i === holding.stop ? next : stop)) }
-	},
-	move: state => state,
-	release: state => ({ ...state, holding: null }),
-	source: ({ stops }, { shape }) =>
-		stops.length < 2
-			? null
-			: `(path.dubinsChain [${stops
-					.map(({ at: [x, y], angle, radius }) =>
-						`[${[`[${rounded(x)} ${rounded(y)}]`, rounded(angle), ...(radius === undefined ? [] : [radius])].join(' ')}]`
-					)
-					.join(' ')}] ${shape.dubinsRadius})`,
-	guides: ({ stops }, context) => ({
-		points: stops.map(({ at }) => at),
-		lines: stops.map((stop): readonly [Vec, Vec] => [stop.at, tipOf(stop, context)]),
-		arrows: stops.map(stop => ({ at: tipOf(stop, context), angle: stop.angle })),
-	}),
-}
+	{ begins: ({ stops }) => (stops.length >= 2 ? stops[0]!.at : null), byClick: true }
+)
 
 // -----------------------------------------------------------------------------
 // Belt: a rope around circles, each put down by its center and pulled out to its size
@@ -350,16 +439,12 @@ interface BeltState {
 	readonly pulling: boolean
 	/** Where the pointer is, which the rope goes on to until the next is put down. */
 	readonly at: Vec | null
-	/** It was pressed where it began, and so goes on around to there. */
-	readonly closed: boolean
 	/** How far on screen one on the canvas is, as of the last press. */
 	readonly zoom: number
 }
 
 /** How far a press goes on screen, before it is more than a click, which is a corner. */
 const BELT_PULLED_FROM = 4
-/** How near on screen a press has to be to where it began, to come back to there. */
-const BELT_REACH = 8
 
 /**
  * Whether a rope going along `from` to `to` goes clockwise around a circle, as the canvas goes
@@ -373,8 +458,9 @@ const clockwiseBy = (from: Vec, to: Vec, at: Vec, pulled: Vec): boolean =>
  * while there is more to come. Each is gone around the way that takes the rope by the side it was
  * pulled out to, of the line it comes along from the one before: the first, of the line it leaves along.
  */
-function wound({ circles, at, pulling, closed }: BeltState, final: boolean): ReadonlyArray<readonly [Vec, number, boolean]> {
-	const all = final || closed || pulling || at === null ? circles : [...circles, { at, radius: 0, pulled: null }]
+function wound(state: BeltState & Closes, final: boolean): ReadonlyArray<readonly [Vec, number, boolean]> {
+	const { circles, at, pulling } = state
+	const all = final || comesBack(state, final) || pulling || at === null ? circles : [...circles, { at, radius: 0, pulled: null }]
 	return all.map(({ at: center, radius, pulled }, i) => {
 		const [from, to] = i === 0 ? [center, all[1]?.at] : [all[i - 1]!.at, center]
 		const clockwise = radius === 0 || pulled === null || to === undefined || clockwiseBy(from, to, center, pulled)
@@ -382,41 +468,38 @@ function wound({ circles, at, pulling, closed }: BeltState, final: boolean): Rea
 	})
 }
 
-export const belt: Brush<BeltState> = {
-	kind: 'belt',
-	painted: 'line',
-	selectedAfter: true,
-	start: () => ({ circles: [], pulling: false, at: null, closed: false, zoom: 1 }),
-	press: (state, at, { zoom }) => {
-		const first = state.circles[0]
-		if (state.circles.length >= 2 && first !== undefined && distance(first.at, at) <= BELT_REACH / zoom) {
-			return { ...state, closed: true, at: null }
-		}
-		return { ...state, circles: [...state.circles, { at, radius: 0, pulled: null }], pulling: true, at, zoom }
+/** Pressed where it began, it goes on around to there, with nothing more put down. */
+export const belt: Brush<BeltState & Closes> = closable<BeltState & Closes>(
+	{
+		kind: 'belt',
+		painted: 'line',
+		selectedAfter: true,
+		start: () => ({ circles: [], pulling: false, at: null, zoom: 1 }),
+		press: (state, at, { zoom }) => ({ ...state, circles: [...state.circles, { at, radius: 0, pulled: null }], pulling: true, at, zoom }),
+		// How far it is pulled is how large the circle is, and which side of it is which way around.
+		drag: (state, at) => {
+			const last = state.circles.at(-1)
+			if (!state.pulling || last === undefined) return state
+			const out = distance(last.at, at)
+			const next: BeltCircle =
+				out < BELT_PULLED_FROM / state.zoom ? { ...last, radius: 0, pulled: null } : { ...last, radius: rounded(out), pulled: at }
+			return { ...state, circles: [...state.circles.slice(0, -1), next], at }
+		},
+		move: (state, at) => ({ ...state, at }),
+		release: state => ({ ...state, pulling: false }),
+		source: (state, _, final) => {
+			const all = wound(state, final)
+			return all.length < 2
+				? null
+				: `(path.belt [${all.map(([at, radius, clockwise]) => `[${place(at)} ${radius} ${clockwise}]`).join(' ')}] ${comesBack(state, final)})`
+		},
+		guides: ({ circles }) => ({
+			points: circles.map(({ at }) => at),
+			circles: circles.flatMap(({ at, radius }) => (radius > 0 ? [{ center: at, radius }] : [])),
+		}),
 	},
-	// How far it is pulled is how large the circle is, and which side of it is which way around.
-	drag: (state, at) => {
-		const last = state.circles.at(-1)
-		if (!state.pulling || last === undefined) return state
-		const out = distance(last.at, at)
-		const next: BeltCircle =
-			out < BELT_PULLED_FROM / state.zoom ? { ...last, radius: 0, pulled: null } : { ...last, radius: rounded(out), pulled: at }
-		return { ...state, circles: [...state.circles.slice(0, -1), next], at }
-	},
-	move: (state, at) => (state.closed ? state : { ...state, at }),
-	release: state => ({ ...state, pulling: false }),
-	done: ({ closed }) => closed,
-	source: (state, _, final) => {
-		const all = wound(state, final)
-		return all.length < 2
-			? null
-			: `(path.belt [${all.map(([at, radius, clockwise]) => `[${place(at)} ${radius} ${clockwise}]`).join(' ')}] ${state.closed})`
-	},
-	guides: ({ circles }) => ({
-		points: circles.map(({ at }) => at),
-		circles: circles.flatMap(({ at, radius }) => (radius > 0 ? [{ center: at, radius }] : [])),
-	}),
-}
+	{ begins: ({ circles, pulling }) => (!pulling && circles.length >= 2 ? circles[0]!.at : null) }
+)
 
 // -----------------------------------------------------------------------------
 

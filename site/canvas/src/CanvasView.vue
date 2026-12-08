@@ -4,7 +4,7 @@ import { type Program } from '@glisp/tweeq/structure'
 import type { AST, LetAST } from '@glisp/lang'
 import { type GlispDocument } from '@glisp/tweeq'
 import { copiedRows, pastedRows, reach, withParent } from '@glisp/tweeq/rowsClipboard'
-import { capitalCase, layersOf, renameBindingAt, REWRITE_ICONS, rewritesOf, titleOf } from '@glisp/tweeq/structure'
+import { capitalCase, layersOf, renameBindingAt, REWRITE_ICONS, rewritesOf, titleOf, withoutBinding } from '@glisp/tweeq/structure'
 import { Icon } from 'tweeq/Icon'
 import { iconOfFunction } from './functionIcons'
 import { useEventListener, useResizeObserver } from '@vueuse/core'
@@ -33,7 +33,7 @@ import {
 	withPointRemoved,
 	withPointInserted,
 } from './modulate'
-import { evenFrom, otherControl, type Change, type AxesValue, type Frame, type Grip, type GraphPaperValue, type Handle, type Mat, NO_PAINT, type Paint, type Path, type Vec, inkOn, isArgumentPlace, isGradient, isGradientEnd, GRADIENT_GUIDES, onlyShapes } from './graphics'
+import { evenFrom, otherControl, type Change, type AxesValue, type Frame, type Grip, type GraphPaperValue, type Handle, type HandleDrag, type Mat, NO_PAINT, type Paint, type Path, type Vec, inkOn, isArgumentPlace, isGradient, isGradientEnd, GRADIENT_GUIDES, onlyShapes } from './graphics'
 import { endsIn, flatFill, sampledStops } from './gradient'
 import { dotTile, graphPaperPositions, graphPaperStep } from './graphPaper'
 import { rowsAbout, viewBetween } from './rows'
@@ -134,6 +134,9 @@ import {
 	facesWhenDrawn,
 	placesTakenBy,
 	anchorsAlong,
+	baseFollowing,
+	inOf,
+	penRowIn,
 	nameOfKind,
 	pencilCloses,
 	pencilled,
@@ -345,7 +348,14 @@ let pencilBase: Program | null = null
 let pencilFit: PencilFit = NOTHING_SETTLED
 let pencilSteady: Steady | null = null
 /** A brush while it is in the middle of something, which can take any number of presses. */
-let brush: { readonly def: Brush; state: unknown; readonly base: Program; readonly at: Vec } | null = null
+let brush: {
+	readonly def: Brush
+	state: unknown
+	base: Program
+	readonly at: Vec
+	/** The program as the brush last wrote it: anything else is something other than the brush having changed it. */
+	wrote: Program
+} | null = null
 /** The artboard that what is being drawn will go onto, by where it was begun, while it is drawn. */
 const drawingOnto = shallowRef<string | null>(null)
 /** The layers there were when that was begun: what is not one of them is what is being drawn. */
@@ -518,10 +528,22 @@ function snapPoints(
 const snapAt = (points: readonly SnapPoint[], x: number, y: number): SnapPoint | null =>
 	snapNear(points, fromScreen(x, y))
 
+/** Where what is being drawn would come back to and close, lit up as what the pointer has gone to: the same for a pen and for any brush. */
+const closeMark = (at: Vec): SnapPoint => ({ at, target: null, label: 'close' })
+
 /** A path being drawn with the pen, which goes on until it is finished. */
-let pen: { base: Program; name: string; anchors: readonly Anchor[] } | null = null
-/** From the last place to where it would go next, on screen, and what that lines up by. */
-const penLine = shallowRef<[Vec, Vec, (readonly (readonly [Vec, Vec])[])?] | null>(null)
+let pen: {
+	base: Program
+	name: string
+	anchors: readonly Anchor[]
+	/** The program as the pen last wrote it: anything else is something other than the pen having changed it. */
+	wrote: Program | null
+} | null = null
+/**
+ * From the last place to where it would go next, on screen, what that lines up by, and what it
+ * comes into there by, where it goes to an anchor that says: as it does to the first, closing.
+ */
+const penLine = shallowRef<[Vec, Vec, (readonly (readonly [Vec, Vec])[])?, Vec?] | null>(null)
 /** Where the pointer last was, for what is held down to say at once where a pen would go. */
 let penPointer: Vec | null = null
 
@@ -2128,6 +2150,41 @@ function draw(): void {
 		context.restore()
 	}
 
+	if (penLine.value !== null) {
+		const [[ax, ay], [bx, by], guides = [], into] = penLine.value
+		context.strokeStyle = accent
+		for (const [from, to] of guides) drawExtended(context, toScreen(from, view.value), toScreen(to, view.value))
+		context.lineWidth = 1
+		context.beginPath()
+		context.moveTo(ax, ay)
+		if (penPulled.value === null && into === undefined) {
+			context.lineTo(bx, by)
+		} else {
+			// As it would come out, going on from how it has been pulled, and into where it goes
+			// as that is pulled, if it is.
+			const [cx, cy] = penPulled.value === null ? [ax, ay] : toScreen(penPulled.value.out, view.value)
+			const [dx, dy] = into ?? [bx, by]
+			context.bezierCurveTo(cx, cy, dx, dy, bx, by)
+		}
+		context.stroke()
+	}
+
+	// How the last anchor a pen has put down is pulled, from it to each end: under the anchor, as
+	// any line to a handle is under what it is a handle of.
+	if (penPulled.value !== null) {
+		const { at, out, into = [at[0] * 2 - out[0], at[1] * 2 - out[1]] } = penPulled.value
+		const [ox, oy] = toScreen(out, view.value)
+		const [ix, iy] = toScreen(into, view.value)
+		const [ax, ay] = toScreen(at, view.value)
+		context.lineWidth = 1
+		context.strokeStyle = accent
+		context.beginPath()
+		context.moveTo(ix, iy)
+		context.lineTo(ax, ay)
+		context.lineTo(ox, oy)
+		context.stroke()
+	}
+
 	// Over the lines that go through them, which would otherwise cross what is filled in them.
 	for (const [i, handle] of grip.value?.handles.entries() ?? []) {
 		const dragged = draggedHandle.value
@@ -2213,37 +2270,13 @@ function draw(): void {
 		}
 	}
 
-	if (penLine.value !== null) {
-		const [[ax, ay], [bx, by], guides = []] = penLine.value
-		context.strokeStyle = accent
-		for (const [from, to] of guides) drawExtended(context, toScreen(from, view.value), toScreen(to, view.value))
-		context.lineWidth = 1
-		context.beginPath()
-		context.moveTo(ax, ay)
-		if (penPulled.value === null) {
-			context.lineTo(bx, by)
-		} else {
-			// As it would come out, going on from how it has been pulled.
-			const [cx, cy] = toScreen(penPulled.value.out, view.value)
-			context.bezierCurveTo(cx, cy, bx, by, bx, by)
-		}
-		context.stroke()
-	}
-
+	// The ends of how the last anchor is pulled, over the lines to them.
 	if (penPulled.value !== null) {
 		const { at, out, into = [at[0] * 2 - out[0], at[1] * 2 - out[1]] } = penPulled.value
-		const [ox, oy] = toScreen(out, view.value)
-		const [ix, iy] = toScreen(into, view.value)
-		const [ax, ay] = toScreen(at, view.value)
 		context.lineWidth = 1
 		context.strokeStyle = accent
 		context.fillStyle = paper
-		context.beginPath()
-		context.moveTo(ix, iy)
-		context.lineTo(ax, ay)
-		context.lineTo(ox, oy)
-		context.stroke()
-		for (const [x, y] of [[ix, iy], [ox, oy]] as const) {
+		for (const [x, y] of [toScreen(into, view.value), toScreen(out, view.value)]) {
 			context.beginPath()
 			context.arc(x, y, PEN_CONTROL_RADIUS, 0, Math.PI * 2)
 			context.fill()
@@ -3143,6 +3176,9 @@ function turnCursor(way: number): string {
 /** What a handle shows it does, as a cursor. */
 function shapingHandleAt(x: number, y: number): number | null {
 	if (!props.drawing) return null
+	// Where a pen began is where it closes, before it is an anchor to take hold of: an anchor of a
+	// curve is only there to shape it, and would otherwise be taken for that, and the pen not close.
+	if (props.drawing === 'pen' && closesPen(x, y)) return null
 	const index = handleAt(x, y)
 	return index !== null && onlyShapes(grip.value!.handles[index]!) ? index : null
 }
@@ -3540,6 +3576,7 @@ function nudged(delta: Vec, step: number, held: { readonly even: boolean; readon
 	}
 	// A pen in the middle of drawing writes what it draws again from where it began, with each
 	// anchor: so what is moved goes there too, and the path being drawn moves by its anchors.
+	followPen()
 	if (pen !== null && pen.name !== '') {
 		const own = `binding:${pen.name}`
 		const others = movedIn(pen.base, moving.filter(row => row !== own && !row.startsWith(`${own}/`)))
@@ -3889,16 +3926,85 @@ const paintedLine = (root: Program, name: string, filled: boolean): Program =>
 /** What it comes to, as far as it has got, and it is what is selected, whatever that is. */
 function writePen(closed: boolean): void {
 	if (pen === null) return
-	const last = pen.anchors.at(-1)
+	showPenPulled(closed)
+	const { ast, name } = penned(pen.base, props.document.env.value, pen.anchors, closed)
+	props.document.setRoot(paintedLine(ast, name, closed))
+	pen.wrote = props.document.root.value
+	if (name !== pen.name) emit('select', [`binding:${name}`])
+	pen.name = name
+}
+
+/** How the last anchor a pen has put down is pulled, to be seen, unless it has come back around. */
+function showPenPulled(closed: boolean): void {
+	const last = pen?.anchors.at(-1)
 	penPulled.value =
 		!closed && last?.out !== undefined
 			? { at: last.at, out: last.out, ...(last.into === undefined ? {} : { into: last.into }) }
 			: null
-	const { ast, name } = penned(pen.base, props.document.env.value, pen.anchors, closed)
-	props.document.setRoot(paintedLine(ast, name, closed))
+}
+
+/** How a handle is being dragged, for what is being drawn to follow it as it would be let go of. */
+let handleHow: HandleDrag | undefined
+
+/**
+ * What a pen is drawing is what the program has, whatever else has changed it in the meantime:
+ * an anchor or a control taken hold of, a step gone back, something typed in the inspector. The
+ * pen writes all it has drawn again with each anchor, from what there was before it began, so
+ * it takes what is there now to go on from: or what was changed would be as it was again.
+ */
+function followPen(): void {
+	if (pen === null || pen.wrote === null) return
+	const { root, env } = props.document
+	if (root.value === pen.wrote) return
+	const name = isProgram(root.value) ? penRowIn(pen.base, root.value, pen.name) : null
+	const found = name === null ? null : pathOfRow(root.value, env.value, `binding:${name}`)
+	if (name === null || found === null) {
+		// What it drew is gone, and so there is nothing to go on drawing.
+		penPulled.value = null
+		penLine.value = null
+		drawingOnto.value = null
+		pen = null
+		return
+	}
+	pen.base = withoutBinding(root.value, name)
+	pen.anchors = anchorsAlong(pen.anchors, found.path, handleHow)
+	pen.wrote = root.value
 	if (name !== pen.name) emit('select', [`binding:${name}`])
 	pen.name = name
+	showPenPulled(found.path.curves[0]?.closed === true)
 }
+
+/**
+ * What a brush goes on from is the program as it is, but for what the brush drew: so what else
+ * has been changed in the middle of it, as a handle of something that is selected is, stays so
+ * when the brush writes what it draws again.
+ */
+function followBrush(): void {
+	if (brush === null) return
+	const root = props.document.root.value
+	if (root === brush.wrote) return
+	const base = isProgram(root) ? baseFollowing(brush.base, brush.wrote, root) : null
+	if (base === null) {
+		// What it drew is gone, and so there is nothing to go on drawing.
+		drawingOnto.value = null
+		brush = null
+		brushGuides.value = null
+		snapMark.value = null
+		props.document.release()
+		return
+	}
+	brush.base = base
+	brush.wrote = root
+}
+
+// Before anything is drawn again, and whatever it was that changed the program.
+watch(
+	() => props.document.root.value,
+	() => {
+		followPen()
+		followBrush()
+	}
+)
 
 const closesPen = (x: number, y: number): boolean => {
 	const first = pen?.anchors[0]
@@ -4009,6 +4115,7 @@ function penNext(
 
 /** What a pen shows of where it would go next, at this place on screen. */
 function hoverPen(x: number, y: number, even: boolean, valueOnly: boolean): void {
+	followPen()
 	penPointer = [x, y]
 	const closes = closesPen(x, y)
 	// Taken up to an open end of something else, it would go on into that.
@@ -4027,8 +4134,10 @@ function hoverPen(x: number, y: number, even: boolean, valueOnly: boolean): void
 		penKind([...(pen?.anchors ?? []), { at: near.at }], false) === 'path' &&
 		(pen?.anchors.length ?? 0) > 0
 	linking.value = near !== null && canRefer(near) && !toPath && !valueOnly ? near : null
-	snapMark.value =
-		modulation === null
+	// Where it began is lit up as what it would close on, as much as anything it would go on to.
+	snapMark.value = closes
+		? closeMark(pen!.anchors[0]!.at)
+		: modulation === null
 			? near
 			: { at: modulation.at, target: null, label: joins !== null && modulationHere(x, y) === null ? 'join' : MODULATION_LABEL[modulation.kind] }
 	// Going on from an end of something, it is drawn from there, and closes on the other end of it.
@@ -4039,7 +4148,7 @@ function hoverPen(x: number, y: number, even: boolean, valueOnly: boolean): void
 	const closesOther = extending !== null && closing !== null && closing.end !== extending.end ? closing.at : null
 	if (extending !== null) {
 		const snapped = snapAt(snapPoints(root.value, new Set([extending.row])), x, y)
-		snapMark.value = closesOther !== null ? { at: closesOther, target: null, label: 'close' } : snapped
+		snapMark.value = closesOther !== null ? closeMark(closesOther) : snapped
 		cursor.value = closesOther !== null ? 'pointer' : 'crosshair'
 	}
 	const last = pen?.anchors.at(-1)?.at ?? going
@@ -4047,12 +4156,20 @@ function hoverPen(x: number, y: number, even: boolean, valueOnly: boolean): void
 	const target =
 		closesOther ??
 		(closes ? pen!.anchors[0]!.at : (modulation?.at ?? next?.at ?? (extending === null ? null : (snapMark.value?.at ?? null))))
+	// Closing, it comes into the first as that is pulled, as the path will once it is closed.
+	const into = closes ? inOf(pen!.anchors[0]!) : undefined
 	penLine.value = last
-		? [toScreen(last, view.value), target === null ? [x, y] : toScreen(target, view.value), next?.lines ?? []]
+		? [
+				toScreen(last, view.value),
+				target === null ? [x, y] : toScreen(target, view.value),
+				next?.lines ?? [],
+				into === undefined ? undefined : toScreen(into, view.value),
+			]
 		: null
 }
 
 function penDown(x: number, y: number, valueOnly: boolean, even: boolean): void {
+	followPen()
 	const { root, env } = props.document
 	if (extending !== null) {
 		const here = modulationAt(
@@ -4114,7 +4231,7 @@ function penDown(x: number, y: number, valueOnly: boolean, even: boolean): void 
 	}
 	if (pen === null) {
 		const base = props.document.root.value
-		pen = { base, name: '', anchors: [] }
+		pen = { base, name: '', anchors: [], wrote: null }
 	}
 	const { at, snap, lined } = penNext(x, y, even)
 	if (pen.anchors.length === 0) beginOnto(at)
@@ -4220,9 +4337,11 @@ const brushContext = (): BrushContext => ({
 
 /** What the brush comes to, as far as it has got, with what there is to go by. */
 function writeBrush(final: boolean): void {
+	followBrush()
 	if (brush === null) return
 	const { def, state, base } = brush
 	props.document.setRoot(brushed(base, props.document.env.value, def, state, brushContext(), final))
+	brush.wrote = props.document.root.value
 	brushGuides.value = final ? null : def.guides(state, brushContext())
 }
 
@@ -4246,7 +4365,7 @@ function pressBrush(def: Brush, x: number, y: number): void {
 		// is, and is only a number in the program from then on.
 		props.document.hold()
 		const at = fromScreen(x, y)
-		brush = { def, base, state: def.start(Math.floor(Math.random() * BRUSH_SEEDS)), at }
+		brush = { def, base, state: def.start(Math.floor(Math.random() * BRUSH_SEEDS)), at, wrote: base }
 		beginOnto(at)
 	}
 	brush.state = brush.def.press(brush.state, fromScreen(x, y), brushContext())
@@ -4352,6 +4471,8 @@ function ontoBoardAt(row: string, at: Vec): string {
 function finishBrush(): void {
 	if (brush === null) return
 	writeBrush(true)
+	// What it drew may be gone, and the brush with it.
+	if (brush === null) return
 	const { base, def, at } = brush
 	const drew = props.document.root.value !== base
 	if (!drew) props.document.rewind(base)
@@ -4367,6 +4488,8 @@ function finishBrush(): void {
 	drawingOnto.value = null
 	brush = null
 	brushGuides.value = null
+	// What it closed on is no longer something to go to.
+	snapMark.value = null
 	props.document.release()
 	emit('select', drew && def.selectedAfter ? [selected] : [])
 }
@@ -4457,6 +4580,7 @@ function nearestHandleOf(row: string, kind: Handle['kind'], to: Vec): number | n
 /** The handle being dragged, to where the pointer has got, with CMD (or CTRL) `held` or not. */
 function dragHandle(symmetric: boolean, held: boolean, even: boolean): void {
 	if (pressed?.kind !== 'handle' || pressed.at === null) return
+	handleHow = { symmetric, smooth: held }
 	const valueOnly = valueOnlyBy(held)
 	const { row, handle, mat, from, offset, at, base, points, together, siblings } = pressed
 	const [px, py] = fromScreen(at[0], at[1], mat)
@@ -4833,10 +4957,16 @@ function onPointerMove(event: PointerEvent): void {
 			hovered.value = null
 			hoveredHandle.value = null
 			penLine.value = null
-			cursor.value = 'crosshair'
-			brushPointer.value = fromScreen(x, y)
+			const at = fromScreen(x, y)
+			// On where it began, a press brings it back around to there: that place is lit up, as what
+			// a pen closes on is, and it is shown going to it.
+			const closes = brush?.def.closing?.(brush.state, at, brushContext()) ?? null
+			cursor.value = closes === null ? 'crosshair' : 'pointer'
+			snapMark.value = closes === null ? null : closeMark(closes)
+			linking.value = null
+			brushPointer.value = closes ?? at
 			if (brush !== null) {
-				brush.state = brush.def.move(brush.state, fromScreen(x, y))
+				brush.state = brush.def.move(brush.state, closes ?? at, brushContext())
 				writeBrush(false)
 			}
 			return
@@ -4950,7 +5080,7 @@ function onPointerMove(event: PointerEvent): void {
 			if (brush === null) break
 			brushPointer.value = fromScreen(x, y)
 			for (const sample of samplesOf(event, $canvas.value!.getBoundingClientRect())) {
-				brush.state = brush.def.drag(brush.state, fromScreen(sample.at[0], sample.at[1]))
+				brush.state = brush.def.drag(brush.state, fromScreen(sample.at[0], sample.at[1]), brushContext())
 			}
 			writeBrush(false)
 			break
@@ -5173,15 +5303,8 @@ useEventListener(window, 'pointerup', event => {
 	if (wasHandle) {
 		draggedHandle.value = null
 		// What is being drawn goes on from what was done to it.
-		if (pen !== null) {
-			const drawn = scene.value.find(({ row }) => row === taken.value[0])
-			if (drawn !== undefined) {
-				pen.anchors = anchorsAlong(pen.anchors, drawn.value as Path, {
-					symmetric: event.altKey,
-					smooth: event.metaKey || event.ctrlKey,
-				})
-			}
-		}
+		followPen()
+		handleHow = undefined
 		// The pointer is back, and is over whatever it has got to.
 		if (event.target === $canvas.value) onPointerMove(event)
 		else cursor.value = baseCursor.value

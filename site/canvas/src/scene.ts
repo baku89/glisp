@@ -5,7 +5,7 @@
  */
 
 import { isProgram } from '@glisp/tweeq/structure'
-import { boundOnlyOf, type Program } from '@glisp/tweeq/structure'
+import { boundOnlyOf, type Program, withoutBinding } from '@glisp/tweeq/structure'
 import { Ray } from 'geome'
 import {
 	AS_SOURCE,
@@ -1868,37 +1868,64 @@ export interface AnchorLined {
 }
 
 /** What a curve comes into `anchor` by: the other way from what it goes out by. */
-const inOf = ({ at, out, into }: Anchor): Vec | undefined =>
+export const inOf = ({ at, out, into }: Anchor): Vec | undefined =>
 	into ?? (out && [at[0] * 2 - out[0], at[1] * 2 - out[1]])
 
 /**
- * `anchors`, with the curve as `path` now has it, its controls having been taken hold of
- * in the middle of drawing it. Something else altogether leaves them as they are.
+ * The anchors of what a pen is drawing, as `path` now has it: something other than the pen having
+ * changed it in the middle of drawing it, as taking hold of an anchor or a control does, or
+ * going back a step. Where each is and how it curves are the path's, and as many as it has. What
+ * the path does not say stays as the pen had it: how the last will go on from where it is, which
+ * goes along with it, and what an anchor that has not moved was put down on.
  */
 export function anchorsAlong(
 	anchors: readonly Anchor[],
 	path: Path,
 	how?: HandleDrag
 ): readonly Anchor[] {
-	const vertices = (path as unknown as { curves: readonly { vertices: readonly { command: string; args?: readonly Vec[] }[] }[] }).curves[0]?.vertices
-	if (vertices?.length !== anchors.length) return anchors
+	const curve = (path as unknown as { curves: readonly { closed: boolean; vertices: readonly { point: Vec; command: string; args?: readonly Vec[] }[] }[] }).curves[0]
+	// Closed, it is being brought back around by the pen itself, which knows how.
+	if (curve === undefined || curve.closed || curve.vertices.length === 0) return anchors
+	const { vertices } = curve
 	const controls = (i: number): readonly Vec[] | null => {
 		const vertex = vertices[i]
 		return vertex?.command === 'C' && vertex.args?.length === 2 ? vertex.args : null
 	}
-	return anchors.map((was, i) => {
-		const { out: last, into: _into, ...anchor } = was
+	const next = vertices.map(({ point }, i): Anchor => {
+		const was = anchors[i]
+		const stays = was !== undefined && Math.abs(was.at[0] - point[0]) < FINEST && Math.abs(was.at[1] - point[1]) < FINEST
+		const at: Vec = stays ? was.at : [point[0], point[1]]
 		const into = controls(i)?.[1]
+		// What is not written goes with the anchor, wherever that has gone.
+		const along = (control: Vec | undefined): Vec | undefined =>
+			control === undefined || was === undefined || stays ? control : [control[0] + at[0] - was.at[0], control[1] + at[1] - was.at[1]]
 		// The last has nothing to come out to yet, so it goes on from how it is come into.
-		const before = inOf(was)
+		const last = along(was?.out)
+		const before = was === undefined ? undefined : along(inOf(was))
 		const out =
-			i !== anchors.length - 1
+			i !== vertices.length - 1
 				? controls(i + 1)?.[0]
 				: last === undefined || into === undefined || before === undefined
 					? last
-					: otherControl(was.at, into, last, before, how)
-		return { ...anchor, ...(out === undefined ? {} : { out }), ...(into === undefined ? {} : { into }) }
+					: otherControl(at, into, last, before, how)
+		// Come into from where it is, and going nowhere, it is only a corner.
+		const corner = out === undefined && into !== undefined && into[0] === at[0] && into[1] === at[1]
+		return {
+			at,
+			...(stays && was.snap !== undefined ? { snap: was.snap } : {}),
+			...(stays && was.lined !== undefined ? { lined: was.lined } : {}),
+			...(out === undefined ? {} : { out }),
+			...(into === undefined || corner ? {} : { into }),
+		}
 	})
+	const same = (a: Vec | undefined, b: Vec | undefined): boolean => a === b || (a !== undefined && b !== undefined && a[0] === b[0] && a[1] === b[1])
+	const unchanged =
+		next.length === anchors.length &&
+		next.every((anchor, i) => {
+			const was = anchors[i]!
+			return anchor.at === was.at && same(anchor.out, was.out) && same(anchor.into, was.into) && anchor.snap === was.snap && anchor.lined === was.lined
+		})
+	return unchanged ? anchors : next
 }
 
 /** Where a pen would go next, lined up with what it has drawn, and what that lines up by. */
@@ -2025,6 +2052,36 @@ export function dOfAnchors(anchors: readonly Anchor[], closed: boolean): string 
  * were done, the more it is one of the shapes that has a name.
  */
 export type PenKind = 'line' | 'polyline' | 'polygon' | 'cubic' | 'path'
+
+/** A row a pen has drawn, by what it is called: its kind, and a number. */
+const PEN_ROW = /^(line|polyline|polygon|cubic|path)\d+$/
+
+/**
+ * The row a pen is in the middle of drawing, in `root` as something else has left it: the one it
+ * wrote as `name`, or, a step having been gone back to where it was another kind of thing and so
+ * called something else, the one row of a pen's that `base` has not got. Null if it is gone.
+ */
+export function penRowIn(base: Program, root: Program, name: string): string | null {
+	const rows = layersOf(root)
+	if (rows.includes(name)) return name
+	const before = new Set(layersOf(base))
+	const drawn = rows.filter(row => !before.has(row) && PEN_ROW.test(row))
+	return drawn.length === 1 ? drawn[0]! : null
+}
+
+/**
+ * What a tool in the middle of drawing goes on from, something else having changed the program
+ * to `root`: all of that but what the tool drew, which is what `wrote` has that `base` has not.
+ * So what was changed stays changed when the tool writes what it draws again. Null if what it
+ * drew is gone, as it is when it is gone back on, and there is nothing to go on with.
+ */
+export function baseFollowing(base: Program, wrote: Program, root: Program): Program | null {
+	const before = new Set(layersOf(base))
+	const own = layersOf(wrote).filter(name => !before.has(name))
+	const now = new Set(layersOf(root))
+	if (own.some(name => !now.has(name))) return null
+	return own.reduce((next, name) => withoutBinding(next, name), root)
+}
 
 export function penKind(anchors: readonly Anchor[], closed: boolean): PenKind {
 	const curved = anchors.some(anchor => anchor.out !== undefined || anchor.into !== undefined)
