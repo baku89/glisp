@@ -3,12 +3,15 @@
   "compilerOptions": {
     "jsx": "preserve",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["vite/client", "node"],
+    "types": ["vite/client", "node", "w3c-web-serial"],
     "paths": {
       "tweeq": ["../../dev_modules/tweeq/src"],
       "tweeq/*": ["../../dev_modules/tweeq/src/*"],
       "pave/*": ["../../dev_modules/pave/src/*"],
       "geome": ["../../dev_modules/geome/src"],
+      "bndr": ["../../dev_modules/bndr/src"],
+      "bndr/*": ["../../dev_modules/bndr/src/*"],
+      "detent-dial": ["../../dev_modules/detent-dial/web/src/lib"],
       "@qnu/typography": ["../../dev_modules/typography/src"],
       "@qnu/typography/*": ["../../dev_modules/typography/src/*"],
       "@qnu/curve": ["../../dev_modules/curve/src"]

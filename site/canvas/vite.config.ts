@@ -111,6 +111,10 @@ export default defineConfig({
 			{ find: /^tweeq(\/.*)?$/, replacement: source('tweeq') },
 			{ find: /^pave(\/.*)?$/, replacement: source('pave') },
 			{ find: /^geome(\/.*)?$/, replacement: source('geome') },
+			// Bndr as it is on RxJS, by a name of its own: Tweeq still asks for `bndr-js` as it was before.
+			{ find: /^bndr(\/.*)?$/, replacement: source('bndr') },
+			// The haptic knob's library, from source as a submodule: its repository is mostly the knob itself.
+			{ find: /^detent-dial$/, replacement: fileURLToPath(new URL('../../dev_modules/detent-dial/web/src/lib/index.ts', import.meta.url)) },
 			// From source where it is checked out, and as it is published where it is not.
 			...(existsSync(fileURLToPath(new URL('../../dev_modules/typography/src', import.meta.url)))
 				? [{ find: /^@qnu\/typography(\/.*)?$/, replacement: source('typography') }]

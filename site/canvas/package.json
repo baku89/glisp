@@ -5,7 +5,7 @@
   "description": "Glisp Canvas, a vector drawing app",
   "type": "module",
   "scripts": {
-    "dev": "vite --port 8124",
+    "dev": "vite --port 8124 --strictPort",
     "build": "vite build",
     "typecheck": "node typecheck.mjs"
   },
@@ -18,11 +18,13 @@
     "colorjs.io": "^0.5.2",
     "linearly": "^0.33.0",
     "pinia": "^3.0.1",
+    "rxjs": "^7.8.2",
     "svgpath": "^2.6.0",
     "tweeq": "*",
     "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@types/w3c-web-serial": "^1.0.9",
     "@vitejs/plugin-vue": "^5.2.1",
     "stylus": "^0.63.0",
     "vite-plugin-glsl": "^1.3.0",

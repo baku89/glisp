@@ -6,7 +6,7 @@
 
 import { spawnSync } from 'node:child_process'
 
-const THEIRS = /^(\.\.\/\.\.\/)?dev_modules\/(pave|geome)\//
+const THEIRS = /^(\.\.\/\.\.\/)?dev_modules\/(pave|geome|bndr|detent-dial)\//
 const STARTS_ERROR = /^\S.*\(\d+,\d+\): error TS\d+:/
 
 const { status, stdout, stderr, error } = spawnSync('npx', ['vue-tsc', '--noEmit'], {

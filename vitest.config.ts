@@ -21,6 +21,8 @@ export default defineConfig({
     alias: [
       { find: /^pave(\/.*)?$/, replacement: source('pave') },
       { find: /^geome(\/.*)?$/, replacement: source('geome') },
+      { find: /^bndr(\/.*)?$/, replacement: source('bndr') },
+      { find: /^detent-dial$/, replacement: fileURLToPath(new URL('dev_modules/detent-dial/web/src/lib/index.ts', import.meta.url)) },
       ...typographyFromSource,
       ...curveFromSource,
     ],

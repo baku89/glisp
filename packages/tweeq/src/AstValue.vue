@@ -607,6 +607,7 @@ const label = (value: unknown): string =>
 		<InputDropdown
 			v-else-if="view.editor?.kind === 'type'"
 			:modelValue="view.editor.value"
+			:multiSelectData="place"
 			:options="[...view.editor.options]"
 			:labels="[...view.editor.labels]"
 			:icons="[...view.editor.icons]"
@@ -624,12 +625,14 @@ const label = (value: unknown): string =>
 				:modelValue="view.editor.value"
 				:options="[...view.editor.options]"
 				:labelizer="label"
+				:multiSelectData="place"
 				@update:modelValue="update(withLiteral(ast, $event as never))"
 			/>
 		</span>
 		<InputEnum
 			v-else-if="view.editor?.kind === 'enum'"
 			:modelValue="view.editor.value"
+			:multiSelectData="place"
 			:options="[...view.editor.options]"
 			:icons="view.editor.icons"
 			:labelizer="label"

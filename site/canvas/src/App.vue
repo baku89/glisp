@@ -47,6 +47,7 @@ import { onScopeDispose, computed, markRaw, nextTick, provide, ref, shallowRef, 
 import { canListInstalledFonts, FONT_FILES, fontNames, listInstalledFonts, listInstalledFontsIfAllowed, onFontsChange, setFontSource } from './fonts'
 
 import CanvasView from './CanvasView.vue'
+import DialPreferences from './DialPreferences.vue'
 import AiPreferences from './AiPreferences.vue'
 import { isProgramTool } from './brushes'
 import { toolsOfProgram } from './programTools'
@@ -59,6 +60,7 @@ import FileTabs from './FileTabs.vue'
 import { isPipeAt, isPipeStepAt, nextStepOf, withPipeAround } from './pipes'
 import { type GestureEvent, pinchFactor, zoomsItself } from './pinch'
 import { useFileTabs } from './useFileTabs'
+import { useDial } from './useDial'
 import FloatPanel from './FloatPanel.vue'
 import { iconOfFunction, SHAPE_ICONS } from './functionIcons'
 import { withAliases } from './actionAliases'
@@ -2351,6 +2353,9 @@ const selectionMenu = computed(() => actions.menuFor(selection.value))
 
 const multiSelect = useMultiSelectStore()
 
+// A Detent Dial, if there is one, turns the number selected last, or picked out by a handle.
+useDial(() => (pickedOut.value.length > 0 ? pickedOut.value : chosenParts.value))
+
 /** What can be done to the slot at `path`, or to all that is selected, if it is among that. */
 function commandsFor(path: string): MenuItem[] {
 	if (selected.value.includes(path)) return selectionMenu.value
@@ -2538,6 +2543,7 @@ const registered = withAliases([
 				[
 					{ id: 'appearance', title: 'Appearance', component: markRaw(Preferences), props: { appearance } },
 					{ id: 'ai', title: 'AI', component: markRaw(AiPreferences) },
+					{ id: 'dial', title: 'Dial', component: markRaw(DialPreferences) },
 				],
 				{ title: 'Preferences' }
 			),
