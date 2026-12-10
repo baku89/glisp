@@ -7,6 +7,9 @@
 [submodule "dev_modules/geome"]
 	path = dev_modules/geome
 	url = https://github.com/baku89/geome
+[submodule "dev_modules/linearly"]
+	path = dev_modules/linearly
+	url = https://github.com/baku89/linearly
 [submodule "dev_modules/bndr"]
 	path = dev_modules/bndr
 	url = https://github.com/baku89/bndr-js
